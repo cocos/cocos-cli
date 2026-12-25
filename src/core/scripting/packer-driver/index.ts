@@ -21,6 +21,7 @@ import { AssetChange, AssetChangeInfo, AssetDatabaseDomain, AssetDbInterop, DBCh
 import { AssetActionEnum } from '@cocos/asset-db';
 import { PackerDriverLogger } from './logger';
 import { attachModuleResolutionDiagnostics, getMissingRelativeImport, type MissingRelativeImport } from './module-resolution-diagnostics';
+import { installModLoResolveResultMemo } from './module-resolve-memo';
 import type { LanguageServiceAdapter } from '../language-service';
 import { AsyncDelegate } from '../utils/delegate';
 import JSON5 from 'json5';
@@ -261,6 +262,9 @@ export class PackerDriver {
                 logger,
             });
 
+            if (isPerfSwitchEnabled('packerResolveResultMemo')) {
+                installModLoResolveResultMemo(modLo);
+            }
             attachModuleResolutionDiagnostics(modLo, targetId, message => logger.error(message));
 
             modLo.setExtraExportsConditions(incrementalRecord.config.exportsConditions);
