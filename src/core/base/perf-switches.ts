@@ -131,6 +131,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'QuickPack build 期间 ChunkWriter.addChunk 将 chunk .js/.map 磁盘写入放入按目录合并 mkdir、限流 32 并发的 fs.promises 异步队列（内存 this._build.chunks 记录、chunkId 与 codeWithMap 字节保持原样），并在 QuickPack.build finally 中统一 await 落盘后再返回/抛错；build 外部调用与设 0 均完全走原 outputFileSync 同步写',
     },
+    serializeLazyDefault: {
+        key: 'COCOS_PERF_SERIALIZE_LAZY_DEFAULT',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 102 供同 dist A/B）序列化 parser.enumerateClass 的 defaultValue 按需惰性求值与按类预拼接 Attr key 字符串：原实现对每个对象实例的每个字段无条件执行 getDefault(attrs[propName + DEFAULT])（其中 CCClass.getDefault 对函数型默认值会立即调用工厂函数 defaultVal()，连数组默认工厂 function(){return []} 也会在序列化每个实例时白跑并 new 出临时对象后丢弃），外加每字段 3 次 propName+后缀 字符串拼接（editorOnly / formerlySerializedAs / default）。全 serialize/ 目录核实 defaultValue 仅两处被消费：(1) enumerateClass 第 387 行 equalsToDefault（仅当 this.exporting && !this.dontStripDefault 时才调用）；(2) CompiledBuilder.setProperty_ValueType 中 options.defaultValue instanceof cc.ValueType（仅当字段值 val instanceof ValueType 经 parseField→parseObjField 走到 setProperty_ValueType 才触发；DynamicBuilder.setProperty_ValueType 与所有其它 setProperty_* 均不读 defaultValue，已由全目录 grep 证实）。本开关开启时：仅当 needEquals（exporting && !dontStripDefault）或 val instanceof ValueType 时才调用 getDefault 并（按需）做 equalsToDefault 比较，其余字段传 defaultValue=undefined（下游无读取点，等价性由不变量保证）；同时用模块级 WeakMap<ccclass, Map<propName, {editorOnlyKey, formerlyKey, defaultKey}>> 缓存预拼接好的三个 Attr key 字符串（WeakMap 不阻碍类卸载，支持 customProps/superProperties 任意子集键查询，attr 值仍每次从 attrs 实时读取不缓存值本身）。保持 fastRawNoAlloc 与 equalsToDefault 原语义，OFF（设 0/false/off/no）时循环逐字走原代码分支、key 字符串原样现场拼接与 getDefault 原样无条件调用，行为零变化；单测覆盖 DynamicBuilder JSON 逐字节相等、CompiledBuilder 内部数据树（含 ValueTypeCreated dataTypeID）toEqual、以及函数默认工厂调用次数下降证明机制生效。',
+    },
     serializeRawNoAlloc: {
         key: 'COCOS_PERF_SERIALIZE_RAW_NO_ALLOC',
         defaultEnabled: false,

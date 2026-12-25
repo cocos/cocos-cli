@@ -90,6 +90,32 @@ const EDITOR_ONLY = Attr.DELIMETER + 'editorOnly';
 const DEFAULT = Attr.DELIMETER + 'default';
 const FORMERLY_SERIALIZED_AS = Attr.DELIMETER + 'formerlySerializedAs';
 
+interface IFieldAttrKeys {
+    editorOnlyKey: string;
+    formerlyKey: string;
+    defaultKey: string;
+}
+
+const fieldAttrKeysCache = new WeakMap<object, Map<string, IFieldAttrKeys>>();
+
+function getFieldAttrKeys(ccclass: AnyCCClass, propName: string): IFieldAttrKeys {
+    let byProp = fieldAttrKeysCache.get(ccclass);
+    if (!byProp) {
+        byProp = new Map<string, IFieldAttrKeys>();
+        fieldAttrKeysCache.set(ccclass, byProp);
+    }
+    let entry = byProp.get(propName);
+    if (!entry) {
+        entry = {
+            editorOnlyKey: propName + EDITOR_ONLY,
+            formerlyKey: propName + FORMERLY_SERIALIZED_AS,
+            defaultKey: propName + DEFAULT,
+        };
+        byProp.set(propName, entry);
+    }
+    return entry;
+}
+
 function equalsToDefault(def: any, value: any) {
     if (typeof def === 'function') {
         try {
@@ -165,6 +191,7 @@ export class Parser {
     private assetDepends?: Set<string>;
     private readonly rawOptionsScratch: IPropertyOptions = { formerlySerializedAs: undefined };
     private readonly fastRawNoAlloc: boolean;
+    private readonly lazyDefault: boolean;
 
     constructor(builder: Builder, options: IParserOptions) {
         options = options || {};
@@ -187,6 +214,7 @@ export class Parser {
         this.builder = builder;
         this.keepNodeUuid = !!options.keepNodeUuid;
         this.fastRawNoAlloc = isPerfSwitchEnabled('serializeRawNoAlloc');
+        this.lazyDefault = isPerfSwitchEnabled('serializeLazyDefault');
         this.assetExists = this.missingObjectReporter && Object.create(null);
         this.customExportingCtxCache = this.exporting ? {
             _depends: [] as string[],
@@ -361,6 +389,40 @@ export class Parser {
             const propName = props[p];
             let val = this.replaceValue(owner, propName, owner[propName]);
             if (this.isObjRemoved(val)) {
+                continue;
+            }
+            if (this.lazyDefault) {
+                const fk = getFieldAttrKeys(ccclass, propName);
+                if (this.exporting && attrs[fk.editorOnlyKey]) {
+                    continue;
+                }
+                const formerlySerializedAs = attrs[fk.formerlyKey];
+                if (this.setParsedObj(ownerInfo, propName, val, formerlySerializedAs)) {
+                    continue;
+                }
+                val = this.verifyNotParsedValue(owner, propName, val);
+                const needEquals = this.exporting && !this.dontStripDefault;
+                let defaultValue: any = undefined;
+                if (needEquals || (val !== null && typeof val === 'object' && val instanceof ValueType)) {
+                    defaultValue = getDefault(attrs[fk.defaultKey]);
+                }
+                if (needEquals && equalsToDefault(defaultValue, val)) {
+                    continue;
+                }
+                if (this.fastRawNoAlloc) {
+                    const valType = typeof val;
+                    if (valType !== 'object' || val === null) {
+                        const rawVal = valType === 'function' ? null : val;
+                        if (formerlySerializedAs) {
+                            this.rawOptionsScratch.formerlySerializedAs = formerlySerializedAs;
+                            this.builder.setProperty_Raw(owner, ownerInfo, propName, rawVal, this.rawOptionsScratch);
+                        } else {
+                            this.builder.setProperty_Raw(owner, ownerInfo, propName, rawVal, null);
+                        }
+                        continue;
+                    }
+                }
+                this.parseField(owner, ownerInfo, propName, val, { formerlySerializedAs, defaultValue });
                 continue;
             }
             if (this.exporting) {
