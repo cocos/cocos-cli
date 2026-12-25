@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { LazyDiskPathMap, LazyDiskStats, LazyDiskUuidMap } from '../distributed/lazy-disk-prescan';
+import { extractRootUuidFromMetaText, LazyDiskPathMap, LazyDiskStats, LazyDiskUuidMap } from '../distributed/lazy-disk-prescan';
 
 const nodeFs = require('fs') as typeof fs;
 
@@ -40,6 +40,16 @@ describe('workerLazyDiskPrescan Wave 109 correctness fixes', () => {
         pathMap.loadSources(sources);
         return { db, stats, uuidMap, pathMap };
     }
+
+    it('extractRootUuidFromMetaText reads root uuid from pretty, CRLF and compact meta without matching subMetas uuids', () => {
+        const pretty = '{\n  "ver": "1.0.0",\n  "uuid": "root-uuid-1",\n  "subMetas": {\n    "a": {\n      "uuid": "child-uuid-1"\n    }\n  }\n}';
+        const crlf = pretty.replace(/\n/g, '\r\n');
+        const compact = '{"ver":"1.0.0","uuid":"root-uuid-2","subMetas":{"a":{"uuid":"child-uuid-2"}}}';
+        expect(extractRootUuidFromMetaText(pretty)).toBe('root-uuid-1');
+        expect(extractRootUuidFromMetaText(crlf)).toBe('root-uuid-1');
+        expect(extractRootUuidFromMetaText(compact)).toBe('root-uuid-2');
+        expect(extractRootUuidFromMetaText('{"ver":"1.0.0"')).toBeUndefined();
+    });
 
     it('resolves arbitrary uuids on demand via uuid2asset.get/has without any boot meta reads and shares Asset instance with path2asset', () => {
         const { dir, sources, uuids } = setupTempMetas(5);

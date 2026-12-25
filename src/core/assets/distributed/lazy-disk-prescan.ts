@@ -15,6 +15,40 @@ export interface LazyDiskStats {
 }
 
 const RETRY_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+const ROOT_UUID_RE = /"uuid"\s*:\s*"([^"]+)"/;
+
+export function extractRootUuidFromMetaText(text: string): string | undefined {
+    const m = ROOT_UUID_RE.exec(text);
+    return m ? m[1] : undefined;
+}
+
+function readRootUuidFromMetaWithRetry(source: string, stats: LazyDiskStats): string | undefined {
+    let lastErr: unknown;
+    let retries = 0;
+    for (let attempt = 1; attempt <= 4; attempt++) {
+        try {
+            const text = fs.readFileSync(`${source}.meta`, 'utf8');
+            const uuid = extractRootUuidFromMetaText(text);
+            if (uuid) {
+                if (retries > 0) stats.lazyMetaRetries = (stats.lazyMetaRetries || 0) + retries;
+                return uuid;
+            }
+            lastErr = new Error('uuid not found in meta text');
+        } catch (err) {
+            lastErr = err;
+        }
+        if (attempt < 4) {
+            retries++;
+            sleepSyncMs(1);
+        }
+    }
+    if (retries > 0) stats.lazyMetaRetries = (stats.lazyMetaRetries || 0) + retries;
+    console.warn(
+        `[lazy-disk-prescan] failed to extract root uuid from ${source}.meta after bounded retries:`,
+        (lastErr as Error)?.message || String(lastErr),
+    );
+    return undefined;
+}
 
 function sleepSyncMs(ms: number): void {
     if (ms <= 0) return;
@@ -219,13 +253,11 @@ export class LazyDiskUuidMap extends Map<string, Asset> {
         const map = new Map<string, string>();
         if (this.pathMap) {
             for (const source of this.pathMap.getUnmaterializedSources()) {
-                const meta = readLazyMetaJsonWithRetry(source, this.stats);
-                if (meta && typeof meta.uuid === 'string' && meta.uuid) {
-                    if (!map.has(meta.uuid)) {
-                        map.set(meta.uuid, source);
+                const uuid = readRootUuidFromMetaWithRetry(source, this.stats);
+                if (uuid) {
+                    if (!map.has(uuid)) {
+                        map.set(uuid, source);
                     }
-                } else if (meta) {
-                    console.warn(`[lazy-disk-prescan] uuid index skipped meta missing uuid: ${source}.meta`);
                 }
             }
         }
