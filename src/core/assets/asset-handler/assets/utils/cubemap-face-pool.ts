@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { transformSingleFace, transformToCubeFaces } = require('./equirect-cubemap-pixels');
 
@@ -12,6 +13,7 @@ interface IData {
 
 interface FaceCall {
     inPixels: IData;
+    sharedInData?: Uint8Array;
     faceSize: number;
     options: Record<string, unknown>;
     usePowLut: boolean;
@@ -196,7 +198,7 @@ function dispatchQueue(): void {
                 faceIdx: task.faceIdx,
                 inWidth: task.call.inPixels.width,
                 inHeight: task.call.inPixels.height,
-                inData: task.call.inPixels.data,
+                inData: task.call.sharedInData ?? task.call.inPixels.data,
                 faceSize: task.call.faceSize,
                 opts: {
                     interpolation: task.call.options.interpolation,
@@ -215,10 +217,27 @@ function dispatchQueue(): void {
     maybeScheduleIdleStop();
 }
 
+/**
+ * 把只读的输入像素放入 SharedArrayBuffer 视图：postMessage 发送时结构化克隆只共享 SAB 句柄，
+ * 避免 6 个面任务各自完整拷贝数 MB 的 panorama 像素；失败时返回 undefined 走原克隆路径。
+ */
+export function buildSharedInDataView(inData: Uint8Array): Uint8Array | undefined {
+    try {
+        const sab = new SharedArrayBuffer(inData.byteLength);
+        const view = new Uint8Array(sab);
+        view.set(inData);
+        return view;
+    } catch (err) {
+        console.warn('[cubemap-face-pool] SharedArrayBuffer init failed, fallback to per-message clone:', err);
+        return undefined;
+    }
+}
+
 export function runCubemapFacesInWorkers(inPixels: IData, faceSize: number, options: Record<string, unknown>, usePowLut: boolean): Promise<IData[]> {
     return new Promise<IData[]>((resolve, reject) => {
         const call: FaceCall = {
             inPixels,
+            sharedInData: isPerfSwitchEnabled('cubemapFaceParallel') ? buildSharedInDataView(inPixels.data) : undefined,
             faceSize,
             options,
             usePowLut,

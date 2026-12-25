@@ -191,6 +191,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: '全景转立方体贴图的 6 个面在按需创建的 worker_threads 池中并行计算（纯 JS 像素循环同一份实现、结果 ArrayBuffer 零拷贝回传，空闲 3s 自动销毁不残留内存；异常带日志回退主线程串行）。设 0 恢复原主线程串行计算',
     },
+    cubemapFaceParallel: {
+        key: 'COCOS_PERF_CUBEMAP_FACE_PARALLEL',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 104 供同 dist A/B）全景/反射探针立方体贴图（erp-texture-cube）导入的跨线程零拷贝输入共享与 6 面 sharp PNG 编码并行。实测依据（Wave 104 worker 子步骤探针）：image 子树占全部 worker importerImport 墙钟约一半（~19.8s/39s），其中 6 个 erp-texture-cube 子资产 import 墙钟合计 6.39s（均值 1,065ms/个）；非卷积 equirect 4 个立方体各自 eqToFaces 均值 686ms、6 个面串行 await sharp(...).toBuffer() PNG 编码均值 141ms，且 cubemap-face-pool 对 6 个 face 任务各 postMessage 完整拷贝一次 inPixels.data（3 张 2048×1024 reflectionProbe 各 8MB，每立方体 6×8MB=48MB 跨线程结构化克隆复制，3 个共 ~144MB）。本开关开启时：1) cubemap-face-pool 在开关 cubemapFaceParallel 开启且 SharedArrayBuffer 可用时把只读 inPixels.data 一次性拷入 SAB，6 个 postMessage 携带 SAB 视图（V8 只共享 SAB 句柄、零字节复制；worker 内 transformSingleFace 对 inData 纯读不写，计算字节完全不变；SAB 创建异常带 console.warn 回退原 per-message 克隆）；2) equirect 路径 6 个独立 sharp 管线的 PNG 编码改为 Promise.all 并行（编码后按原 right/left/top/bottom/front/back 键序组装对象），单路输入与 toFormat 参数与原串行完全一致故每面 PNG Buffer 逐字节一致；3) BAKED_CONVOLUTION_MAP（cmft 卷积结果已就绪后）先用 Promise.all 并行完成 6 个面各自的 metadata()+PNG toBuffer()，随后严格按原顺序串行执行 saveMipmaps、mipmapLayoutList、swapSpaceMip、createSubAsset 与 mipmapAtlas 赋值，保证 subAssets 与 .meta 插入顺序、键序与文件内容零变化。设 0/false/off/no 完全恢复原 per-message 深拷贝克隆与原串行面编码/循环路径',
+    },
     cubemapPowLut: {
         key: 'COCOS_PERF_CUBEMAP_POW_LUT',
         defaultEnabled: false,
