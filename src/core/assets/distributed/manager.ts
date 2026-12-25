@@ -157,6 +157,11 @@ export function startDistributedImport(assetDBManager: unknown): void {
     if (usePrescanSnapshot) {
         payload.usePrescanSnapshot = true;
     }
+    const useLazyPrescanIndex = fast && isPerfSwitchEnabled('workerLazyPrescanIndex');
+    if (useLazyPrescanIndex) {
+        payload.useLazyPrescanIndex = true;
+    }
+    const buildSnapshotOnMain = usePrescanSnapshot || useLazyPrescanIndex;
     const pool = new DistributedImportPool(workerCount, maxInFlightPerWorker, fast ? 60_000 : undefined);
     if (serialPipeline) {
         console.log(`[serial-pipeline] enabled depth=${maxInFlightPerWorker} workerSerial=${poolConcurrency} workerCount=${workerCount}`);
@@ -167,7 +172,7 @@ export function startDistributedImport(assetDBManager: unknown): void {
     pool.start(payload);
     activePool = pool;
 
-    if (usePrescanSnapshot) {
+    if (buildSnapshotOnMain) {
         const snapshotPath = path.join(Project.path, 'temp', 'distributed-prescan', `prescan-${process.pid}.json`);
         prescanSnapshotFileToCleanup = snapshotPath;
         prescanSnapshotWritePromise = (async () => {

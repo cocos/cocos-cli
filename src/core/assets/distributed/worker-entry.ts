@@ -9,6 +9,7 @@ import assetDBManager from '../manager/asset-db';
 import assetHandlerManager from '../manager/asset-handler';
 import { initAssetDB } from '../index';
 import { readPrescanSnapshotFile, PrescanSnapshotData } from './prescan-snapshot';
+import { LazyPathMap, LazyUuidMap } from './lazy-prescan';
 import {
     DistributedImportJob,
     DistributedImportResult,
@@ -60,6 +61,10 @@ function setupWorkerDB(rec: { name: string; options: Record<string, unknown> }):
     const db = createAssetDB(rec.options as never) as WorkerDB;
     assetDbGlobalMap[rec.name] = db;
     assetDBManager.assetDBMap[rec.name] = db;
+    if (isPerfSwitchEnabled('workerLazyPrescanIndex')) {
+        db.path2asset = new LazyPathMap(db);
+        db.uuid2asset = new LazyUuidMap(db);
+    }
 
     (db as unknown as { importerManager: { find: (asset: unknown) => Promise<unknown> } }).importerManager.find = async (asset: unknown) => {
         const imp = await assetHandlerManager.findImporter(asset as never, true);
@@ -160,12 +165,17 @@ async function bootWorker(payload: DistributedWorkerInitPayload): Promise<void> 
                 setupWorkerDB(rec);
             }
             const tPre0 = Date.now();
-            if (payload.usePrescanSnapshot) {
+            if (isPerfSwitchEnabled('workerLazyPrescanIndex')) {
+                await prescanAllDbsWithLazyIndex();
+            } else if (payload.usePrescanSnapshot) {
                 await prescanAllDbsWithSnapshot();
             } else {
                 await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
             }
             workerTiming.prescanMs = Date.now() - tPre0;
+            if (isPerfSwitchEnabled('workerLazyPrescanIndex')) {
+                console.log(`[lazy-prescan] pid=${process.pid} lazyPrescanMs=${workerTiming.prescanMs} eagerPrescanSkipped=1`);
+            }
         };
         const runEngine = async () => {
             const { initEngine } = await import('../../engine');
@@ -216,12 +226,17 @@ async function bootWorker(payload: DistributedWorkerInitPayload): Promise<void> 
         setupWorkerDB(rec);
     }
     const tPre0 = Date.now();
-    if (payload.usePrescanSnapshot) {
+    if (isPerfSwitchEnabled('workerLazyPrescanIndex')) {
+        await prescanAllDbsWithLazyIndex();
+    } else if (payload.usePrescanSnapshot) {
         await prescanAllDbsWithSnapshot();
     } else {
         await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
     }
     workerTiming.prescanMs = Date.now() - tPre0;
+    if (isPerfSwitchEnabled('workerLazyPrescanIndex')) {
+        console.log(`[lazy-prescan] pid=${process.pid} lazyPrescanMs=${workerTiming.prescanMs} eagerPrescanSkipped=1`);
+    }
     bootDoneAt = Date.now();
     workerTiming.bootMs = bootDoneAt - tStart;
 }
@@ -351,6 +366,54 @@ async function prescanAllDbsWithSnapshot(): Promise<void> {
             db.uuid2asset.clear();
         }
         await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
+    }
+}
+
+let lazySnapshotDataCachePromise: Promise<PrescanSnapshotData> | null = null;
+
+async function fallbackEagerPrescanForAll(reason: string): Promise<void> {
+    console.warn(`[lazy-prescan] fallback to per-meta prescanDbIndex: ${reason}`);
+    for (const db of workerDbs.values()) {
+        db.path2asset.clear();
+        db.uuid2asset.clear();
+    }
+    await Promise.all([...workerDbs.values()].map(db => prescanDbIndex(db)));
+}
+
+async function prescanAllDbsWithLazyIndex(): Promise<void> {
+    let timer: NodeJS.Timeout | null = null;
+    const timeoutP = new Promise<string>((resolve) => {
+        timer = setTimeout(() => {
+            resolve('');
+        }, 15000);
+        timer.unref();
+    });
+    const snapshotPath = await Promise.race([prescanSnapshotNotifyPromise, timeoutP]);
+    if (timer) clearTimeout(timer);
+    if (!snapshotPath) {
+        await fallbackEagerPrescanForAll('snapshot notification timed out after 15s');
+        return;
+    }
+    try {
+        if (!lazySnapshotDataCachePromise) {
+            lazySnapshotDataCachePromise = readPrescanSnapshotFile(snapshotPath);
+        }
+        const data = await lazySnapshotDataCachePromise;
+        for (const [dbName, db] of workerDbs.entries()) {
+            const entries = data.dbs[dbName];
+            if (!Array.isArray(entries)) {
+                await fallbackEagerPrescanForAll(`snapshot missing entries for db ${dbName}`);
+                return;
+            }
+            const lp = db.path2asset instanceof LazyPathMap ? db.path2asset : new LazyPathMap(db);
+            const lu = db.uuid2asset instanceof LazyUuidMap ? db.uuid2asset : new LazyUuidMap(db);
+            lp.load(entries);
+            lu.load(entries);
+            db.path2asset = lp;
+            db.uuid2asset = lu;
+        }
+    } catch (err) {
+        await fallbackEagerPrescanForAll(`snapshot read/parse error: ${(err as Error)?.message || String(err)}`);
     }
 }
 
