@@ -5,6 +5,7 @@ import { TASK_MAP } from '@cocos/asset-db/dist/libs/task';
 import { map as assetDbGlobalMap } from '@cocos/asset-db/dist/libs/manager';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { LazyDiskPathMap, LazyDiskStats } from './lazy-disk-prescan';
 import assetDBManager from '../manager/asset-db';
 import assetHandlerManager from '../manager/asset-handler';
 import { initAssetDB } from '../index';
@@ -38,6 +39,7 @@ const workerTiming: {
     maxRssMb: number;
     byImporter: Record<string, { n: number; ms: number }>;
     slowestExec: Array<{ ms: number; importer: string; file: string }>;
+    lazyDisk?: LazyDiskStats;
 } = {
     bootMs: 0,
     engineMs: 0,
@@ -104,6 +106,9 @@ function setupWorkerDB(rec: { name: string; options: Record<string, unknown> }):
     return db;
 }
 
+const lazyDiskWorkerStats: LazyDiskStats = { lazyMetaLoads: 0, lazyMetaReadMs: 0, lazyMetaMisses: 0, fullMaterializeCalls: 0 };
+let lazyDiskBootLogged = false;
+
 async function prescanDbIndex(db: WorkerDB): Promise<void> {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const fg = require('fast-glob') as (pattern: string, opts: Record<string, unknown>) => Promise<string[]>;
@@ -114,6 +119,20 @@ async function prescanDbIndex(db: WorkerDB): Promise<void> {
         dot: false,
         ignore: ['**/node_modules/**'],
     });
+    if (isPerfSwitchEnabled('workerLazyDiskPrescan')) {
+        const sources = metaFiles.map((metaPath) => metaPath.slice(0, -'.meta'.length));
+        const uuidMap = new Map<string, Asset>();
+        const pathMap = new LazyDiskPathMap(db, uuidMap, lazyDiskWorkerStats);
+        pathMap.loadSources(sources);
+        (db as unknown as { path2asset: unknown }).path2asset = pathMap;
+        (db as unknown as { uuid2asset: unknown }).uuid2asset = uuidMap;
+        lazyDiskWorkerStats.sourceCount = (lazyDiskWorkerStats.sourceCount || 0) + sources.length;
+        if (!lazyDiskBootLogged) {
+            lazyDiskBootLogged = true;
+            console.log(`[lazy-disk-prescan] enabled pid=${process.pid} mode=lazy-on-demand-meta`);
+        }
+        return;
+    }
     const BATCH = 64;
     for (let i = 0; i < metaFiles.length; i += BATCH) {
         const batch = metaFiles.slice(i, i + BATCH);
@@ -298,6 +317,10 @@ async function handleJob(job: DistributedImportJob): Promise<DistributedImportRe
         workerTiming.serializeMs += serDur;
         workerTiming.lastJobAtMs = Date.now() - tStart;
         workerTiming.maxRssMb = Math.max(workerTiming.maxRssMb, Math.round(process.memoryUsage().rss / (1024 * 1024)));
+        if (isPerfSwitchEnabled('workerLazyDiskPrescan')) {
+            lazyDiskWorkerStats.sourceListMs = workerTiming.prescanMs;
+            workerTiming.lazyDisk = { ...lazyDiskWorkerStats };
+        }
         const impStat = workerTiming.byImporter[job.importerName] || (workerTiming.byImporter[job.importerName] = { n: 0, ms: 0 });
         impStat.n++;
         impStat.ms += execDur;

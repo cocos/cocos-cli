@@ -58,6 +58,14 @@ export interface WorkerTimingSnapshot {
     maxRssMb: number;
     byImporter: Record<string, { n: number; ms: number }>;
     slowestExec: Array<{ ms: number; importer: string; file: string }>;
+    lazyDisk?: {
+        lazyMetaLoads: number;
+        lazyMetaReadMs: number;
+        lazyMetaMisses: number;
+        fullMaterializeCalls: number;
+        sourceCount?: number;
+        sourceListMs?: number;
+    };
 }
 
 export interface DistributedImportResult {

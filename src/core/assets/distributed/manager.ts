@@ -466,7 +466,7 @@ export async function stopDistributedImport(): Promise<void> {
                 ipcMsSum: timingStats.ipcMsSum,
                 applyMsSum: timingStats.applyMsSum,
                 replayMsSum: timingStats.replayMsSum,
-                workers: wts.map(w => ({ pid: w.pid || 0, bootMs: w.bootMs, engineMs: w.engineMs || 0, prescanMs: w.prescanMs || 0, jobs: w.jobs, execMs: w.execMs, serializeMs: w.serializeMs, setupMs: w.setupMs, firstJobAtMs: w.firstJobAtMs, lastJobAtMs: w.lastJobAtMs, maxRssMb: w.maxRssMb })),
+                workers: wts.map(w => ({ pid: w.pid || 0, bootMs: w.bootMs, engineMs: w.engineMs || 0, prescanMs: w.prescanMs || 0, jobs: w.jobs, execMs: w.execMs, serializeMs: w.serializeMs, setupMs: w.setupMs, firstJobAtMs: w.firstJobAtMs, lastJobAtMs: w.lastJobAtMs, maxRssMb: w.maxRssMb, ...(w.lazyDisk ? { lazyDisk: w.lazyDisk } : {}) })),
                 topImporters,
                 loopLag,
                 slowestJobs: timingStats.slowestJobs,
