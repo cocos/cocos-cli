@@ -31,7 +31,8 @@ export async function saveAnimationServiceClip(options: {
         return true;
     }
 
-    if (isSkeletonClip(session.clipUuid, rootNode)) {
+    // Embedded clips use parentUuid@subId and store edits in the model's .meta file.
+    if (session.clipUuid.includes('@')) {
         await saveSkeletonAnimationMeta(session.clipUuid, clip);
         return true;
     }

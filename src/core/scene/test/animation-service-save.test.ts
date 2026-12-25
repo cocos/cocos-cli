@@ -1,4 +1,6 @@
 const mockRequest = jest.fn();
+const mockIsSkeletonClip = jest.fn();
+const mockSaveSkeletonAnimationMeta = jest.fn();
 
 jest.mock('cc', () => ({
     AnimationClip: class AnimationClip {},
@@ -14,11 +16,11 @@ jest.mock('../scene-process/rpc', () => ({
 }));
 
 jest.mock('../scene-process/service/animation/scene-node', () => ({
-    isSkeletonClip: jest.fn(() => false),
+    isSkeletonClip: mockIsSkeletonClip,
 }));
 
 jest.mock('../scene-process/service/animation/skeleton-meta', () => ({
-    saveSkeletonAnimationMeta: jest.fn(),
+    saveSkeletonAnimationMeta: mockSaveSkeletonAnimationMeta,
 }));
 
 (globalThis as any).EditorExtends = {
@@ -30,10 +32,27 @@ const { saveAnimationServiceClip } = require('../scene-process/service/animation
 describe('saveAnimationServiceClip', () => {
     beforeEach(() => {
         mockRequest.mockReset();
+        mockIsSkeletonClip.mockReturnValue(false);
+        mockSaveSkeletonAnimationMeta.mockClear();
         (globalThis as any).EditorExtends.serialize.mockClear();
     });
 
-    it('saves an existing clip asset by uuid', async () => {
+    it.each([false, true])('saves an embedded clip through its metadata (skeletal: %s)', async (skeletal) => {
+        mockIsSkeletonClip.mockReturnValue(skeletal);
+        const clip = { name: 'Walk' };
+
+        await expect(saveAnimationServiceClip({
+            session: { clipUuid: 'model@walk' },
+            rootNode: {},
+            clip,
+        })).resolves.toBe(true);
+
+        expect(mockSaveSkeletonAnimationMeta).toHaveBeenCalledWith('model@walk', clip);
+        expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('saves a standalone clip to its source file (skeletal: %s)', async (skeletal) => {
+        mockIsSkeletonClip.mockReturnValue(skeletal);
         mockRequest
             .mockResolvedValueOnce({ uuid: 'clip-uuid', url: 'db://assets/anims/Run.anim' })
             .mockResolvedValueOnce(true);
@@ -44,6 +63,7 @@ describe('saveAnimationServiceClip', () => {
             clip: { name: 'Run' },
         })).resolves.toBe(true);
 
+        expect(mockSaveSkeletonAnimationMeta).not.toHaveBeenCalled();
         expect(mockRequest).toHaveBeenNthCalledWith(1, 'assetManager', 'queryAssetInfo', ['clip-uuid']);
         expect(mockRequest).toHaveBeenNthCalledWith(2, 'assetManager', 'saveAsset', ['clip-uuid', 'serialized-clip']);
     });
