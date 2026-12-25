@@ -722,6 +722,12 @@ class PrefabUtil {
         return propOverride;
     }
 
+    public removePropertyOverridesOfTarget(instance: PrefabInstance, localID: string[]) {
+        instance.propertyOverrides = instance.propertyOverrides.filter(
+            override => !compareStringArray(override.targetInfo?.localID, localID),
+        );
+    }
+
     public removePropertyOverride(prefabInstance: PrefabInstance, localID: string[], propPath: string[]) {
         for (let i = prefabInstance.propertyOverrides.length - 1; i >= 0; i--) {
             const propOverrideItr = prefabInstance.propertyOverrides[i];

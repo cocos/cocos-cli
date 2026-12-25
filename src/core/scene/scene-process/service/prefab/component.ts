@@ -131,6 +131,8 @@ class ComponentOperation {
 
     private clearRemoval({ root, node, instance, localID }: RemovedComponentTarget) {
         prefabUtils.deleteRemovedComponent(instance, localID);
+        // A successful Reset or Apply supersedes this component's old instance values.
+        prefabUtils.removePropertyOverridesOfTarget(instance, localID);
         prefabUtils.fireChangeMsg(root);
         if (node !== root) {
             prefabUtils.fireChangeMsg(node);

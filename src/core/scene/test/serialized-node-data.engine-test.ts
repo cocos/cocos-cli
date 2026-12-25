@@ -774,6 +774,49 @@ describe('Serialized node data with the real engine', () => {
             return { outer, inner, outerInstance: outerInfo.instance };
         };
 
+        it('restores asset values after reload and recovers prior overrides on Undo', async () => {
+            const { PrefabService } = await import('../scene-process/service/prefab');
+            const { componentOperation } = await import('../scene-process/service/prefab/component');
+            const { prefabUtils } = await import('../scene-process/service/prefab/utils');
+            const audio = asset.data.addComponent(engine.AudioSource);
+            audio.__prefab = new engine.Prefab._utils.CompPrefabInfo();
+            audio.__prefab.fileId = 'audio';
+            const root = engine.instantiate(asset);
+            root.parent = scene;
+            addTree(root);
+            const instance = root['_prefab']!.instance!;
+            const live = root.getComponent(engine.AudioSource)!;
+            live.loop = true;
+            live.volume = 0.5;
+            prefabUtils.getPropertyOverride(instance, ['audio'], ['_loop']).value = live.loop;
+            prefabUtils.getPropertyOverride(instance, ['audio'], ['_volume']).value = live.volume;
+            prefabUtils.getPropertyOverride(instance, ['child'], ['_name']).value = 'Renamed';
+            root.children[0].name = 'Renamed';
+            componentOperation.onRemoveComponentInGeneralMode(live, null);
+            root.removeComponent(live);
+            engine.CCObject._deferredDestroy();
+
+            const service = new PrefabService();
+            const sceneSpy = jest.spyOn(engine.director, 'getScene').mockImplementation(() => scene);
+            try {
+                expect(await service.revertRemovedComponent({ nodeUuid: root.uuid, fileID: 'audio' })).toBe(true);
+                const restored = root.getComponent(engine.AudioSource)!;
+                expect([restored.loop, restored.volume]).toEqual([audio.loop, audio.volume]);
+                reloadScene();
+                const reloaded = scene.children[0].getComponent(engine.AudioSource)!;
+                expect([reloaded.loop, reloaded.volume]).toEqual([audio.loop, audio.volume]);
+                expect(scene.children[0].children[0].name).toBe('Renamed');
+
+                expect((await services.Service.Undo.undo()).success).toBe(true);
+                const undone = scene.children[0];
+                expect(undone.getComponent(engine.AudioSource)).toBeNull();
+                expect(prefabUtils.getPropertyOverridesOfTarget(undone['_prefab']!.instance!, ['audio']))
+                    .toMatchObject([{ propertyPath: ['_loop'], value: true }, { propertyPath: ['_volume'], value: 0.5 }]);
+            } finally {
+                sceneSpy.mockRestore();
+            }
+        });
+
         it('preserves the live lifecycle when restoring a prefab component and cleans up a failed restore', async () => {
             const { PrefabService } = await import('../scene-process/service/prefab');
             const { componentOperation } = await import('../scene-process/service/prefab/component');
@@ -811,12 +854,17 @@ describe('Serialized node data with the real engine', () => {
             remove(restored);
             expect(events).toEqual(['restore 7', 'disable', 'destroy']);
 
+            const { prefabUtils } = await import('../scene-process/service/prefab/utils');
+            const instance = root['_prefab']!.instance!;
+            const previous = prefabUtils.getPropertyOverride(instance, [target.fileID], ['count']);
+            previous.value = 9;
             const fail = jest.spyOn(Lifecycle.prototype, 'onRestore').mockImplementationOnce(() => {
                 throw new Error('restore failed');
             });
             try {
                 await expect(service.revertRemovedComponent(target)).rejects.toThrow('restore failed');
                 expect(root.getComponent(Lifecycle)).toBeNull();
+                expect(instance.propertyOverrides).toContain(previous);
                 expect(componentOperation.resolveRemovedComponent(target)?.source.__prefab?.fileId).toBe(target.fileID);
             } finally {
                 fail.mockRestore();
@@ -935,7 +983,9 @@ describe('Serialized node data with the real engine', () => {
             owner.removeComponent(component);
             engine.CCObject._deferredDestroy();
 
-            const request = jest.fn().mockResolvedValueOnce({ source: 'outer.prefab' }).mockResolvedValueOnce(true);
+            const request = jest.fn()
+                .mockResolvedValueOnce({ source: 'outer.prefab' }).mockRejectedValueOnce(new Error('disk full'))
+                .mockResolvedValueOnce({ source: 'outer.prefab' }).mockResolvedValueOnce(true);
             const { ProcessRPC } = await import('../process-rpc');
             const transport: ReturnType<typeof Rpc.getInstance> = new ProcessRPC();
             transport.request = request;
@@ -943,8 +993,17 @@ describe('Serialized node data with the real engine', () => {
             try {
                 const target = componentOperation.resolveRemovedComponent({ nodeUuid: owner.uuid, fileID });
                 expect(target?.canApplyToPrefabAsset).toBe(true);
+                const { instance, localID } = target!;
+                const sibling = ['other-instance', ...localID.slice(1)];
+                prefabUtils.getPropertyOverride(instance, localID, ['_enabled']).value = false;
+                prefabUtils.getPropertyOverride(instance, sibling, ['_enabled']).value = false;
+                await expect(componentOperation.applyRemovedComponent(target!)).rejects.toThrow('disk full');
+                expect(prefabUtils.getPropertyOverridesOfTarget(instance, localID)).toMatchObject([{ value: false }]);
+
                 const applied = await componentOperation.applyRemovedComponent(target!);
                 expect(applied).toBeTruthy();
+                expect(prefabUtils.getPropertyOverridesOfTarget(instance, localID)).toEqual([]);
+                expect(prefabUtils.getPropertyOverridesOfTarget(instance, sibling)).toMatchObject([{ value: false }]);
                 const records = JSON.parse(applied!.newPrefabContent);
                 const deletions = (id: string) => records.find((entry: { fileId: string }) => entry.fileId === id)
                     .removedComponents.map((ref: { __id__: number }) => records[ref.__id__].localID);
