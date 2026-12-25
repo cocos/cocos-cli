@@ -30,6 +30,12 @@ interface WorkerSlot {
 
 const JOB_TIMEOUT_MS = 240000;
 
+export const PREIMPORT_DIRECTORY_SCHEDULE_SCORE = 1_000_000;
+
+export function getPreImportDirectoryScheduleScore(): number {
+    return PREIMPORT_DIRECTORY_SCHEDULE_SCORE;
+}
+
 export function getSerialPipelineInflightDepth(raw: string | undefined = process.env.COCOS_PERF_FAST_DISTRIBUTED_SERIAL_PIPELINE_DEPTH): number {
     if (raw === undefined || raw.trim() === '') return 4;
     const n = Number.parseInt(raw, 10);

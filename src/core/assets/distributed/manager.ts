@@ -6,7 +6,7 @@ import { setDistributedImportExecHandler } from '@cocos/asset-db';
 import Project from '../../project';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
-import { DistributedImportPool, getSerialPipelineInflightDepth } from './pool';
+import { DistributedImportPool, getSerialPipelineInflightDepth, getPreImportDirectoryScheduleScore } from './pool';
 import { estimateDistributedJobMs, estimateCalibratedDistributedJobMs } from './estimate-job-ms';
 import { getSmallFbxPreconvertPromise, getEarliestFbxPreconvertPromise, isSmallFbxPreconvertEnabled, isGiantFbxWorkerImportEnabled, MIN_EARLIEST_FBX_BYTES } from '../manager/fbx-earliest-preconvert';
 import { buildPrescanSnapshotEntries, writePrescanSnapshotAtomic, PrescanSnapshotData } from './prescan-snapshot';
@@ -68,6 +68,7 @@ const timingStats = {
 const tPoolStart = Date.now();
 let poolLogged = false;
 let giantFbxDelegatedCount = 0;
+let directoryPriorityBoostedCount = 0;
 let prescanSnapshotFileToCleanup: string | null = null;
 let prescanSnapshotWritePromise: Promise<void> | null = null;
 let lagTimer: ReturnType<typeof setInterval> | null = null;
@@ -102,6 +103,8 @@ export function startDistributedImport(assetDBManager: unknown): void {
     activeMode = mode;
     const fast = mode === 'fast';
     giantFbxDelegatedCount = 0;
+    directoryPriorityBoostedCount = 0;
+    if (isPerfSwitchEnabled('preImportDirectoryPriority')) console.log('[dir-prio] enabled score=' + getPreImportDirectoryScheduleScore());
     distStats.dispatched = 0; distStats.succeeded = 0; distStats.failedFallback = 0; distStats.skipped = 0;
     timingStats.workers = {}; timingStats.slowestJobs = []; timingStats.runJobMsSum = 0; timingStats.ipcMsSum = 0; timingStats.applyMsSum = 0; timingStats.replayMsSum = 0; timingStats.lastFinishAtMs = 0; timingStats.firstDispatchAtMs = -1;
     poolLogged = false;
@@ -254,7 +257,12 @@ export function startDistributedImport(assetDBManager: unknown): void {
                 size: (() => { try { return fs.statSync(asset.source).size; } catch (err) { console.warn(`[distributed-import] statSync failed for ${asset.source}: ${(err as Error)?.message || err}`); return 0; } })(),
             };
             const estimateFn = isPerfSwitchEnabled('lptCalibratedEstimate') ? estimateCalibratedDistributedJobMs : estimateDistributedJobMs;
-            job.estimatedMs = estimateFn({ importerName: job.importerName, size: job.size, source: job.source });
+            if (job.importerName === 'directory' && isPerfSwitchEnabled('preImportDirectoryPriority')) {
+                job.estimatedMs = getPreImportDirectoryScheduleScore();
+                directoryPriorityBoostedCount++;
+            } else {
+                job.estimatedMs = estimateFn({ importerName: job.importerName, size: job.size, source: job.source });
+            }
             distStats.dispatched++;
             const r0 = Date.now();
             if (timingStats.firstDispatchAtMs < 0) timingStats.firstDispatchAtMs = r0 - tPoolStart;
@@ -448,6 +456,7 @@ export async function stopDistributedImport(): Promise<void> {
             }
             const topImporters = Object.entries(importerAgg).sort((a, b) => b[1].ms - a[1].ms).slice(0, 20).map(([k, v]) => ({ importer: k, n: v.n, ms: v.ms }));
             console.log('[distributed-import] ' + JSON.stringify({ mode: finishedMode, ...distStats }));
+            if (directoryPriorityBoostedCount > 0 || isPerfSwitchEnabled('preImportDirectoryPriority')) console.log('[dir-prio] ' + JSON.stringify({ boostedDirectoryJobs: directoryPriorityBoostedCount }));
             if (isPerfSwitchEnabled('giantFbxWorkerImport')) console.log('[giant-fbx-worker] ' + JSON.stringify({ delegated: giantFbxDelegatedCount }));
             console.log('[distributed-timing] ' + JSON.stringify({
                 mode: finishedMode,
