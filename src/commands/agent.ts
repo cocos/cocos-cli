@@ -1,10 +1,12 @@
 import { resolve } from 'node:path';
 import { BaseCommand } from './base';
+import { getEnginePathOverride } from '../global';
 import { gameSdkArgs, runGameTool } from './tools';
 
 interface InstallOptions {
     project: string;
     sdk?: string;
+    host?: string;
     node?: string;
     playwright?: string;
     chrome?: string;
@@ -18,6 +20,14 @@ export class AgentCommand extends BaseCommand {
     register(): void {
         const agent = this.program.command('agent')
             .description('Manage the project Cocos game development Agent');
+        agent.command('goal')
+            .description('Freeze a game acceptance plan, track its status or verify the current game')
+            .helpOption(false).allowUnknownOption().argument('[args...]')
+            .action((args: string[]) => {
+                const engine = getEnginePathOverride();
+                if (engine) args.push('--engine-path', engine);
+                runGameTool('scripts/game-goal.cjs', args);
+            });
         agent.command('update')
             .description('Check the local Agent bundle or apply the exact update approved by the developer')
             .option('-j, --project <path>', 'Game project directory', '.')
@@ -30,6 +40,7 @@ export class AgentCommand extends BaseCommand {
         agent.command('install')
             .description('Install the bundled Agent, PinK hooks and Web playtest into an existing game')
             .option('-j, --project <path>', 'Game project directory', '.')
+            .option('--host <host>', 'Register project hooks for pink (default), codex or claude')
             .option('--sdk <path>', 'Use the cocos-cli installation at this path for preview builds')
             .option('--node <executable>', 'Override the Node executable for Web builds')
             .option('--playwright <module>', 'Playwright module name or absolute module path')
@@ -40,6 +51,7 @@ export class AgentCommand extends BaseCommand {
             .option('--cleanup-legacy', 'With --upgrade, remove unmodified legacy tools after migrating their callers')
             .action((options: InstallOptions) => {
                 const args = [resolve(options.project), ...gameSdkArgs(options.sdk)];
+                if (options.host !== undefined) args.push('--host', options.host);
                 if (options.node) args.push('--node', options.node);
                 if (options.playwright) args.push('--playwright', options.playwright);
                 if (options.chrome) args.push('--chrome', options.chrome);

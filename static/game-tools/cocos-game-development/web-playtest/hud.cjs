@@ -3,26 +3,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-function validate(spec, stepCount) {
-    if (spec === undefined) return;
-    if (!spec || !Number.isInteger(spec.afterStep) || spec.afterStep < 0 || spec.afterStep > stepCount ||
-        !Array.isArray(spec.targets) || spec.targets.length < 1 || spec.targets.length > 4) {
-        throw new Error('profilerHud needs afterStep (0 = opening) and 1–4 targets');
-    }
-    for (const target of spec.targets) {
-        const box = target?.rect;
-        const validBox = Array.isArray(box) && box.length === 4 && box.every(x => Number.isFinite(x) && x >= 0) &&
-            box[2] > 0 && box[3] > 0 && box[0]+box[2] <= 1 && box[1]+box[3] <= 1;
-        const validNode = typeof target?.node === 'string' && target.node.length <= 2048 &&
-            target.node.split('/').every(part => part && part !== '.' && part !== '..');
-        if (typeof target?.name !== 'string' || !target.name.trim() || target.name.length > 128 ||
-            !((validBox && target.node === undefined) || (validNode && box === undefined)) ||
-            (target.allowOverlap !== undefined && typeof target.allowOverlap !== 'boolean')) {
-            throw new Error('Each profilerHud target needs a name and a canvas rect [x,y,width,height] or one Label/Sprite node');
-        }
-    }
-}
-
 // Runs inside the isolated decoder page. Node coverage is the reversible difference made by
 // disabling just its renderer with stats hidden. A UITransform's transparent padding is excluded.
 async function compare({images, rect, mesh}) {
@@ -197,4 +177,4 @@ async function inspect({game, reference, decoder, spec, output, report}) {
     }
 }
 
-module.exports={validate,inspect,inspectMeshes};
+module.exports={inspect,inspectMeshes};

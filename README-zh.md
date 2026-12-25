@@ -98,6 +98,8 @@ cocos --help
 cocos agent install
 ```
 
+默认使用 PinK。可选 `--host codex` 或 `--host claude` 接入已有宿主。版本不确定时先用 `cocos tools profile --guide`。需要按固定要求交付时，见[目标、独立验收与无头编辑器](docs/zh/cocos-game-tools.md#按任务选用工具)。
+
 新电脑需要同时准备试玩浏览器时，使用 `cocos agent install --with-browser`。此选项复用现有 Playwright 和 Chrome。缺少组件时，使用现有 Node.js 和 npm 按需准备 Playwright 及 Chromium。
 
 安装器将项目 Skill、规则、Hook 指引和按需读取的引擎知识作为 Markdown 放在 `docs/game-agent/cocos-game-development/`。已有 `.agents/skills/cocos-game-development/` 安装的项目沿用原布局。CLI 在 `static/game-tools/cocos-game-development/` 分发可执行工具，并单独安装到工程的 `tools/cocos-game-development/`。PinK 从 `.github/hooks/` 读取生成的 Hook 配置。

@@ -13,7 +13,7 @@ const chrome = process.env.CHROME_PATH ?? '';
 const runner = path.join(__dirname, 'replay.cjs');
 const exitCodes = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 
-function runCase(expected, { init = '', read = '', repeat = false, profilerHud, meshEffect, inputs = [{ key: 'Space' }], timeoutMs = 2400, planSteps } = {}) {
+function runCase(expected, { init = '', read = '', repeat = false, profilerHud, meshEffect, quality, inputs = [{ key: 'Space' }], timeoutMs = 2400, planSteps } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-browser-controls-'));
     try {
         const scene = path.join(root, 'scene.html');
@@ -32,7 +32,7 @@ function runCase(expected, { init = '', read = '', repeat = false, profilerHud, 
         const plan = path.join(root, 'plan.json');
         const selected = planSteps || steps;
         fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: selected.map(s => s.requirement).join('，'),
-            steps: selected, profilerHud, meshEffect }));
+            steps: selected, profilerHud, meshEffect, quality }));
 
         const job = spawnSync(process.execPath, [runner, plan, pathToFileURL(scene).href, root, playwright, chrome, 'expected'],
             { encoding: 'utf8', timeout: 45000, windowsHide: true });
@@ -53,14 +53,15 @@ test('reports the minimum observation and input time when validating a plan', ()
         const step = { requirement: '打开门', inputs: [{ click: [0.2, 0.3] }, { key: 'Space' }, { key: 'KeyG', holdMs: 300 }],
             observe: { node: 'Door', field: 'open' }, before: false, after: true };
         const steps = [step, { ...step, timeoutMs: 15000 }];
-        const minimum = profilerHud => {
-            fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门', steps, profilerHud }));
+        const minimum = (profilerHud, quality) => {
+            fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门', steps, profilerHud, quality }));
             const result = spawnSync(process.execPath, [runner, plan], { encoding: 'utf8' });
             assert.equal(result.status, 0, result.stderr);
             return Number(result.stdout);
         };
         assert.equal(minimum(), 2500 + 15000 + (300 + 60) * 2);
         assert.equal(minimum({ afterStep: 2, targets: [{ name: 'Title', rect: [0, 0, 0.2, 0.3] }] }), 2500 + 15000 + (300 + 60) * 2);
+        assert.equal(minimum(undefined, { performance: { maxP95Ms: 40 } }), minimum() + 15000);
         steps.push(step, step);
         assert.equal(minimum(), 4 * 2500 + 15000 + (300 + 60) * 5);
         const validate = (sequence = [step]) => {
@@ -86,7 +87,85 @@ test('reports the minimum observation and input time when validating a plan', ()
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('quality rejects empty, misspelled or vacuous checks', () => {
+    const { validate } = require('../scripts/playtest-quality.cjs');
+    const target = { region: [0.1, 0, 0.9, 1], color: [0, 100, 255], minRatio: 0.2 };
+    validate(undefined);
+    validate({ visual: [target], performance: { maxP95Ms: 40 } });
+    for (const spec of [null, {}, { visual: [] }, { visuals: [target] }, { performance: null },
+        { performance: { samples: 19, maxP95Ms: 40 } }, { performance: { maxP95Ms: 0 } },
+        { performance: { maxP95Ms: 40, minFPS: 60 } }]) assert.throws(() => validate(spec), /quality/);
+    for (const patch of [{ region: [0.3, 0, 0.8, 1] }, { region: [0, 0, 1, 0] }, { color: [0, 0, 300] },
+        { minRatio: 0 }, { tolerance: 255 }]) assert.throws(() => validate({ visual: [{ ...target, ...patch }] }), /quality/);
+});
+
+test('quality evidence must match the plan and recomputed observations', () => {
+    const { validateEvidence } = require('../scripts/playtest-quality.cjs');
+    const visual = [{ region: [0, 0, 1, 1], color: [15, 20, 200], minRatio: 0.4 }];
+    const spec = { performance: { maxP95Ms: 20 }, visual };
+    const evidence = { status: 'PASS', screenshot: 'game-only.png',
+        visual: [{ ...visual[0], status: 'PASS', tolerance: 12, matched: 5, pixels: 10, ratio: 0.5 }],
+        performance: { status: 'PASS', maxP95Ms: 20, samples: 60, p95Ms: 16, intervalsMs: Array(60).fill(16) } };
+    assert.equal(validateEvidence(), true);
+    assert.equal(validateEvidence(spec, evidence), true);
+    assert.throws(() => validateEvidence(spec), /quality/);
+    assert.throws(() => validateEvidence({ visual }, evidence), /quality/);
+    for (const patch of [{ matched: 0 }, { ratio: 1 }, { pixels: 0 }, { tolerance: 30 }, { color: [0, 0, 0] },
+        { region: [0, 0, 0.5, 1] }, { minRatio: 0.3 }, { status: 'UNVERIFIED' }, { matched: 2, ratio: 0.2 }]) {
+        assert.throws(() => validateEvidence(spec, { ...evidence, visual: [{ ...evidence.visual[0], ...patch }] }), /quality/);
+    }
+    for (const patch of [{ maxP95Ms: 25 }, { samples: 20 }, { intervalsMs: [] }, { p95Ms: 10 },
+        { intervalsMs: Array(60).fill(25), p95Ms: 25 }]) {
+        assert.throws(() => validateEvidence(spec, { ...evidence, performance: { ...evidence.performance, ...patch } }), /quality/);
+    }
+});
+
+test('quality uses nearest-rank P95 and distinguishes missing measurements from failed budgets', async () => {
+    const { inspect } = require('./quality.cjs');
+    const measure = (intervals, maxP95Ms = 30) => inspect({ performance: { samples: 20, maxP95Ms } }, {
+        evaluate: async () => intervals,
+    });
+    const data = [80, 30, ...Array(18).fill(16)];
+    const result = await measure(data);
+    assert.equal(result.status, 'PASS');
+    assert.equal(result.performance.p95Ms, 30);
+    assert.equal(result.performance.intervalsMs[0], 80);
+    assert.equal((await measure(data, 29)).status, 'FAIL');
+    assert.equal((await measure(data.slice(1))).status, 'UNVERIFIED');
+    assert.equal((await measure(Array(20).fill(0))).status, 'UNVERIFIED');
+});
+
 describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGHT_MODULE to run the browser checks' }, () => {
+    test('quality checks the saved final screenshot and advancing frames', () => {
+        const quality = {
+            performance: { samples: 20, maxP95Ms: 1000 },
+            visual: [{ region: [0.2, 0.4, 0.04, 0.08], color: [10, 175, 20], tolerance: 5, minRatio: 1 }],
+        };
+        const init = `
+            let frames = 0;
+            cc.director.getTotalFrames = () => frames;
+            requestAnimationFrame(function tick() { frames++; requestAnimationFrame(tick); });
+            onkeydown = () => {
+                const ctx = document.querySelector('canvas').getContext('2d');
+                ctx.fillStyle = 'rgb(10,180,20)';
+                ctx.fillRect(50,50,30,30);
+                state = true;
+            };`;
+        const result = runCase('PASS', { quality, init, timeoutMs: 300 });
+        assert.equal(result.quality.screenshot, 'game-only.png');
+        assert.equal(result.quality.visual[0].ratio, 1);
+        assert.equal(result.quality.performance.intervalsMs.length, 20);
+        assert(result.quality.performance.p95Ms > 0);
+        quality.visual[0].tolerance = 4;
+        const mismatch = runCase('FAIL', { quality: { visual: quality.visual }, init, timeoutMs: 300 });
+        assert.equal(mismatch.quality.visual[0].ratio, 0);
+        assert.match(mismatch.diagnostic, /quality.visual/);
+        const missing = runCase('UNVERIFIED', { quality: { performance: quality.performance },
+            init: 'onkeydown = () => { state = true; };', timeoutMs: 300 });
+        assert.equal(missing.quality.performance.status, 'UNVERIFIED');
+        assert.match(missing.diagnostic, /getTotalFrames/);
+    });
+
     for (const [mode, hide] of [
         ['transparent', "canvas.style.opacity = '0'"],
         ['transparent ancestor', "canvas.parentElement.style.opacity = '0'"],

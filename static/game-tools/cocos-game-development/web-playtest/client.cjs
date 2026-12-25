@@ -9,7 +9,9 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
 const { matchesPlaytestEngine, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
 const { buildPlatform, projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
+const { buildEnvironment, receiptKeyFor, toolKey } = require('../scripts/playtest-identity.cjs');
 const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
+const { validateEvidence } = require('../scripts/playtest-quality.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
 const { locateBrowser } = require('./portable-tools.cjs');
@@ -199,7 +201,7 @@ function cacheEntry(file) {
     return {};
 }
 
-function reusedReceipt(previous, identity, root, artifacts, source, planDigest, tools) {
+function reusedReceipt(previous, identity, root, artifacts, source, planDigest, tools, quality) {
     try {
         if (previous?.key !== identity) return undefined;
         const { result } = previous;
@@ -213,6 +215,12 @@ function reusedReceipt(previous, identity, root, artifacts, source, planDigest, 
                 return name === path.basename(name) && retainedNames.test(name) && fileInfo(file)?.isFile() &&
                     sha(fs.readFileSync(file)) === digest;
             })) {
+            if (quality && result.status === 'PASS') {
+                if (!previous.artifacts['browser.json'] || (quality.visual && !previous.artifacts['game-only.png'])) return;
+                const report = JSON.parse(fs.readFileSync(path.join(folder, 'browser.json'), 'utf8'));
+                if (report.status !== 'PASS') return;
+                validateEvidence(quality, report.quality);
+            }
             // Only the original call created these files. Reusing the evidence
             // must never explain another change to project dependencies.
             const reused = { ...result, reused: true };
@@ -255,30 +263,16 @@ function saveCache(artifacts, last, value) {
     } finally { fs.rmSync(pending, { force: true }); }
 }
 
-function buildEnvironment(node, sdk) {
-    const env = { ...process.env };
-    // The per-run scratch paths are assigned after the cache lookup.
-    for (const key of Object.keys(env)) {
-        if (['TMPDIR', 'TMP', 'TEMP'].includes(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
-    }
-    const pathVariable = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
-    // Both the CLI and Stop launch this Node. Normalize the environment passed
-    // to the build itself, preserving the first occurrence of every search path.
-    const search = [path.dirname(node), path.join(sdk, 'node_modules/.bin'), ...(env[pathVariable]?.split(path.delimiter) ?? [])];
-    env[pathVariable] = [...new Set(search)].join(path.delimiter);
-    if (process.platform !== 'win32') {
-        // The build starts a Node process directly, independent of the shell
-        // that dispatched the author command or the Stop event.
-        env._ = node;
-        delete env.SHLVL;
-    }
-    return env;
+function attachGoalIdentity(root, result, inputs, identity) {
+    if (!fileInfo(path.join(root, '.cocos-agent/game-goal.sqlite3'))?.isFile()) return;
+    result.build_inputs = inputs.digest;
+    if (identity && result.local_resources_only) result.build_identity = identity;
 }
 
 function activeTools(context, resolved = resolvePlaytestEngine(context.root, context)) {
     const { playwright, chrome } = context.tools ?? locateBrowser(context.root, resolved);
-    const key = sha(JSON.stringify([resolved.engineKey, resolved.node, playwright, chrome]));
-    return { ...resolved, playwright, chrome, key };
+    const tools = { ...resolved, playwright, chrome };
+    return { ...tools, key: toolKey(tools) };
 }
 
 function sameBinding(context, tools) {
@@ -346,16 +340,18 @@ async function run(context, signal) {
         const snapshot = () => buildInputFingerprint(tools, root, artifacts, deadline);
         const before = snapshot();
         if (before?.diagnostic) return receipt('UNVERIFIED', 'setup', before.diagnostic, { source, plan_sha256: planDigest });
-        // Capture the stable context once, without the per-run scratch paths.
-        // A cold build can change the digest between lookup and publication.
-        const contextKey = writable && before?.reusable && sha(JSON.stringify([
-            source, planDigest, sha(fs.readFileSync(clientFile)), tools.key, Object.keys(env).sort().map(key => [key, env[key]]),
-        ]));
-        const receiptKey = inputs => contextKey && inputs?.reusable && sha(contextKey + inputs.digest);
-        const lookup = receiptKey(before);
-        const reused = lookup && reusedReceipt(previous, lookup, root, artifacts, source, planDigest, tools);
-        if (reused) return sameBinding(context, tools) && sourceFingerprint(root) === source ? reused
-            : receipt('UNVERIFIED', 'setup', '核对回执期间源码、SDK 或工具配置已变化，请重新试玩。');
+        const receiptKey = writable && before?.reusable
+            ? receiptKeyFor({ source, planDigest, pin: sha(fs.readFileSync(clientFile)), tools, env })
+            : () => undefined;
+        // Build identity cannot reproduce the machine load and frame cadence of this request.
+        const lookup = !plan.quality?.performance && receiptKey(before);
+        const reused = lookup && reusedReceipt(previous, lookup, root, artifacts, source, planDigest, tools, plan.quality);
+        if (reused) {
+            // The original run may predate the Goal. Use the validated cache key.
+            attachGoalIdentity(root, reused, before, lookup);
+            return sameBinding(context, tools) && sourceFingerprint(root) === source ? reused
+                : receipt('UNVERIFIED', 'setup', '核对回执期间源码、SDK 或工具配置已变化，请重新试玩。');
+        }
         pruneRuns(artifacts);
         const shadow = path.join(tmp, 'game');
         const dest = path.join(tmp, 'out/web');
@@ -445,6 +441,16 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     details.evidence = path.relative(root, evidence);
     if (CODE[report.status] !== replay.code) return receipt('UNVERIFIED', 'browser', '浏览器进程退出码和报告不一致', details);
     details.execution = 'COMPLETED';
+    if (plan.quality && report.status === 'PASS') {
+        try {
+            validateEvidence(plan.quality, report.quality);
+            if (plan.quality.visual && (!report.screenshots.includes('game-only.png') || !fileInfo(path.join(out, 'game-only.png'))?.isFile())) {
+                throw new Error('Missing game-only.png');
+            }
+        } catch (error) {
+            return receipt('UNVERIFIED', 'browser', '浏览器质量证据不完整：' + error.message, details);
+        }
+    }
     details.local_resources_only = report.localResourcesOnly === true;
     let result = receipt(report.status, 'browser', report.diagnostic.slice(0, 1500), details);
     if (required || report.status !== 'PASS') {
@@ -468,6 +474,7 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
             return receipt('UNVERIFIED', 'browser', diagnostic, details);
         }
         if (current.reusable) identity = receiptKey(built);
+        attachGoalIdentity(root, result, current, identity);
     }
     if (!sameBinding(context, tools)) {
         return receipt('UNVERIFIED', 'browser', '试玩期间 SDK 或工具配置已变化或无法复核，请重新试玩。', details);

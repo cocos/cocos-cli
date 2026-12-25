@@ -43,10 +43,12 @@ ${entry}\n`;
 
 function clientSource(tools) {
     // Both processes run only the modules bundled into the pinned launcher.
-    const browser = bundle(['../scripts/playtest-control.cjs', '../scripts/playtest-build.cjs', './hud.cjs', './replay.cjs'],
+    const browser = bundle(['../scripts/playtest-control.cjs', '../scripts/playtest-build.cjs',
+        '../scripts/playtest-quality.cjs', '../scripts/playtest-plan.cjs', './hud.cjs', './quality.cjs', './replay.cjs'],
         "load('./replay.cjs');");
     const sources = ['../scripts/engine-selection.cjs', '../scripts/serve-web.cjs', '../scripts/project-files.cjs',
         '../scripts/playtest-inputs.cjs', '../scripts/playtest-modules.cjs', '../scripts/playtest-templates.cjs',
+        '../scripts/playtest-identity.cjs', '../scripts/playtest-quality.cjs',
         './web-source.cjs', './build-inputs.cjs', './portable-tools.cjs', './client.cjs'];
     return Buffer.from(bundle(sources, `void load('./client.cjs').main(process.argv.slice(2), {
     root: require('node:path').resolve(__dirname, '../../..'), clientFile: __filename,
@@ -54,7 +56,7 @@ function clientSource(tools) {
 });`));
 }
 
-function nextFiles(tools, pinkDocs) {
+function nextFiles(tools, pinkDocs, pink = true) {
     const client = clientSource(tools);
     const entry = `${webTools}/web-request.cjs`;
     const guide = fs.readFileSync(path.join(installer.MARKDOWN, 'references/web-playtest.md'), 'utf8');
@@ -63,9 +65,11 @@ function nextFiles(tools, pinkDocs) {
         [`${webTools}/bench-preview.cjs`]: client,
         [entry]: fs.readFileSync(path.join(__dirname, 'request-hook.cjs')),
         [`${webTools}/web-source.cjs`]: fs.readFileSync(path.join(__dirname, 'web-source.cjs')),
+        [`${webTools}/portable-tools.cjs`]: fs.readFileSync(path.join(__dirname, 'portable-tools.cjs')),
+        [`${webTools}/build-inputs.cjs`]: fs.readFileSync(path.join(__dirname, 'build-inputs.cjs')),
         '.cocos-agent/web-playtest.md': Buffer.from(pinkDocs ? guide : guide.replaceAll(installer.DOCS_PATH, installer.SKILL_PATH)),
         [installer.PREVIEW_PIN]: Buffer.from(`${installer.digest(client)}\n`),
-        [stopConfig]: hook,
+        ...(pink && { [stopConfig]: hook }),
     };
 }
 
@@ -91,16 +95,16 @@ function checkLegacyWeb(project, previous, { upgrade, cleanupLegacy } = {}) {
     return retired;
 }
 
-function installClient(project, tools = null, { upgrade = false, cleanupLegacy = false, pinkDocs = true, legacyFiles } = {}, transaction) {
+function installClient(project, tools = null, { upgrade = false, cleanupLegacy = false, pinkDocs = true, pink = true, legacyFiles } = {}, transaction) {
     project = fs.realpathSync.native(project);
-    installer.previewHookTarget(project);
+    if (pink) installer.previewHookTarget(project);
     const file = installer.checkedPath(project, webInstall);
     let oldReceipt = installer.fileHash(file);
     const managed = tools === null || oldReceipt !== null;
     const previous = oldReceipt ? installer.validateHashes(installer.readJSON(file)) :
         legacyFiles ? installer.validateHashes(legacyFiles) : {};
     const retired = checkLegacyWeb(project, previous, { upgrade, cleanupLegacy });
-    const generated = nextFiles(tools, pinkDocs);
+    const generated = nextFiles(tools, pinkDocs, pink);
     const targets = [];
     for (const [name, data] of Object.entries(generated)) {
         const destination = installer.checkedPath(project, name);
@@ -138,9 +142,11 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
         for (const name of retired) remove(installer.checkedPath(project, name), previous[name]);
         if (managed && expectedMarker !== oldReceipt) write(file, manifest, 0o644, oldReceipt);
         if (markerHash) remove(marker, markerHash);
-        installer.projectEntry(project, pinkDocs, upgrade, write);
-        installer.pinkStartupHook(project, pinkDocs, upgrade, write);
-        installer.pinkFeedback(project, pinkDocs, upgrade, write);
+        installer.projectEntry(project, pinkDocs, upgrade, write, pink);
+        if (pink) {
+            installer.pinkStartupHook(project, pinkDocs, upgrade, write);
+            installer.pinkFeedback(project, pinkDocs, upgrade, write);
+        }
     }
     if (transaction) apply(transaction);
     else installer.withInstallRollback(project, apply);

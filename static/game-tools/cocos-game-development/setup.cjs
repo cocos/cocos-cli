@@ -159,13 +159,23 @@ function saveProfile(project, chosen, saved, write) {
 
 function setup(project, values) {
     base.validateNodeRuntime();
+    const { major } = require('./scripts/game-profile.cjs').identify(project);
+    if (major && major !== 4) {
+        throw new Error('此工程不使用 Cocos 4.x 托管构建。请用 cocos tools profile --guide 查看对应版本的开发与验收路径。');
+    }
     base.validateProject(project);
     const previous = agent.installed(project);
     const release = agent.release(__dirname);
     const docs = base.checkedPath(project, base.DOCS_PATH);
     const skill = base.checkedPath(project, base.SKILL_PATH);
     const pinkDocs = !(base.lstat(skill) || (base.lstat(docs)?.isDirectory() && !base.hasDocsInstall(project)));
-    const workspace = workspaceSetting(project);
+    // An explicit host adds a registration. Re-installing or upgrading retains the project's choices.
+    const host = values.host;
+    if (host !== undefined && !['pink', 'codex', 'claude'].includes(host)) throw new Error('选择 --host pink、codex 或 claude。');
+    const hosts = new Set(previous?.hosts ?? (previous || !host ? ['pink'] : []));
+    if (host) hosts.add(host);
+    const pink = hosts.has('pink');
+    const workspace = pink && workspaceSetting(project);
     const requestedTools = Boolean(values.sdk || values.engine || values.node || values.playwright || values.chrome || values['with-browser']);
     const migration = base.migrationOptions(values);
     const { upgrade } = migration;
@@ -209,8 +219,9 @@ function setup(project, values) {
         }
     }
     const custom = !installedWeb && !standaloneWeb && !legacy && Boolean(authored);
-    const registerPreview = custom && base.planPinkPlaytest(project, pinkDocs, upgrade, useProject);
-    if (!custom && !standaloneWeb) base.previewHookTarget(project);
+    const registerHost = host && host !== 'pink' && require('./hooks/host-install.cjs').planHost(project, host, { custom });
+    const registerPreview = custom && base.planPinkPlaytest(project, pinkDocs, upgrade, useProject, pink);
+    if (pink && !custom && !standaloneWeb) base.previewHookTarget(project);
 
     const currentProfile = engines.readToolProfile(project);
     const saved = legacy ? {
@@ -240,10 +251,10 @@ function setup(project, values) {
         const { write } = transaction;
         if (custom || standaloneWeb) {
             base.install(project, upgrade, pinkDocs, write);
-            base.projectEntry(project, pinkDocs, upgrade, write);
-            base.pinkStartupHook(project, pinkDocs, upgrade, write);
+            base.projectEntry(project, pinkDocs, upgrade, write, pink);
+            if (pink) base.pinkStartupHook(project, pinkDocs, upgrade, write);
             if (standaloneWeb) {
-                base.pinkFeedback(project, pinkDocs, upgrade, write);
+                if (pink) base.pinkFeedback(project, pinkDocs, upgrade, write);
                 console.log('沿用本工程已登记的 Web 试玩客户端。');
             } else {
                 registerPreview(write);
@@ -251,13 +262,14 @@ function setup(project, values) {
         } else {
             const { installClient } = require('./web-playtest/install.cjs');
             if (legacy) saveProfile(project, chosen, saved, write);
-            installClient(project, null, { ...migration, pinkDocs, legacyFiles: legacy?.files }, transaction);
+            installClient(project, null, { ...migration, pinkDocs, pink, legacyFiles: legacy?.files }, transaction);
         }
         if (!legacy && saveTools) saveProfile(project, chosen, saved, write);
         if (custom && requestedTools) {
             console.log(`工具配置已登记到 ${engines.toolProfile(project)}。现有试玩客户端需自行读取这些配置。`);
         }
-        base.progressHook(project, pinkDocs, upgrade, write);
+        if (pink) base.progressHook(project, pinkDocs, upgrade, write);
+        if (registerHost) registerHost(write);
         if (workspace.data) {
             const mode = workspace.old === null ? 0o644 : fs.statSync(workspace.filename).mode & 0o777;
             write(workspace.filename, workspace.data, mode, workspace.old);
@@ -273,21 +285,25 @@ function setup(project, values) {
             runChecked(process.execPath, args, { stdio: 'inherit', env: { ...process.env, COCOS_AGENT_INSTALLING: '1' } });
         }
         base.finishMigration(project, pinkDocs, migration, transaction);
-        agent.record(base, project, previous, release, { pinkDocs, web: !custom && !standaloneWeb }, write);
+        agent.record(base, project, previous, release, {
+            pinkDocs, web: !custom && !standaloneWeb, hosts: pink && hosts.size === 1 ? undefined : [...hosts],
+        }, write);
     });
     console.log(`Cocos 游戏开发 Agent 已安装到 ${project}`);
+    if (host === 'codex') console.log('请在受信任的本地 Codex 工程用 /hooks 核对命令后启用。');
+    if (host === 'claude') console.log('请核对 Claude Code 的项目 Hook，确认支持 command args 且 PATH 能找到 Node.js 22.17+。');
     if (!custom && !standaloneWeb) console.log('本地试玩宿主：从游戏根运行 cocos tools playtest --serve。');
 }
 
 function main(argv) {
     const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-        sdk: { type: 'string' }, 'default-sdk': { type: 'string' }, engine: { type: 'string' }, node: { type: 'string' },
+        host: { type: 'string' }, sdk: { type: 'string' }, 'default-sdk': { type: 'string' }, engine: { type: 'string' }, node: { type: 'string' },
         playwright: { type: 'string' }, chrome: { type: 'string' }, 'with-browser': { type: 'boolean' },
         upgrade: { type: 'boolean' }, 'cleanup-legacy': { type: 'boolean' },
         'use-project-preview': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     } });
     if (values.help) {
-        console.log('用法：cocos agent install [--project 工程目录] [--sdk SDK] [--upgrade [--cleanup-legacy]] [--with-browser] [--use-project-preview]');
+        console.log('用法：cocos agent install [--project 工程目录] [--host pink|codex|claude] [--sdk SDK] [--upgrade [--cleanup-legacy]] [--with-browser] [--use-project-preview]');
         return;
     }
     if (positionals.length > 1) throw new Error('安装时请只指定一个游戏工程路径。');

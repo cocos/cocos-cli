@@ -135,6 +135,9 @@ function verifyRuntime(output) {
     for (const [script, usage] of [
         ['setup.cjs', /cocos agent install/],
         ['scripts/agent-update.cjs', /cocos agent update/],
+        ['scripts/game-profile.cjs', /cocos tools profile/],
+        ['scripts/game-goal.cjs', /cocos agent goal/],
+        ['scripts/headless.cjs', /cocos tools headless/],
         ['scripts/engine-update.cjs', /cocos tools engine-update/],
         ['scripts/playtest-gate.cjs', /cocos tools playtest-gate/],
         ['scripts/playtest-web.cjs', /playtest-web\.cjs/],

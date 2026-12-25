@@ -1,0 +1,225 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { identify, inspect, guide } = require('./game-profile.cjs');
+const { command, context, stop } = require('./game-goal.cjs');
+const { audit, review } = require('./game-qa.cjs');
+const { sha, sourceFingerprint } = require('../web-playtest/web-source.cjs');
+const { receiptKeyFor } = require('./playtest-identity.cjs');
+const { resolvePlaytestEngine } = require('./engine-selection.cjs');
+const preview = require('../hooks/pink-project-preview.cjs');
+
+const step = { requirement: 'fire', observe: { node: 'Ship', field: 'count' }, inputs: [{ key: 'Space' }], before: 0, after: 3 };
+const plan = { scene: 'assets/Demo.scene', intent: 'fire', steps: [step] };
+const row = { ...step, inputs: [{ key: 'Space', holdMs: 60 }], idle: 0, controlBefore: 0, controlAfter: 0, controlSamples: 2 };
+const report = { ...plan, status: 'PASS', steps: [row], errors: [], localResourcesOnly: true, visual: { visible: true,
+        frames: [{ name: 'game-only.png', visibleSamples: 4, gameColors: 3, range: 24, contentFraction: 0.1 }] },
+    screenshots: ['start.png', 'step-1.png', 'game-only.png'] };
+
+function fixture(t) {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-goal ')));
+    t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+    function write(file, value) {
+        const name = path.join(root, file);
+        fs.mkdirSync(path.dirname(name), { recursive: true });
+        fs.writeFileSync(name, typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value));
+    }
+    write('package.json', { version: '2.4.15', creator: { version: '4.0.0' } });
+    write('settings/game-agent-playtest.json', plan);
+    write(preview.MANAGED_CLIENT, 'not executed');
+    write(preview.PIN, sha('not executed'));
+    return { root, write };
+}
+
+test('project version ignores app releases, isolates older Creator and never guesses the CLI for unknown metadata', t => {
+    const { root, write } = fixture(t);
+    assert.equal(identify(root).major, 4);
+    write('package.json', { version: '4.0.0' });
+    assert.equal(identify(root).major, null);
+    write('project.json', { engine: 'cocos-creator', version: '2.4.15' });
+    assert.equal(inspect(root).mode, 'creator');
+    assert.match(guide(root, inspect(root)), /\.fire/);
+    write('package.json', { creator: { version: '3.8.8' } });
+    const creator = inspect(root, { 'default-sdk': root });
+    assert.deepEqual(creator.knowledge, ['common', 'creator-3']);
+    assert.equal(creator.cli, undefined);
+    assert.doesNotMatch(guide(root, creator), /\.fire|4\.x 托管试玩/);
+    const engine = path.join(root, 'engine');
+    write('engine/package.json', { version: '4.0.0' });
+    assert.equal(inspect(root, { engine }).mode, 'inspect');
+    write('engine/package.json', { version: '3.8.7' });
+    assert.equal(inspect(root, { engine }).mode, 'inspect');
+    write('engine/package.json', { version: '3.8.8' });
+    assert.equal(inspect(root, { engine }).mode, 'creator');
+    write('package.json', { pink: { from: 'pink' } });
+    assert.equal(identify(root).major, 4);
+});
+
+test('goal management is opt-in, preserves frozen criteria, pauses, and rejects late results', t => {
+    const { root, write } = fixture(t);
+    assert.deepEqual(command(root, 'status'), { status: 'EMPTY' });
+    assert.equal(context(root), '');
+    assert.equal(stop(root), null);
+    const state = path.join(root, '.cocos-agent/game-goal.sqlite3');
+    assert.equal(fs.existsSync(state), false);
+    write('settings/game-agent-playtest.json', { ...plan, steps: [{ ...step, after: 0 }] });
+    assert.throws(() => command(root, 'set'));
+    assert.equal(fs.existsSync(state), false);
+    write('settings/game-agent-playtest.json', plan);
+    const first = command(root, 'set');
+    assert.ok(context(root).includes(first.goal));
+    assert.throws(() => command(root, 'set'));
+    assert.equal(command(root, 'pause').status, 'PAUSED');
+    assert.equal(context(root), '');
+    assert.equal(stop(root), null);
+    assert.throws(() => command(root, 'verify'));
+    assert.equal(command(root, 'resume').status, 'ACTIVE');
+    write('settings/game-agent-playtest.json', { ...plan, steps: [{ ...step, after: 2 }] });
+    const spy = t.mock.method(preview, 'play', () => {
+        command(root, 'pause');
+        return { status: 'PASS' };
+    });
+    assert.equal(command(root, 'status').status, 'UNVERIFIED');
+    assert.equal(command(root, 'verify').status, 'UNVERIFIED');
+    assert.equal(stop(root).status, 'UNVERIFIED');
+    assert.equal(spy.mock.callCount(), 0);
+    write('settings/game-agent-playtest.json', plan);
+    assert.equal(command(root, 'verify').status, 'UNVERIFIED');
+    assert.equal(spy.mock.callCount(), 1);
+    assert.equal(command(root, 'status').status, 'PAUSED');
+    assert.throws(() => command(root, 'clear', 'wrong'));
+    assert.equal(command(root, 'clear', first.goal).status, 'CLEARED');
+    assert.equal(command(root, 'status').status, 'EMPTY');
+});
+
+test('only an explicit continuation of the last bound game goal carries over in the same session', t => {
+    const { root, write } = fixture(t);
+    const web = require('../web-playtest/request-hook.cjs');
+    const db = web.state(root);
+    t.after(() => db.close());
+    function prompt(text, session = 'one') {
+        const result = web.event(db, root, { hook_event_name: 'UserPromptSubmit', session_id: session, prompt: text });
+        if (db.isTransaction) db.exec('COMMIT');
+        return result.hookSpecificOutput.additionalContext;
+    }
+    function associate() {
+        const id = prompt('fire').match(/bind ([0-9a-f]{32})/)[1];
+        web.bind(db, root, id, ['fire']);
+        db.exec('COMMIT');
+    }
+    const first = command(root, 'set');
+    associate();
+    assert.match(prompt('继续修复', 'other'), /playtest bind/);
+    assert.match(prompt('继续修复'), /沿用上轮/);
+    assert.match(prompt('continue.'), /沿用上轮/);
+    assert.match(prompt('继续修复，换一种玩法'), /playtest bind/);
+    assert.match(prompt('继续'), /playtest bind/);
+    associate();
+    command(root, 'clear', first.goal);
+    command(root, 'set');
+    assert.match(prompt('继续修复'), /playtest bind/);
+    associate();
+    write('settings/game-agent-playtest.json', { ...plan, intent: 'fire again' });
+    assert.match(prompt('继续修复'), /playtest bind/);
+});
+
+test('goal rejects a bare PASS and distinguishes execution failure from missing evidence', t => {
+    const { root, write } = fixture(t);
+    command(root, 'set');
+    const play = t.mock.method(preview, 'play', () => ({ status: 'PASS', exit_code: 0 }));
+    assert.equal(command(root, 'verify').status, 'UNVERIFIED');
+    play.mock.mockImplementation(() => ({ status: 'FAIL', exit_code: 1, stage: 'browser', diagnostic: 'two bullets' }));
+    assert.equal(command(root, 'verify').status, 'FAIL');
+    assert.equal(command(root, 'status').last, 'FAIL');
+    write(preview.MANAGED_CLIENT, 'changed');
+    assert.equal(command(root, 'verify').status, 'UNVERIFIED');
+    assert.equal(play.mock.callCount(), 2);
+});
+
+test('review compares the frozen requirements against inputs, controls, visual, engine and HUD evidence', () => {
+    review(plan, report);
+    for (const change of [{ requirement: 'other' }, { inputs: [] }, { observe: {} }, { after: 2 }, { idle: 1 },
+        { controlAfter: 3 }, { controlSamples: 0 }, { before: 10 }]) {
+        assert.throws(() => review(plan, { ...report, steps: [{ ...row, ...change }] }));
+    }
+    for (const change of [{ steps: [] }, { localResourcesOnly: false }, { visual: {} }, { visual: { visible: true, frames: [] } }, { errors: ['render'] },
+        { scene: 'assets/Other.scene' }, { screenshots: ['game-only.png'] }]) {
+        assert.throws(() => review(plan, { ...report, ...change }));
+    }
+    assert.throws(() => review({ ...plan, meshEffect: { nodes: ['Ship'] } }, report));
+    assert.throws(() => review({ ...plan, profilerHud: { targets: [{ name: 'goal' }] } }, report));
+    assert.throws(() => review({ ...plan, quality: { performance: { maxP95Ms: 20 } } }, report));
+    const unchanged = { ...step, unchanged: true, before: 3 };
+    delete unchanged.after;
+    const stable = { ...row, unchanged: true, samples: 3, before: 3, controlBefore: 3, controlAfter: 3, idle: 3 };
+    const repeated = { ...plan, steps: [step, unchanged] };
+    const screenshots = [...report.screenshots, 'step-2.png'];
+    review(repeated, { ...report, steps: [row, stable], screenshots });
+    assert.throws(() => review(repeated, { ...report, steps: [row, { ...stable, after: 4 }], screenshots }));
+});
+
+function evidence(root, write) {
+    const dir = path.join('temp', 'game-agent-web', 'run-X');
+    const receipt = { status: 'PASS', stage: 'browser', exit_code: 0, execution: 'COMPLETED', build_exit_code: 0,
+        browser_exit_code: 0, local_resources_only: true, evidence: path.join(dir, 'browser.json'),
+        build_evidence: path.join(dir, 'build.log') };
+    write(receipt.evidence, report);
+    write(receipt.build_evidence, 'build log');
+    assert.throws(() => audit(root, plan, receipt));
+    for (const name of report.screenshots) write(path.join(dir, name), Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    return receipt;
+}
+
+test('independent audit binds the browser JSON, log and screenshots and rejects missing files or path escapes', t => {
+    const { root, write } = fixture(t);
+    const receipt = evidence(root, write);
+    const proof = audit(root, plan, receipt);
+    write(receipt.build_evidence, 'replaced');
+    assert.notEqual(audit(root, plan, receipt).digest, proof.digest);
+    assert.throws(() => audit(root, plan, { ...receipt, execution: 'FAILED' }));
+    assert.throws(() => audit(root, plan, { ...receipt, evidence: '../browser.json' }));
+});
+
+test('Goal reuses a verified turn only with the same normalized build environment and reusable inputs', t => {
+    const { root, write } = fixture(t);
+    const original = process.env;
+    t.after(() => { process.env = original; });
+    process.env = { ...original, COCOS_AGENT_SDK: root, COCOS_AGENT_NODE: process.execPath, GAME_VARIANT: 'blue' };
+    write('dist/cli.js', '');
+    write('packages/engine/package.json', {});
+    write(plan.scene, []);
+    const goal = command(root, 'set');
+    const tools = resolvePlaytestEngine(root);
+    const browser = { chrome: process.execPath, playwright: __filename };
+    const inputs = { digest: sha('same files'), reusable: true };
+    const source = sourceFingerprint(root);
+    const receipt = { ...evidence(root, write), source, plan_sha256: goal.plan_sha256, sdk: tools.sdk, engine: tools.engine,
+        sdk_initialization: null, engine_key: tools.engineKey, build_inputs: inputs.digest };
+    t.mock.method(require('../web-playtest/portable-tools.cjs'), 'locateBrowser', () => browser);
+    const scan = t.mock.method(require('../web-playtest/build-inputs.cjs'), 'buildInputFingerprint', () => inputs);
+    const play = t.mock.method(preview, 'play', () => ({ ...receipt, build_identity: receiptKeyFor({
+        source, planDigest: goal.plan_sha256, pin: preview.clientPin(root), tools: { ...tools, ...browser },
+    })(inputs) }));
+    assert.equal(command(root, 'verify').status, 'PASS');
+    assert.equal(scan.mock.callCount(), 0);
+    process.env.TMPDIR = root;
+    assert.equal(stop(root, 0).reused, true);
+    assert.equal(play.mock.callCount(), 1);
+    process.env.GAME_VARIANT = 'green';
+    assert.equal(command(root, 'status').status, 'UNVERIFIED');
+    assert.equal(stop(root, 0).status, 'PASS');
+    assert.equal(play.mock.callCount(), 2);
+    inputs.reusable = false;
+    assert.equal(command(root, 'status').status, 'UNVERIFIED');
+    assert.equal(stop(root, 0).status, 'PASS');
+    assert.equal(play.mock.callCount(), 3);
+    inputs.reusable = true;
+    assert.equal(command(root, 'status').status, 'UNVERIFIED');
+    assert.equal(stop(root, 0).status, 'PASS');
+    assert.equal(play.mock.callCount(), 4);
+});

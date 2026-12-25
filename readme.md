@@ -98,6 +98,8 @@ Run this command in an existing game repository using the Cocos CLI Node.js runt
 cocos agent install
 ```
 
+PinK remains the default. Choose `--host codex` or `--host claude` to register another host. Run `cocos tools profile --guide` if you are unsure of the project version. See [game goals, independent checks and headless inspection](docs/en/cocos-game-tools.md).
+
 On a new computer, use `cocos agent install --with-browser` to prepare browser playtests in the same step. It reuses Playwright and Chrome when available and prepares any missing Playwright or Chromium components using the existing Node.js runtime and npm.
 
 The installer puts Markdown instructions, skills, rules, hook guides and engine references in `docs/game-agent/cocos-game-development/`. Projects with the existing `.agents/skills/cocos-game-development/` layout keep that layout. The CLI ships executable helpers in `static/game-tools/cocos-game-development/` and installs the project tools separately in `tools/cocos-game-development/`. PinK runs the generated hook configuration in `.github/hooks/`.

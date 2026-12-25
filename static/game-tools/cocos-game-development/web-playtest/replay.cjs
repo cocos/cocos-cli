@@ -3,15 +3,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const hud = require('./hud.cjs');
+const quality = require('./quality.cjs');
+const { planOf } = require('../scripts/playtest-plan.cjs');
+const { sampleTimeoutMs } = require('../scripts/playtest-quality.cjs');
 const { controlLimit, gameCanvas, hasGameImage, holdTime, measureCanvas, observeWithControl, performInputs, withoutStats } = require('../scripts/playtest-control.cjs');
 const { trackLocalBuild } = require('../scripts/playtest-build.cjs');
 const [file, url, output, playwright, chrome, expectedEffect] = process.argv.slice(2);
 const save = (name, data) => fs.writeFileSync(path.join(output, name), JSON.stringify(data, null, 2));
 const check = (v, message) => { if (!v) throw new Error(message); };
-const text = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 2048;
-const fraction = v => Number.isFinite(v) && v >= 0 && v < 1;
-const scalar = v => typeof v === 'boolean' || Number.isFinite(v) || typeof v === 'string';
-const color = v => Array.isArray(v) && v.length === 3 && v.every(n => Number.isInteger(n) && n >= 0 && n <= 255);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const responseWindow = step => step.timeoutMs ?? 2500;
 const meshStep = plan => plan.meshEffect && (plan.meshEffect.afterStep ?? plan.steps.length);
@@ -25,75 +24,13 @@ function* batches(count) {
     }
 }
 function minimumReplayTime(plan) {
-    let total = 0;
+    let total = plan.quality?.performance ? sampleTimeoutMs : 0;
     for (const {end} of batches(plan.steps.length)) {
         for (const step of plan.steps.slice(0, end)) {
             total += responseWindow(step) + step.inputs.reduce((ms, input) => ms + holdTime(input), 0);
         }
     }
     return total;
-}
-
-function actionIdentity(step) {
-    const p = step.observe;
-    const target = p.pixel ? [p.pixel, p.tolerance ?? 12] : [p.node, p.component, p.field];
-    return JSON.stringify([target, step.inputs.map(a => a.key ? [a.key, holdTime(a)] : a.click)]);
-}
-
-function planOf(raw) {
-    const assetScene = name => text(name) && /^assets\/.+\.scene$/.test(name) && !name.includes('\\') && name.split('/').every(part => part && part !== '..' && part !== '.');
-    check(assetScene(raw.scene), 'scene must be an assets/*.scene path');
-    check(raw.extraScenes === undefined || (Array.isArray(raw.extraScenes) && raw.extraScenes.length <= 128 && raw.extraScenes.every(assetScene)), 'Invalid extraScenes');
-    check(text(raw.intent) && Array.isArray(raw.steps) && raw.steps.length > 0 && raw.steps.length <= 32, 'Set original intent and 1–32 player steps');
-    const proven = new Set();
-    for (const step of raw.steps) {
-        check(text(step.requirement) && raw.intent.includes(step.requirement), 'Each requirement must quote the original intent');
-        check(step.alsoCovers === undefined || (Array.isArray(step.alsoCovers) && step.alsoCovers.length <= 16 && step.alsoCovers.every(text)), 'Invalid alsoCovers');
-        check(Array.isArray(step.inputs) && step.inputs.length > 0 && step.inputs.length <= 12, 'Each step needs 1–12 real inputs');
-        for (const a of step.inputs) {
-            check(a && typeof a === 'object' && Object.hasOwn(a, 'key') !== Object.hasOwn(a, 'click'),
-                'Each input must specify exactly one key or click. Use separate inputs for both.');
-            if (a.key) check(text(a.key) && a.key.length <= 40 && (!('holdMs' in a) || (Number.isInteger(a.holdMs) && a.holdMs >= 0 && a.holdMs <= 3000)), 'Invalid key/holdMs');
-            else check(!('holdMs' in a) && Array.isArray(a.click) && a.click.length === 2 && a.click.every(fraction), 'Use a key or click [x,y] in canvas fractions');
-        }
-        check(!('timeoutMs' in step) || (Number.isInteger(step.timeoutMs) && step.timeoutMs >= 200 && step.timeoutMs <= 15000), 'Invalid timeoutMs');
-        const p = step.observe;
-        const stable = step.unchanged === true;
-        check(step.unchanged === undefined || stable, 'Use unchanged: true for a state that must stay constant');
-        if (stable) check(!('after' in step) && !('delta' in step), 'unchanged uses before only');
-        if (p?.pixel) {
-            check(!('delta' in step) && Array.isArray(p.pixel) && p.pixel.length === 2 && p.pixel.every(fraction) && color(step.before) && (stable || color(step.after)), 'Set pixel and RGB values');
-            const t = p.tolerance ?? 12;
-            check(Number.isInteger(t) && t >= 0 && t <= 64 && (stable || step.before.some((v,i) => Math.abs(v-step.after[i]) > 2*t)), 'Pixel colors must be distinct outside both tolerances');
-        } else {
-            check(text(p?.node) && p.node.split('/').every(x => x && x !== '..') && (p.component === undefined || text(p.component)), 'Set an exact scene node path and optional component');
-            check(text(p.field) && p.field.split('.').every(k => /^[a-zA-Z_]\w*$/.test(k) && !['__proto__','prototype','constructor'].includes(k)), 'Invalid field path');
-            check(scalar(step.before), 'Set a scalar before value');
-            if ('delta' in step) check(!('after' in step) && Number.isFinite(step.before) && Number.isFinite(step.delta) && step.delta !== 0, 'delta needs a numeric baseline and a nonzero signed threshold');
-            else if (!stable) check(scalar(step.after) && typeof step.before === typeof step.after && step.before !== step.after, 'Require a real state transition');
-        }
-        if (stable) check(proven.has(actionIdentity(step)), 'unchanged requires an earlier transition with the same input and observation');
-        else proven.add(actionIdentity(step));
-    }
-    if (raw.meshEffect !== undefined) {
-        const spec = raw.meshEffect;
-        check(spec && typeof spec === 'object', 'Invalid meshEffect');
-        check(text(spec.asset) && /^assets\/.+\.effect$/.test(spec.asset) && !spec.asset.includes('\\')
-            && spec.asset.split('/').every(part => part && part !== '.' && part !== '..'), 'Set the project .effect asset');
-        check(Array.isArray(spec.nodes) && spec.nodes.length > 0 && spec.nodes.length <= 16
-            && new Set(spec.nodes).size === spec.nodes.length
-            && spec.nodes.every(n => text(n) && n.split('/').every(part => part && part !== '.' && part !== '..')),
-            'Set unique MeshRenderer node paths');
-        check(spec.slot === undefined || (Number.isInteger(spec.slot) && spec.slot >= 0 && spec.slot < 32), 'Invalid material slot');
-        check(spec.afterStep === undefined || (Number.isInteger(spec.afterStep) && spec.afterStep >= 0
-            && spec.afterStep <= raw.steps.length), 'Invalid meshEffect checkpoint');
-        check(spec.independent === undefined || (typeof spec.independent === 'boolean' &&
-            (!spec.independent || spec.nodes.length >= 2)), 'Independent materials require multiple renderers');
-    }
-    hud.validate(raw.profilerHud, raw.steps.length);
-    const size = raw.viewport ?? [960, 640];
-    check(Array.isArray(size) && size.length === 2 && size.every(x => Number.isInteger(x) && x >= 100 && x <= 2560), 'Invalid viewport');
-    return {...raw, viewport: {width:size[0], height:size[1]}};
 }
 
 function sceneField(p) {
@@ -148,6 +85,7 @@ async function main() {
     const library = require(playwright);
     const browser = await library.chromium.launch(chrome ? {executablePath:chrome} : {});
     const report = {scene:plan.scene, intent:plan.intent, steps:[], errors:[], screenshots:[]};
+    if (plan.quality) report.quality = { status: 'UNVERIFIED' };
     const monitors = [];
     let status = 'UNVERIFIED', diagnostic = '';
     try {
@@ -332,6 +270,14 @@ async function main() {
                     frames.filter(frame => frame.name !== 'start.png').every(frame => hasGameImage(frame));
                 report.visual = { visible, frames };
                 check(visible, '未确认可见游戏画面。请检查画布及父级透明度、遮挡、相机可见层和游戏截图，Profiler 面板不计入画面。');
+                if (plan.quality) {
+                    report.quality = await quality.inspect(plan.quality, game.page, decoder, output);
+                    healthy();
+                    if (report.quality.status !== 'PASS') {
+                        status = report.quality.status;
+                        throw new Error(report.quality.diagnostic);
+                    }
+                }
             }
             await game.page.close();
         }

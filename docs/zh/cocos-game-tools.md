@@ -4,6 +4,43 @@
 
 默认安装沿用 Cocos CLI 已要求的 Node.js 22.17 或更高版本。SQLite、文件操作、Git 子进程和本地预览服务器均由 Node 处理。开发者可以用现有 Git 运行暂存区检查。需要自动 Web 试玩时，才需要 Playwright 和本机 Chromium 或 Chrome，已有浏览器可以复用。`cocos agent install --with-browser` 在缺少工具时按需准备它们。
 
+## 按任务选用工具
+
+`cocos tools profile --guide` 只读工程版本和选中的 SDK，返回通用指引和当前主版本的一个专题。Creator 2.x 读取 project.json，3.x 和 4.x 优先读取 package.json 的 creator.version，应用版本不作为引擎证据。可传 `--engine <同版源码>` 核对版本。旧工程继续使用匹配的 Creator 导入、预览与构建。版本不明或冲突时先核对来源。
+
+新工程沿用 PinK 默认值。按实际宿主选择 `cocos agent install --host codex` 或 `cocos agent install --host claude`，可附加 `--with-browser`。重复执行可追加另一宿主，升级保留已选组合。工具保留已有自定义 Hook，遇到冲突停止安装。Codex 需在本地受信任项目中用 `/hooks` 审阅具体命令。Claude Code 需支持 command args 且 PATH 能找到 Node.js 22.17+。不要自动批准工作区权限。宿主负责推理、规划和继续执行，Cocos 不启动模型或常驻角色。
+
+### 何时锁定 Game Goal
+
+简单修改沿用现有试玩。需要独立复核、跨轮修复或有明确帧预算时，由需求负责人先核对 `settings/game-agent-playtest.json` 中的原始目标、操作与对照步骤。验收方锁定方案，开发方只改实现。以下命令在托管 Web 工程根运行。
+
+```sh
+cocos agent goal set
+cocos agent goal verify
+cocos agent goal status
+```
+
+一次只跟踪一项计划。项目本地状态在忽略的 `.cocos-agent/game-goal.sqlite3`。可用 `pause`、`resume` 暂停或恢复。变更目标须先征得开发者同意，使用 `clear <id>` 清除后重设。此约定用于防止意外漂移，具有项目写权限的人仍能修改本地数据。锁定后不会自动评价未写进方案的需求。
+
+聊天里保留本轮原文绑定。由助手执行开工提示中的 `cocos tools playtest bind`，再用 `cocos agent goal verify` 一次完成试玩和复核。Stop 复核本轮同版证据，失效才重测。单独在终端运行不需要聊天绑定。检查失败时从 diagnostic 和 evidence 找首错，修实现后重试。退出码 0、1、2 分别对应验收通过、验收失败、无法确认。status 查询本身不发起浏览器。自有试玩脚本继续用原流程，不会直接签发托管 Game Goal。
+
+### 画面、性能与编辑器状态
+
+在已有方案中按需加入以下顶层字段。示例用 60 个有效帧间隔和一块预先选定的玩家区域，预算由游戏自行确定。
+
+```json
+{
+  "quality": {
+    "performance": { "samples": 60, "maxP95Ms": 50 },
+    "visual": [{ "region": [0.5, 0.78, 0.4, 0.2], "color": [20, 225, 249], "tolerance": 42, "minRatio": 0.002 }]
+  }
+}
+```
+
+浏览器在最后一步后统计 Cocos 帧计数前进时的帧间隔，每次请求性能验收重新采样。游戏截图隐藏统计面板后，按左上角为原点的归一化矩形核对目标颜色占比。该结果不代表真机 GPU 耗时或主观美术质量。详细观测、无输入对照、截图和逐帧数据留在 evidence 对应目录。
+
+`cocos tools headless snapshot --node Canvas/Score` 复用已就绪的 MCP 工程后端。需要核对预期时运行 `cocos tools headless verify --scene db://assets/Goal.scene --node Canvas/Score --component cc.Label --property string --equals '"Cocos QA"' --asset db://assets/Goal.scene`。命令只读当前打开的场景。缺少后端返回 UNVERIFIED。持久化要另行保存、重开，运行时行为仍要试玩。
+
 ## CLI 如何找到工具
 
 | 文件 | 职责和调用方式 |
