@@ -7,7 +7,7 @@ const { createHash } = require('node:crypto');
 const { parseArgs } = require('node:util');
 const { get, put, STATE_FILE } = require('./engine-state.cjs');
 const { projectSceneFormat, readToolProfile, realPath } = require('./engine-selection.cjs');
-const { installed, older, release, releaseVersion } = require('./agent-release.cjs');
+const { conflictNames, installed, older, release, releaseVersion } = require('./agent-release.cjs');
 const NOTICE = 'agent-update';
 const fingerprint = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const stale = '升级确认与当前版本不符，请重新运行 cocos agent update 并征得开发者确认。';
@@ -42,8 +42,9 @@ function check(project, db, { automatic = false, confirm } = {}) {
     if (automatic && formatChanged) {
         console.log(`AGENT_FORMAT_MISMATCH ${before.sceneFormat} → ${currentFormat}，请运行 cocos agent update。`);
     }
-    if (confirm === undefined && before.formatConflicts?.length) {
-        console.log(`AGENT_FORMAT_CONFLICT 请核对保留的定制文件 ${before.formatConflicts.join('、')}，处理后运行 cocos agent install --upgrade。`);
+    const conflictFiles = conflictNames(before.formatConflicts);
+    if (confirm === undefined && conflictFiles.length) {
+        console.log(`AGENT_FORMAT_CONFLICT 请核对保留的定制文件 ${conflictFiles.join('、')}，处理后运行 cocos agent install --upgrade。`);
     }
     const pending = get(db, NOTICE);
     if (confirm !== undefined && (!pending?.origin || pending.id !== confirm)) throw new Error(stale);

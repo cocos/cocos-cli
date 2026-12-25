@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { projectSceneFormat, readJson, readToolProfile, statIfPresent } = require('./engine-selection.cjs');
-const { installed, receiptSceneFormat } = require('./agent-release.cjs');
+const { conflictNames, installed, receiptSceneFormat } = require('./agent-release.cjs');
 const { sceneHint } = require('./scene-hint.cjs');
 
 const TASKS = {
@@ -154,8 +154,9 @@ function guide(project, example, text) {
     if (!receipt || receiptSceneFormat(receipt) === format) {
         const locations = ['docs/game-agent/cocos-game-development', '.agents/skills/cocos-game-development'];
         const layout = receipt?.layout ?? (receipt && locations[receipt.pinkDocs ? 0 : 1]);
+        const conflictFiles = conflictNames(receipt?.formatConflicts);
         for (const root of locations) {
-            if ((layout && layout !== root) || receipt?.formatConflicts?.includes(root + '/' + example)) continue;
+            if ((layout && layout !== root) || conflictFiles.includes(root + '/' + example)) continue;
             const candidate = path.join(project, root, example);
             if (statIfPresent(candidate)?.isFile()) return candidate;
         }

@@ -29,9 +29,10 @@ const routesByTask = new Map([
 ]);
 
 const textRoutes = new Map([
+    ['custom-pipeline', routesByTask.get('custom-pipeline')],
     ['post-process', [
         /(?<![a-z0-9_])(?:Bloom|Tone[ -]?Mapping|FXAA|FSR|MSAA|DOF|Color[ -]?Grading|BuiltinPipelineSettings)(?![a-z0-9_])/i,
-        /后处理(?!链|\s*Pass|管线)|泛光|辉光|色调映射|景深|调色/i,
+        /后处理(?!链|\s*Pass|管线)|泛光|辉光|色调映射|景深|调色(?!板|盘)/i,
     ]],
     ...routesByTask,
     ['text-scene', [
@@ -69,8 +70,8 @@ function handle(event, project) {
         stdio: ['ignore', 'pipe', 'ignore'] });
     if (result.error) return message(unavailable);
     const rows = result.stdout.split(/\r?\n/);
-    const limited = rows[0]?.startsWith('SOURCES_LIMITED ');
-    const status = limited ? rows[0] : rows.find(line => /^(?:CURRENT|DEFERRED|FIRST|UPDATE|LEARNING) [0-9a-f]{12,64}\b/.test(line));
+    const limited = rows.find(line => line.startsWith('SOURCES_LIMITED '));
+    const status = limited ?? rows.find(line => /^(?:CURRENT|DEFERRED|FIRST|UPDATE|LEARNING) [0-9a-f]{12,64}\b/.test(line));
     const ready = status && result.status === 0;
     const parts = ready ? ['项目已执行 Cocos 开工检查，可复用本轮结果。', status.slice(0, 150)] : [unavailable];
     for (const code of ['AGENT_FORMAT_MISMATCH', 'AGENT_FORMAT_CONFLICT', 'AGENT_OLDER_CLI']) {

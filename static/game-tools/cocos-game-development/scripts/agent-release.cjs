@@ -111,6 +111,31 @@ function unversioned(project) {
     return { pinkDocs, web, sceneFormat: receiptSceneFormat(docs), version: 'legacy', digest: sha(JSON.stringify(hashes)), hash: null };
 }
 
+function conflictPath(entry) {
+    return typeof entry === 'string' ? entry : entry?.file;
+}
+
+function conflictNames(entries) {
+    return [...new Set((entries || []).map(conflictPath).filter(Boolean))];
+}
+
+function dedupeConflicts(entries) {
+    const map = new Map();
+    for (const entry of entries || []) {
+        const key = conflictPath(entry);
+        if (key && !map.has(key)) map.set(key, entry);
+    }
+    return [...map.values()];
+}
+
+function validConflict(entry) {
+    if (typeof entry === 'string') return /^[a-zA-Z0-9_./-]+\.md$/.test(entry);
+    return Boolean(entry && typeof entry === 'object'
+        && typeof entry.file === 'string' && /^[a-zA-Z0-9_./-]+\.md$/.test(entry.file)
+        && (entry.hash === null || (typeof entry.hash === 'string' && /^[a-f0-9]{64}$/.test(entry.hash)))
+        && (entry.format === 'json' || entry.format === 'text'));
+}
+
 function installed(project, allowLegacy = false) {
     const file = path.join(project, RECORD);
     if (realPath(file) !== file) throw new Error('Agent 安装记录含路径链接');
@@ -122,7 +147,7 @@ function installed(project, allowLegacy = false) {
     if (data?.format !== 1 || typeof data.web !== 'boolean' || typeof data.pinkDocs !== 'boolean'
         || typeof data.version !== 'string' || !/^[a-zA-Z0-9.+-]{1,64}$/.test(data.version)
         || (data.formatConflicts !== undefined && (!Array.isArray(data.formatConflicts)
-            || data.formatConflicts.some(name => typeof name !== 'string' || !/^[a-zA-Z0-9_./-]+\.md$/.test(name))))
+            || data.formatConflicts.some(entry => !validConflict(entry))))
         || typeof data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(data.digest)) throw new Error('保留无法识别的 Agent 安装记录');
     return { ...data, sceneFormat: receiptSceneFormat(data), hash: sha(bytes) };
 }
@@ -140,8 +165,9 @@ function registerDistribution(base, project, write = base.writeFile) {
 // local edit must neither become a shipped file nor trigger the next prompt.
 function record(base, project, previous, { version, digest }, { pinkDocs, web, sceneFormat, formatConflicts }, write) {
     registerDistribution(base, project, write);
+    const conflicts = dedupeConflicts(formatConflicts);
     const data = base.jsonBytes({ format: 1, version, digest, pinkDocs, web, sceneFormat,
-        formatConflicts: formatConflicts?.length ? formatConflicts : undefined });
+        formatConflicts: conflicts.length ? conflicts : undefined });
     const hash = sha(data);
     if (previous?.hash !== hash) {
         write(base.checkedPath(project, RECORD), data, 0o644, previous?.hash ?? null);
@@ -149,4 +175,4 @@ function record(base, project, previous, { version, digest }, { pinkDocs, web, s
     return hash;
 }
 
-module.exports = { installed, markdownFiles, older, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, toolFile };
+module.exports = { conflictNames, conflictPath, installed, markdownFiles, older, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, toolFile };

@@ -512,7 +512,7 @@ for (const [layout, entry] of [['docs/game-agent', 'GUIDE.md'], ['.agents/skills
             const id = notice(run(update));
             for (const [script, args] of [[setup, [game, '--upgrade']], [update, ['--confirm', id]]]) {
                 const error = run(script, args, { reject: true });
-                assert.match(error, /合并或恢复/);
+                assert.match(error, /备份自定义内容、恢复原入口文件/);
                 assert.ok(error.includes(file));
                 assert.deepEqual([release, receipt, retired].map(read), before);
                 assert.equal(read(file), guide + '\ncustom entry\n');
@@ -537,16 +537,19 @@ for (const [layout, entry] of [['docs/game-agent', 'GUIDE.md'], ['.agents/skills
         const result = run(update, ['--confirm', notice(run(update))]);
         for (const name of [...custom, 'references/spine.md']) assert.ok(result.includes(join(docs, name)), result);
         const conflicts = () => JSON.parse(read(release)).formatConflicts;
+        const conflictFiles = () => conflicts()?.map(item => typeof item === 'string' ? item : item.file).sort();
         const expected = custom.map(name => [layout, skill, name].join('/'));
-        assert.deepEqual(conflicts().sort(), expected);
+        assert.deepEqual(conflictFiles(), expected);
         for (let i = 0; i < 2; i++) assert.match(startup(), /AGENT_FORMAT_CONFLICT .*pink-playtest/);
         const upgrade = () => run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
         upgrade();
-        assert.deepEqual(conflicts().sort(), expected);
+        assert.deepEqual(conflictFiles(), expected);
+        // Merging a customized reference clears its conflict while preserving the custom content.
         fs.unlinkSync(join(docs, custom[1]));
-        fs.writeFileSync(join(docs, custom[0]), original);
+        fs.writeFileSync(join(docs, custom[0]), original + '\nMerged for text\n');
         upgrade();
         assert.equal(conflicts(), undefined);
+        assert.equal(read(join(docs, custom[0])), original + '\nMerged for text\n');
         assert.doesNotMatch(startup(), /AGENT_FORMAT_CONFLICT/);
     });
 }
@@ -686,6 +689,24 @@ test('transient destination locks retry with fresh hashes, including rollback', 
         withInstallRollback(process.cwd(), ({ remove }) => remove(file, fileHash(file)));
         assert.equal(attempts, 2);
         assert.equal(fs.existsSync(file), false);
+        // A locked staging cleanup after publishing warns instead of rolling back.
+        const published = path.join(process.cwd(), 'published.md');
+        const originalRm = fs.rmSync;
+        let warnings = 0;
+        const originalWarn = console.warn;
+        console.warn = () => { warnings++; };
+        fs.rmSync = (target, options) => {
+            if (String(target).includes('.cocos-install-')) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+            return originalRm(target, options);
+        };
+        try {
+            withInstallRollback(process.cwd(), ({ write }) => write(published, Buffer.from('ok'), 0o644, null));
+        } finally {
+            fs.rmSync = originalRm;
+            console.warn = originalWarn;
+        }
+        assert.equal(warnings, 1);
+        assert.equal(fs.readFileSync(published, 'utf8'), 'ok');
     `]);
 });
 
@@ -699,13 +720,20 @@ test('a managed web guide stays customized without transferring ownership on eit
     fs.writeFileSync(file, 'custom');
     setFormat(game, 'text');
     assert.ok(run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']).includes(file));
-    assert.deepEqual(JSON.parse(read(release)).formatConflicts, [name]);
+    assert.deepEqual(JSON.parse(read(release)).formatConflicts.map(item => item.file), [name]);
+    assert.equal(JSON.parse(read(release)).formatConflicts[0].format, 'json');
     assert.equal(owner(), hash);
     setFormat(game, 'json');
     assert.ok(run(update, ['--confirm', notice(run(update))]).includes(file));
     assert.equal(read(file), 'custom');
     assert.equal(owner(), hash);
-    assert.deepEqual(JSON.parse(read(release)).formatConflicts, [name]);
+    // Switching back to the customization's originating format clears the conflict automatically,
+    // and subsequent --upgrade runs continue preserving the customization without error.
+    assert.equal(JSON.parse(read(release)).formatConflicts, undefined);
+    run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
+    assert.equal(read(file), 'custom');
+    assert.equal(owner(), hash);
+    assert.equal(JSON.parse(read(release)).formatConflicts, undefined);
     fs.writeFileSync(file, original);
     run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
     assert.equal(JSON.parse(read(release)).formatConflicts, undefined);

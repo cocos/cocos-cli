@@ -140,6 +140,8 @@ function matchesRelease(filename, current, expected, upgrade) {
     return digest(lf) === expected || digest(lf.replaceAll('\n', '\r\n')) === expected;
 }
 
+const LOCK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY']);
+
 // A brief Windows sharing violation may clear while a scanner releases the file.
 // Re-read the destination on every attempt, including during rollback.
 function retryLocked(operation) {
@@ -169,6 +171,7 @@ function writeFile(filename, data, mode, previous, journal) {
     if (created) journal?.push({ filename, created });
     const stage = fs.mkdtempSync(path.join(parent, '.cocos-install-'));
     const temporary = path.join(stage, 'file');
+    let published = false;
     try {
         fs.writeFileSync(temporary, data, { mode });
         const before = retryLocked(() => {
@@ -186,9 +189,15 @@ function writeFile(filename, data, mode, previous, journal) {
                 fs.copyFileSync(temporary, filename, fs.constants.COPYFILE_EXCL);
             }
         }
+        published = true;
         journal?.push({ filename, before, published: digest(data) });
     } finally {
-        fs.rmSync(stage, { recursive: true, force: true });
+        try {
+            fs.rmSync(stage, { recursive: true, force: true, maxRetries: 4, retryDelay: 25 });
+        } catch (error) {
+            if (!published || !LOCK_CODES.has(error?.code)) throw error;
+            console.warn(`临时安装目录暂被占用，已保留：${stage}`);
+        }
     }
 }
 
@@ -318,15 +327,29 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
     const removals = [];
     let kept = 0;
     const installed = { ...previous };
-    const changingDocs = Boolean(upgrade && sceneFormat && sceneFormat !== previousFormat && (receiptHash || legacy));
+    const changingDocs = Boolean(!web && upgrade && sceneFormat && sceneFormat !== previousFormat && (receiptHash || legacy));
     const priorDocs = changingDocs ? docsFiles(layout === DOCS_PATH, previousFormat) : undefined;
+    const isFileHash = value => typeof value === 'string' && value !== 'occupied';
     const formatConflicts = [];
     const relative = name => layout ? layout + '/' + name : name;
-    // Keep reporting previously retired, unowned guides until the developer removes them.
-    for (const file of previousConflicts) {
+    const priorConflictMap = new Map();
+    for (const entry of previousConflicts) {
+        const file = typeof entry === 'string' ? entry : entry?.file;
+        if (file) priorConflictMap.set(file, typeof entry === 'string' ? { file, hash: null, format: null } : entry);
+    }
+    const stillConflicting = (entry, currentHash) => Boolean(entry
+        && isFileHash(currentHash)
+        && entry.format !== sceneFormat
+        && (entry.hash === null || currentHash === entry.hash));
+    // Keep reporting previously retired, unowned guides until the developer removes, edits, or switches back to their format.
+    for (const [file, entry] of priorConflictMap) {
         if (!layout || !file.startsWith(layout + '/')) continue;
         const name = file.slice(layout.length + 1);
-        if (!files.has(name) && localHash(target, name) !== null) formatConflicts.push(file);
+        if (files.has(name)) continue;
+        const currentHash = localHash(target, name);
+        if (stillConflicting(entry, currentHash)) {
+            formatConflicts.push({ file, hash: currentHash, format: entry.format ?? previousFormat });
+        }
     }
     if (priorDocs) {
         for (const name of priorDocs.keys()) {
@@ -336,7 +359,7 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
             if (old !== null && matchesRelease(dest, old, previous[name], upgrade)) removals.push({ dest, old });
             else if (old !== null) {
                 kept++;
-                formatConflicts.push(relative(name));
+                if (isFileHash(old)) formatConflicts.push({ file: relative(name), hash: old, format: previousFormat });
                 console.log(`场景格式已切换，保留本地修改的旧指南：${dest}`);
             }
             delete installed[name];
@@ -359,13 +382,23 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
                 throw new Error(`工具运行时升级冲突（${state}），请保留自定义改动，核对并恢复原分发文件后重试：${dest}`);
             }
             if (changingDocs && (name === 'SKILL.md' || name === 'GUIDE.md')) {
-                throw new Error(`场景格式切换前，请先合并或恢复入口文件（${state}）：${dest}，再运行 cocos agent install --upgrade。`);
+                throw new Error(`场景格式切换前，请先备份自定义内容、恢复原入口文件（${state}）：${dest}，运行 cocos agent install --upgrade 后再重新合入定制。`);
             }
             kept++;
             if (!automatic || switching || changingDocs) console.log(`保留${state}：${dest}`);
-            if (previousConflicts.includes(relative(name))
-                || (priorDocs && !priorDocs.get(name)?.data.equals(files.get(name).data))
-                || (web && switching && name.endsWith('.md'))) formatConflicts.push(relative(name));
+            const rel = relative(name);
+            const priorConflict = priorConflictMap.get(rel);
+            if (isFileHash(old)) {
+                if (priorDocs && !priorDocs.get(name)?.data.equals(files.get(name).data)) {
+                    const originFormat = priorConflict?.format ?? previousFormat;
+                    if (originFormat !== sceneFormat) formatConflicts.push({ file: rel, hash: old, format: originFormat });
+                } else if (web && switching && name.endsWith('.md')) {
+                    const originFormat = priorConflict?.format ?? previousFormat;
+                    if (originFormat !== sceneFormat) formatConflicts.push({ file: rel, hash: old, format: originFormat });
+                } else if (stillConflicting(priorConflict, old)) {
+                    formatConflicts.push({ file: rel, hash: old, format: priorConflict.format ?? previousFormat });
+                }
+            }
             continue;
         }
         installed[name] = latest[name];
@@ -427,7 +460,7 @@ function planReleaseUpdate(project, previous, target, sceneFormat = projectScene
         const generated = nextFiles(null, pinkDocs, sceneFormat);
         const files = new Map(Object.entries(generated).map(([name, data]) => [name, { data, mode: 0o644 }]));
         plans.push(planFiles(project, { target: project, files, receipt, receiptHash, previous: webHashes, upgrade: true, automatic: true,
-            switching, previousConflicts: previous.formatConflicts }));
+            sceneFormat, previousFormat: previous.sceneFormat, switching, previousConflicts: previous.formatConflicts }));
     }
     return () => withInstallRollback(project, transaction => {
         for (const plan of plans) applyTree(plan, transaction);

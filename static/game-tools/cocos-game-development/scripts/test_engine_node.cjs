@@ -404,6 +404,8 @@ test('task discovery, startup routing and bundled guides follow the project scen
     }
     for (const ext of ['.tscene', '.tprefab']) assert.deepEqual(routes('修改 Hero' + ext, project), ['text-scene']);
     assert.deepEqual(routes('Bloom in Main.tscene', project), tasks);
+    assert.deepEqual(routes('写一个自定义渲染管线实现 Bloom', project), ['custom-pipeline', 'post-process']);
+    assert.deepEqual(routes('给调色板加一个按钮', project), ['ui-buttons']);
     assert.deepEqual(routes('Bloomberg and .tscenery', project), []);
     for (const task of tasks) {
         assert.deepEqual(routes('--task=' + task, project), [task]);
