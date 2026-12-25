@@ -905,7 +905,26 @@ function makeBundlePlugin({ mainGroup, vendorShimTargets, roleEntryAbsSet = new 
             });
             build.onResolve({ filter: /^bindings$/ }, () => ({ path: 'bindings-webgl-shim', namespace: SHIM_NS }));
             build.onLoad({ filter: /.*/, namespace: SHIM_NS }, () => ({
-                contents: `module.exports = function(opts) { const n = typeof opts === 'string' ? opts : (opts && (opts.bindings || opts.module)); if (n === 'webgl') { const fs = require('node:fs'); const p = require('node:path'); const ep = process.env.COCOS_CLI_GL_NODE; if (ep && fs.existsSync(ep)) return require(ep); return require(p.join(globalThis.__COCOS_DIST_ROOT__, ${JSON.stringify(nativeByBasename['webgl.node'])})); } throw new Error('bundle-compile unexpected bindings target: ' + n); };\n`,
+                contents: [
+                    "module.exports = function(opts) {",
+                    "  const n = typeof opts === 'string' ? opts : (opts && (opts.bindings || opts.module));",
+                    "  if (n !== 'webgl') throw new Error('bundle-compile unexpected bindings target: ' + n);",
+                    "  const fs = require('node:fs');",
+                    "  const p = require('node:path');",
+                    "  const ep = process.env.COCOS_CLI_GL_NODE;",
+                    "  if (ep && fs.existsSync(ep)) return require(ep);",
+                    "  if (process.versions.electron) {",
+                    "    try {",
+                    "      const hostSpecifier = 'gl/build/Release/webgl.node';",
+                    "      return require(hostSpecifier);",
+                    "    } catch (hostError) {",
+                    "      console.warn('[cocos-cli] gl: host package unavailable, using bundled native binding:', hostError && hostError.message || hostError);",
+                    "    }",
+                    "  }",
+                    "  return require(p.join(globalThis.__COCOS_DIST_ROOT__, " + JSON.stringify(nativeByBasename['webgl.node']) + "));",
+                    "};",
+                    "",
+                ].join('\n'),
                 loader: 'js',
                 resolveDir: CLI,
             }));
