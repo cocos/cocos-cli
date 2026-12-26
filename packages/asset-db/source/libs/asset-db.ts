@@ -15,6 +15,7 @@ import { TASK_MAP } from './task';
 import { DependencyManager } from './dependency';
 import { DataManager } from './data';
 import { importAssociatedAssets, map } from './manager';
+import { registerFsDirEntryCacheRoot } from './filesystem';
 
 import { ParallelQueue } from 'workflow-extra';
 import fg from 'fast-glob';
@@ -270,6 +271,10 @@ export class AssetDB extends EventEmitter {
         }
 
         this.options = options;
+        registerFsDirEntryCacheRoot(options.library);
+        if (options.temp) {
+            registerFsDirEntryCacheRoot(options.temp);
+        }
 
         // 启动数据库内置的各个管理器管理器
         this.taskManager = new ParallelQueue(async (asset) => {

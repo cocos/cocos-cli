@@ -2,7 +2,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Asset, AssetActionEnum, VirtualAsset } from '@cocos/asset-db';
-import { setDistributedImportExecHandler } from '@cocos/asset-db';
+import { setDistributedImportExecHandler, getFsDirEntryCacheStats } from '@cocos/asset-db';
 import Project from '../../project';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
@@ -635,6 +635,9 @@ export async function stopDistributedImport(): Promise<void> {
     }
     if (lagTimer) { clearInterval(lagTimer); lagTimer = null; }
     setDistributedImportExecHandler(null);
+    if (isPerfSwitchEnabled('fsDirEntryCache')) {
+        console.log('[fs-dir-entry-cache] stats ' + JSON.stringify(getFsDirEntryCacheStats()));
+    }
     const pool = activePool;
     const finishedMode = activeMode;
     activePool = null;

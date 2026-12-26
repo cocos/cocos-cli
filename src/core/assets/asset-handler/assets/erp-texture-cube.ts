@@ -1,6 +1,6 @@
 'use strict';
 
-import { queryAsset, VirtualAsset } from '@cocos/asset-db';
+import { queryAsset, VirtualAsset, noteFsDirEntryCacheCreated } from '@cocos/asset-db';
 import { applyTextureBaseAssetUserData } from './texture-base';
 import { equirectToCubemapFaces, nearestPowerOfTwo } from './utils/equirect-cubemap-faces';
 import * as cc from 'cc';
@@ -141,6 +141,7 @@ export const ERPTextureCubeHandler: AssetHandler = {
                         }
 
                         ensureDirSync(asset.temp);
+                        noteFsDirEntryCacheCreated(asset.temp);
 
                         console.log(`Start to bake asset {asset[${asset.uuid}](${asset.uuid})}`);
 

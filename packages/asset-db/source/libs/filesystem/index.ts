@@ -1,7 +1,7 @@
 'use strict';
 
-import { normalize } from 'path';
-import { promises as fsPromises, statSync as nativeStatSync, Stats } from 'fs';
+import { basename, dirname, normalize, resolve, sep } from 'path';
+import { promises as fsPromises, statSync as nativeStatSync, readdirSync, Stats } from 'fs';
 import { LocalAssetFileSystemProvider } from './local-provider';
 import {
     IAssetDeleteOptions,
@@ -160,7 +160,184 @@ export function isFsExistsSyncStatEnabled(): boolean {
     return !['0', 'false', 'off', 'no'].includes(raw.trim().toLowerCase());
 }
 
+export const FS_DIR_ENTRY_CACHE_DEFAULT = false;
+const FS_DIR_ENTRY_CACHE_KEY = 'COCOS_PERF_FS_DIR_ENTRY_CACHE';
+
+interface FsDirEntryCacheStatsShape {
+    roots: number;
+    buckets: number;
+    readdirCalls: number;
+    lookups: number;
+    cacheServed: number;
+    syscallFallback: number;
+    maintainedOps: number;
+}
+
+const dirBucketCache = new Map<string, Set<string> | null>();
+const dirCacheRoots = new Set<string>();
+const dirCacheStats: FsDirEntryCacheStatsShape = {
+    roots: 0,
+    buckets: 0,
+    readdirCalls: 0,
+    lookups: 0,
+    cacheServed: 0,
+    syscallFallback: 0,
+    maintainedOps: 0,
+};
+
+export function isFsDirEntryCacheEnabled(): boolean {
+    const raw = process.env[FS_DIR_ENTRY_CACHE_KEY];
+    if (raw === undefined || raw === '') {
+        return FS_DIR_ENTRY_CACHE_DEFAULT;
+    }
+    return !FS_EXISTS_FALSY.includes(raw.trim().toLowerCase());
+}
+
+function dirCacheNormKey(p: string): string {
+    const n = normalize(resolve(p));
+    return process.platform === 'win32' ? n.toLowerCase() : n;
+}
+
+function dirCacheNameKey(name: string): string {
+    return process.platform === 'win32' ? name.toLowerCase() : name;
+}
+
+export function registerFsDirEntryCacheRoot(rootPath: string): void {
+    if (!rootPath || typeof rootPath !== 'string') {
+        return;
+    }
+    dirCacheRoots.add(dirCacheNormKey(rootPath));
+    dirCacheStats.roots = dirCacheRoots.size;
+}
+
+function getDirCacheScope(fullPath: string): { bucketDirKey: string; nameKey: string } | null {
+    const dir = dirname(fullPath);
+    if (!dirCacheRoots.has(dirCacheNormKey(dirname(dir)))) {
+        return null;
+    }
+    const bName = basename(dir);
+    if (bName.length !== 2 || !/^[0-9a-fA-F]{2}$/.test(bName)) {
+        return null;
+    }
+    return {
+        bucketDirKey: dirCacheNormKey(dir),
+        nameKey: dirCacheNameKey(basename(fullPath)),
+    };
+}
+
+export function fsExistsInDirEntryCache(fullPath: string): boolean | null {
+    const scope = getDirCacheScope(fullPath);
+    if (!scope) {
+        dirCacheStats.syscallFallback++;
+        return null;
+    }
+    dirCacheStats.lookups++;
+    if (!dirBucketCache.has(scope.bucketDirKey)) {
+        try {
+            const entries = readdirSync(dirname(fullPath));
+            const set = new Set<string>();
+            for (const n of entries) {
+                set.add(dirCacheNameKey(n));
+            }
+            dirBucketCache.set(scope.bucketDirKey, set);
+            dirCacheStats.readdirCalls++;
+            dirCacheStats.buckets = dirBucketCache.size;
+        } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === 'ENOENT' || code === 'ENOTDIR') {
+                dirBucketCache.set(scope.bucketDirKey, null);
+                dirCacheStats.readdirCalls++;
+                dirCacheStats.buckets = dirBucketCache.size;
+            } else {
+                console.warn(`[fs-dir-entry-cache] readdirSync failed on ${dirname(fullPath)} (code=${code || 'unknown'}), fallback to statSync syscall:`, (err as Error)?.message || String(err));
+                dirCacheStats.syscallFallback++;
+                return null;
+            }
+        }
+    }
+    dirCacheStats.cacheServed++;
+    const set = dirBucketCache.get(scope.bucketDirKey);
+    return set == null ? false : set.has(scope.nameKey);
+}
+
+export function noteFsDirEntryCacheCreated(fullPath: string): void {
+    if (!isFsDirEntryCacheEnabled()) {
+        return;
+    }
+    dirCacheStats.maintainedOps++;
+    let cur = fullPath;
+    for (let depth = 0; depth < 32; depth++) {
+        const dir = dirname(cur);
+        const key = dirCacheNormKey(dir);
+        if (!dirBucketCache.has(key)) {
+            break;
+        }
+        let set = dirBucketCache.get(key);
+        if (!set) {
+            set = new Set<string>();
+            dirBucketCache.set(key, set);
+        }
+        set.add(dirCacheNameKey(basename(cur)));
+        cur = dir;
+    }
+}
+
+export function noteFsDirEntryCacheRemoved(fullPath: string): void {
+    if (!isFsDirEntryCacheEnabled()) {
+        return;
+    }
+    dirCacheStats.maintainedOps++;
+    const parentKey = dirCacheNormKey(dirname(fullPath));
+    if (dirBucketCache.has(parentKey)) {
+        const set = dirBucketCache.get(parentKey);
+        if (set) {
+            set.delete(dirCacheNameKey(basename(fullPath)));
+        }
+    }
+    const selfKey = dirCacheNormKey(fullPath);
+    const childPrefix = selfKey + sep;
+    const toDelete: string[] = [];
+    for (const k of dirBucketCache.keys()) {
+        if (k === selfKey || k.startsWith(childPrefix)) {
+            toDelete.push(k);
+        }
+    }
+    for (const k of toDelete) {
+        dirBucketCache.delete(k);
+    }
+}
+
+export function getFsDirEntryCacheStats(): FsDirEntryCacheStatsShape {
+    return {
+        roots: dirCacheRoots.size,
+        buckets: dirBucketCache.size,
+        readdirCalls: dirCacheStats.readdirCalls,
+        lookups: dirCacheStats.lookups,
+        cacheServed: dirCacheStats.cacheServed,
+        syscallFallback: dirCacheStats.syscallFallback,
+        maintainedOps: dirCacheStats.maintainedOps,
+    };
+}
+
+export function resetFsDirEntryCacheForTest(): void {
+    dirBucketCache.clear();
+    dirCacheRoots.clear();
+    dirCacheStats.roots = 0;
+    dirCacheStats.buckets = 0;
+    dirCacheStats.readdirCalls = 0;
+    dirCacheStats.lookups = 0;
+    dirCacheStats.cacheServed = 0;
+    dirCacheStats.syscallFallback = 0;
+    dirCacheStats.maintainedOps = 0;
+}
+
 export function fsExistsSyncStatPath(path: string): boolean {
+    if (isFsDirEntryCacheEnabled()) {
+        const cached = fsExistsInDirEntryCache(path);
+        if (cached !== null) {
+            return cached;
+        }
+    }
     try {
         const st = (nativeStatSync as unknown as (target: string, options: { throwIfNoEntry: boolean }) => Stats | undefined)(path, { throwIfNoEntry: false });
         return st !== undefined;
@@ -219,29 +396,41 @@ export async function fsWriteFile(path: string, content: Buffer | string | Uint8
     rememberOperationContext(options?.context);
     const writeFile = resolveProviderMethod('writeFile');
     await Promise.resolve(writeFile.call(getMethodOwner('writeFile'), path, content, options));
+    noteFsDirEntryCacheCreated(path);
 }
 
 export async function fsCreateDirectory(path: string) {
     const createDirectory = resolveProviderMethod('createDirectory');
     await Promise.resolve(createDirectory.call(getMethodOwner('createDirectory'), path));
+    noteFsDirEntryCacheCreated(path);
 }
 
 export async function fsDelete(path: string, options?: IAssetDeleteOptions) {
     rememberOperationContext(options?.context);
     const deleteFile = resolveProviderMethod('delete');
     await Promise.resolve(deleteFile.call(getMethodOwner('delete'), path, options));
+    noteFsDirEntryCacheRemoved(path);
 }
 
 export async function fsRename(oldPath: string, newPath: string, options?: IAssetRenameOptions) {
     rememberOperationContext(options?.context);
     const rename = resolveProviderMethod('rename');
     await Promise.resolve(rename.call(getMethodOwner('rename'), oldPath, newPath, options));
+    if (isFsDirEntryCacheEnabled()) {
+        noteFsDirEntryCacheRemoved(oldPath);
+        noteFsDirEntryCacheRemoved(newPath);
+        noteFsDirEntryCacheCreated(newPath);
+    }
 }
 
 export async function fsCopy(sourcePath: string, destinationPath: string, options?: IAssetRenameOptions) {
     rememberOperationContext(options?.context);
     const copy = resolveProviderMethod('copy');
     await Promise.resolve(copy.call(getMethodOwner('copy'), sourcePath, destinationPath, options));
+    if (isFsDirEntryCacheEnabled()) {
+        noteFsDirEntryCacheRemoved(destinationPath);
+        noteFsDirEntryCacheCreated(destinationPath);
+    }
 }
 
 export type {

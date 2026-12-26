@@ -1,4 +1,4 @@
-import { Asset, VirtualAsset } from '@cocos/asset-db';
+import { Asset, VirtualAsset, noteFsDirEntryCacheCreated } from '@cocos/asset-db';
 import { glTfReaderManager } from './reader-manager';
 import { getDependUUIDList } from '../../utils';
 import { GlTFUserData, IVirtualAssetUserData } from '../../../@types/userDatas';
@@ -118,6 +118,7 @@ export const GltfMeshHandler: AssetHandler = {
                 const fileName = asset.uuid;
                 const folderToSave = asset.temp;
                 await ensureDir(folderToSave);
+                noteFsDirEntryCacheCreated(folderToSave);
                 await fs.promises.writeFile(`${folderToSave}/${fileName}_in.bin`, total);
                 await unwrapLightmapUV(`${folderToSave}/${fileName}_in.bin`, `${folderToSave}/${fileName}_out.bin`);
                 const f2 = await fs.promises.readFile(`${folderToSave}/${fileName}_out.bin`);

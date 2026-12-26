@@ -612,6 +612,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（实验开关，默认关，Wave 117 供同 dist A/B；按 fs-cross-domain-ideas.html F4 方案）bundle runtime.cjs 全局 fs.statSync / fs.existsSync 包装的零分配短路：原包装 mapFfprobePath 每次调用都对路径执行 split(\\).join(/).toLowerCase() 三次字符串分配，且 statSync 包装用 ...rest 每次分配数组；本机微基准实测包装使 statSync 正命中从 5,538ns 涨到 6,709ns（+21%）。开启后 statSync 包装改为固定 (p, opt) 形参并对非候选路径（非字符串、长度 <20 或不含任意大小写 ffprobe 子串——原映射条件 /@ffprobe-installer/ 长 20 字符必含小写 ffprobe，非候选绝无可能命中映射）零分配直接透传 origStat，existsSync 负向分支同样先经廉价候选判断再决定是否调 mapFfprobePath，ffprobe 映射与 .wasm/.node 映射逻辑、调用顺序与参数透传完全一致，并在安装时打印一次 [fs-stat-wrapper-fastpath] active 日志供核对。设 0/false/off/no 恢复安装原包装函数（OFF 代码逐字保留原路径）',
     },
+    fsDirEntryCache: {
+        key: 'COCOS_PERF_FS_DIR_ENTRY_CACHE',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 118 供同 dist A/B；按 fs-cross-domain-ideas.html F2 方案）library 与 temp 两位十六进制桶目录的条目 Set 正/负缓存：作用域严格限定在已注册 options.library 与 options.temp 根下形如 <root>/<2位hex>/<name> 的直接子项（绝不缓存桶内更深路径，也不缓存桶目录本身、非 hex 目录或 .assets 等点文件），首次访问某桶目录只做一次 readdirSync 把全部条目名（Windows 小写归一）存入内存 Set，之后 fsExistsSyncStatPath 对该桶直接子项的存在性查询直接查 Set（正命中与负扑空均零 syscall，替代 Asset.reset() 的 this.temp 检查与 deleteFromLibrary 检查等海量 statSync）。缓存一致性维护：1) 同一资产 UUID（及 uuid@subId 命名空间）在单个冷启动内只由导入该资产树的同一个进程创建/删除，跨 worker 进程在公共桶内其它 UUID 条目互不干扰；2) 本进程所有 filesystem 封装写/删/改名/拷贝（fsWriteFile/fsCreateDirectory/fsDelete/fsRename/fsCopy）成功后同步增删桶 Set（并向上同步已缓存祖先桶、删除时清理子树缓存）；3) Asset.reset() 内 fs-extra removeSync(this.temp) 后立即调 noteFsDirEntryCacheRemoved；4) 不经 filesystem 封装直接 ensureDir/outputFile 创建 asset.temp 的 4 处已知代码点（erp-texture-cube、image-mics 三处 ensureDirSync、gltf/mesh、gltf/image EXR outputFile）显式调用 noteFsDirEntryCacheCreated 登记。未命中作用域或 readdir 非 ENOENT 异常均 console.warn（非 ENOENT）并回退原 statSync syscall。stopDistributedImport 在开关开启时打印一次主进程 [fs-dir-entry-cache] stats JSON 供 A/B 核对 lookups>0。设 0/false/off/no 完全走原 statSync({throwIfNoEntry:false}) 路径',
+    },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
 export type PerfSwitchName = keyof typeof PERF_SWITCH_DEFINITIONS;

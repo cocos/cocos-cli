@@ -3,7 +3,7 @@
 import { extname, basename, relative, isAbsolute, sep, join } from 'path';
 import { existsSync, outputFile, remove, copy, ensureDir, statSync, removeSync } from 'fs-extra';
 import { AssetDB } from './asset-db';
-import { fsCopy, fsCreateDirectory, fsDelete, fsExists, fsExistsSyncStatPath, fsStat, fsWriteFile, isFsAsyncExistsEnabled, isFsExistsSyncStatEnabled, IAssetOperationContext, IAssetOperationKind } from './filesystem';
+import { fsCopy, fsCreateDirectory, fsDelete, fsExists, fsExistsSyncStatPath, fsStat, fsWriteFile, isFsAsyncExistsEnabled, isFsExistsSyncStatEnabled, noteFsDirEntryCacheRemoved, IAssetOperationContext, IAssetOperationKind } from './filesystem';
 import { isAssetResetFastDeleteEnabled } from './filesystem/local-provider';
 
 import { Meta, completionMeta } from './meta';
@@ -332,6 +332,7 @@ export class VirtualAsset {
         if (isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(this.temp) : (isFsAsyncExistsEnabled() ? await fsExists(this.temp) : existsSync(this.temp))) {
             try {
                 removeSync(this.temp);
+                noteFsDirEntryCacheRemoved(this.temp);
             } catch (error) {
                 this._assetDB.console.warn(`Failed to delete temporary cache: ${this.source}`);
                 this._assetDB.console.warn(error);

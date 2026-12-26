@@ -11,6 +11,7 @@ import { GlobalPaths } from '../../../../../global';
 import utils from '../../../../base/utils';
 import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 import { installWasmPngFilter } from '../utils/wasm-png-filter';
+import { noteFsDirEntryCacheCreated } from '@cocos/asset-db';
 
 installWasmPngFilter();
 
@@ -43,6 +44,7 @@ export async function convertImageToHDR(file: string, uuid: string, temp: string
     // const output = join(temp, uuid + '.hdr');
     const output = join(temp, uuid + '.hdr');
     ensureDirSync(dirname(output));
+    noteFsDirEntryCacheCreated(temp);
 
     // https://github.com/ImageMagick/ImageMagick
     let convertTool = join(GlobalPaths.staticDir, 'tools/mali_darwin/convert');
@@ -113,6 +115,7 @@ export async function convertHDROrEXR(extName: string, source: string, uuid: str
     console.debug(`Start to convert asset {asset[${uuid}](${uuid})}`);
     const dist = join(temp, uuid);
     ensureDirSync(temp);
+    noteFsDirEntryCacheCreated(temp);
     if (extName === '.hdr') {
         return await convertWithCmft(source, dist);
     } else if (extName === '.exr') {
@@ -133,6 +136,7 @@ export async function convertHDR(source: string, uuid: string, temp: string) {
     console.debug(`Start to convert asset {asset[${uuid}](${uuid})}`);
     const dist = join(temp, uuid);
     ensureDirSync(temp);
+    noteFsDirEntryCacheCreated(temp);
     return await convertWithCmft(source, dist);
 }
 

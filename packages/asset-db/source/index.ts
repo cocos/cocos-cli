@@ -92,6 +92,22 @@ export {
     setFileSystemProvider,
 };
 
+export {
+    fsExistsSyncStatPath,
+    fsWriteFile,
+    fsCreateDirectory,
+    fsDelete,
+    fsRename,
+    fsCopy,
+    FS_DIR_ENTRY_CACHE_DEFAULT,
+    isFsDirEntryCacheEnabled,
+    registerFsDirEntryCacheRoot,
+    noteFsDirEntryCacheCreated,
+    noteFsDirEntryCacheRemoved,
+    getFsDirEntryCacheStats,
+    resetFsDirEntryCacheForTest,
+} from './libs/filesystem';
+
 let version = '';
 try {
     version = require('./package.json').version;
