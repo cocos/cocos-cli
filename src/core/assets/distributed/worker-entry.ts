@@ -380,7 +380,7 @@ async function handleJob(job: DistributedImportJob): Promise<DistributedImportRe
             depCalls: ctx.depCalls,
             events: ctx.events,
         };
-        if (!leanIpc) {
+        if (!leanIpc && !isPerfSwitchEnabled('workerTimingReportOnce')) {
             result.workerTiming = { ...workerTiming, pid: process.pid };
         }
         return result;

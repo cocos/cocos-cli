@@ -541,16 +541,20 @@ export async function stopDistributedImport(): Promise<void> {
     activeMode = null;
     earlyPoolDeferringDbs = false;
     if (pool) {
-        if (isPerfSwitchEnabled('distributedIpcLean')) {
+        const timingOnceOnly = isPerfSwitchEnabled('workerTimingReportOnce');
+        if (isPerfSwitchEnabled('distributedIpcLean') || timingOnceOnly) {
+            const logTag = isPerfSwitchEnabled('distributedIpcLean') ? '[distributed-ipc-lean]' : '[worker-timing-once]';
             try {
                 const timings = await pool.requestTimings(2000);
                 for (const [idx, wt] of timings.entries()) {
                     timingStats.workers[idx] = wt;
                 }
-                console.log(`[distributed-ipc-lean] collected worker timings count=${timings.size}`);
-                console.log(`[distributed-ipc-lean-stats] ${JSON.stringify(pool.getLeanStats())}`);
+                console.log(`${logTag} collected worker timings count=${timings.size}`);
+                if (isPerfSwitchEnabled('distributedIpcLean')) {
+                    console.log(`[distributed-ipc-lean-stats] ${JSON.stringify(pool.getLeanStats())}`);
+                }
             } catch (timingErr) {
-                console.warn(`[distributed-ipc-lean] collect worker timings failed: ${(timingErr as Error)?.message || timingErr}`);
+                console.warn(`${logTag} collect worker timings failed: ${(timingErr as Error)?.message || timingErr}`);
             }
         }
         await pool.dispose();
