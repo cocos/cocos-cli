@@ -63,6 +63,75 @@ function fixture(t, sdkStamp = stamp) {
     return { dir, node, sdk, parts, components, receipt, run, upload, send };
 }
 
+async function addLayout(node, overrides = {}) {
+    const { finishNpmLayout, npmLayoutName } = require('../npm-release-layout');
+    const name = npmLayoutName(path.basename(node), '0.2.0');
+    const registryRoot = base + 'npm/component/' + name + '/';
+    const staging = path.join(node, 'staging');
+    for (const registry of ['cli-registry', 'engine-registry']) {
+        fs.mkdirSync(path.join(staging, registry), { recursive: true });
+        save(path.join(staging, registry, 'index.json'), {});
+    }
+    fs.mkdirSync(path.join(staging, 'npm'));
+    fs.mkdirSync(path.join(node, 'package'));
+    save(path.join(node, 'package/cli-entry.json'), {
+        cliVersion: '0.2.0', registry: registryRoot + 'cli-registry/', engineRegistry: registryRoot + 'engine-registry/', ...overrides,
+    });
+    await require('tar').create({ cwd: node, file: path.join(staging, 'npm/entry.tgz'), gzip: true }, ['package/cli-entry.json']);
+    return finishNpmLayout(node, staging, name);
+}
+
+test('resume binds the npm layout to the ZIP records even if the entire expanded directory is lost', async t => {
+    const { node, run, upload, send } = fixture(t);
+    const layout = await addLayout(node);
+    for (const type of ['npm-components', 'npm-parts']) {
+        const record = path.join(node, type + '.json');
+        save(record, { ...JSON.parse(fs.readFileSync(record)), layoutSha256: layout.layoutSha256 });
+    }
+    const file = path.join(node, 'npm-layout.json');
+    const content = fs.readFileSync(file);
+    fs.appendFileSync(file, ' ');
+    await assert.rejects(run('--upload'), /layout record changed/);
+    fs.unlinkSync(file);
+    await assert.rejects(run('--upload'), /Missing npm-layout.json/);
+    const moved = layout.root + '.saved';
+    fs.renameSync(layout.root, moved);
+    await assert.rejects(run('--upload'), /Missing npm-layout.json/);
+    assert.equal(upload.mock.callCount(), 0);
+    assert.equal(send.mock.callCount(), 0);
+    fs.renameSync(moved, layout.root);
+    fs.writeFileSync(file, content);
+    await run('--upload');
+    assert.deepEqual(upload.mock.calls[0].arguments[4], layout);
+    assert.equal(send.mock.callCount(), 1);
+});
+
+test('a layout without a recorded digest still has to match the original host, time and version', async t => {
+    const { node, run, upload, send } = fixture(t);
+    const layout = await addLayout(node);
+    const file = path.join(node, 'npm-layout.json');
+    const record = JSON.parse(fs.readFileSync(file));
+    for (const name of [layout.name.replace('121600', '121601'), layout.name.replace('0.2.0', '0.2.1'),
+        layout.name.replace(/^(win|mac)/, process.platform === 'win32' ? 'mac' : 'win')]) {
+        save(file, { ...record, name });
+        await assert.rejects(run('--upload'), /Unexpected npm layout destination/);
+    }
+    fs.unlinkSync(file);
+    await assert.rejects(run('--upload'), /Missing npm-layout.json/);
+    assert.equal(upload.mock.callCount(), 0);
+    assert.equal(send.mock.callCount(), 0);
+});
+
+test('resume checks both registry URLs and CLI version in the npm entry before publishing', async t => {
+    for (const key of ['registry', 'engineRegistry', 'cliVersion']) {
+        const { node, run, upload, send } = fixture(t);
+        await addLayout(node, { [key]: 'wrong' });
+        await assert.rejects(run('--upload'), /Npm entry .* mismatch/);
+        assert.equal(upload.mock.callCount(), 0);
+        assert.equal(send.mock.callCount(), 0);
+    }
+});
+
 test('preview requires an explicit SDK timestamp when different and never publishes', async t => {
     const other = '261220121601';
     const { run, upload, send, node } = fixture(t, other);
@@ -99,6 +168,36 @@ test('FTP must finish before npm receipts and registration, matching receipts su
     save(file, { zipFilename: 'other.zip' });
     await assert.rejects(run('--upload'), /Conflicting upload receipt/);
     assert.equal(upload.mock.callCount(), 3);
+});
+
+test('resume repairs empty receipts left by an interrupted upload only after FTP succeeds', async t => {
+    const { run, upload, send, node, components } = fixture(t);
+    await addLayout(node);
+    const file = node + '-npm-components.json';
+    fs.writeFileSync(file, '');
+    await run();
+    assert.equal(upload.mock.callCount(), 0);
+    upload.mock.mockImplementationOnce(async () => { throw new Error('FTP timeout'); });
+    await assert.rejects(run('--upload'), /FTP timeout/);
+    assert.equal(fs.statSync(file).size, 0);
+    assert.equal(send.mock.callCount(), 0);
+    await run('--upload');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), {
+        zipFilename: components, zipUrl: sdkArchiveUrl(base, 'npm-components', components), zipSha256: hash('npm-components'),
+    });
+    assert.equal(send.mock.callCount(), 1);
+});
+
+test('resume preserves a conflicting receipt written during FTP', async t => {
+    const { run, upload, send, node } = fixture(t);
+    const file = node + '-npm-components.json';
+    for (const empty of [false, true]) {
+        if (empty) fs.writeFileSync(file, '');
+        upload.mock.mockImplementationOnce(async () => save(file, { zipFilename: 'other.zip' }));
+        await assert.rejects(run('--upload'), /EEXIST|Conflicting upload receipt/);
+        assert.deepEqual(JSON.parse(fs.readFileSync(file)), { zipFilename: 'other.zip' });
+    }
+    assert.equal(send.mock.callCount(), 0);
 });
 
 test('different engines, missing records and modified ZIPs stop before any upload', async t => {

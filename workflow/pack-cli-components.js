@@ -34,7 +34,7 @@ const { platformRuntimePath, platformRuntimeContent } = require('./release-files
 const { foreignHostTool, hostToolArchive } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
-const { mapReleaseItems } = require('./utils');
+const { mapReleaseItems, npmPackConcurrency } = require('./utils');
 const { partnerName } = require('./platform-npm-record.cjs');
 const { withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
 const { getToolsForPlatform } = require('./download-tools');
@@ -701,9 +701,9 @@ async function packCliComponents(options) {
     const source = options.source || path.join(__dirname, '..');
     const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun),
         preparedRelease: options.preparedRelease, platformLockSha256: options.platformLockSha256 });
-    const requested = resolveRequestedComponents(planned, options);
+    const selected = new Set(resolveRequestedComponents(planned, options));
+    const requested = [...selected];
     for (const name of requested) if (!planned.components[name]) throw new Error(`Unknown CLI component: ${name}`);
-    const selected = new Set(requested);
     // 只发布一部分组件时，它们依赖的组件也得在里面，否则装出来的索引里有指向不存在组件的依赖，谁也装不了
     for (const name of requested) {
         const absent = planned.components[name].deps.filter(dep => !selected.has(dep));
@@ -731,6 +731,7 @@ async function packCliComponents(options) {
         throw new Error(`Tools of this machine are not installed: ${missingTools.join(', ')}. Their components would be published without them, under the same revision. Run: npm run download-tools`);
     }
 
+    const concurrency = npmPackConcurrency();
     summary.revision = await cliRevision(planned, options.platformLockSha256);
     const tag = summary.revision.replace(/^sha256:/, '').slice(0, 12);
     const relative = `${planned.version}/${tag}`;
@@ -810,14 +811,14 @@ async function packCliComponents(options) {
             index.platforms = listed(index, selectedPlatforms);
             for (const [partner, own] of Object.entries(index.partners || {})) own.platforms = listed(own, selectedPartnerPlatforms[partner]);
         };
-        for (const item of summary.components) {
+        await mapReleaseItems(summary.components, concurrency, async item => {
             const component = planned.components[item.name];
             // 没有文件的组件（这台机器没有的工具）不发布
-            if (!item.files) { item.skipped = 'no files'; continue; }
+            if (!item.files) { item.skipped = 'no files'; return; }
             // any 固定由 macOS 写；其它机器只补 host，保留索引里已有的 any
             if (item.artifact === 'any' && !publishAny) {
                 item.skipped = `portable archives are published from ${PORTABLE_PUBLISHER} only`;
-                continue;
+                return;
             }
             const entry = holderOf(item.name).components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
             Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
@@ -827,14 +828,14 @@ async function packCliComponents(options) {
                 // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要。
                 // 只留和索引记的摘要对得上的：文件在、内容坏了的，下面重新打一份，索引改记新打的这份
                 Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, kept: true });
-                continue;
+                return;
             }
             options.onProgress?.(item);
             // 压缩包按内容命名（<名字>-<摘要前缀>.tgz）：同一个下载地址永远是同一份内容，--force 重打出不同内容也不会动已经发布的文件
             const archive = await writeArchive(component.files, planned.root, directory, baseName);
             Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes });
             entry.artifacts[item.artifact] = { file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes };
-        }
+        });
         // 索引到这里才写，而且只写一次：压缩包先全部写好，依赖查过都在，再整体替换。
         // 中途停下的话，下载源上还是上一份索引；不会出现组件已经登记、它依赖的组件还没写进来的索引。
         advertise();

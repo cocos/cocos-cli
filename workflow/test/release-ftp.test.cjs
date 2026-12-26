@@ -9,10 +9,15 @@ const { engineRecordName } = require('../release-engine-sdk');
 const receipt = { version: '4.0.0-beta.3', platform: 'win32', arch: 'x64', nodeAbi: '127', commitId: 'a'.repeat(40),
     revision: 'sha256:' + 'b'.repeat(64), zipSha256: 'sha256:' + 'c'.repeat(64) };
 
-test('rejects invalid FTP ports and unsafe decoded paths before connecting', async () => {
+test('rejects invalid concurrency, FTP ports and unsafe decoded paths before connecting', async () => {
     const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture',
         DOWNLOAD_BASE_URL: 'https://cdn.example.test/' };
     const client = { access: () => assert.fail('unexpected FTP connection'), close() {} };
+    const zip = { type: 'npm-parts', zipFile: 'parts.zip', zipSha256: 'a'.repeat(64) };
+    for (const value of ['0', '9', '-1', '1.5', 'bad']) {
+        await assert.rejects(uploadReleaseArchives({ reused: true }, [zip],
+            { ...env, COCOS_NPM_UPLOAD_CONCURRENCY: value }, client), /COCOS_NPM_UPLOAD_CONCURRENCY/);
+    }
     for (const port of ['invalid', '0', '65536']) {
         await assert.rejects(uploadReleaseArchives({ reused: true }, [], { ...env, ORG_FTP_PORT: port }, client), /ORG_FTP_PORT/);
     }
@@ -70,7 +75,7 @@ test('engine preflight distinguishes missing directories from denied access with
 
 test('publishes the Engine, CLI and npm components ZIPs to their download directories', async () => {
     const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
-        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture', COCOS_NPM_UPLOAD_CONCURRENCY: '1' };
     const uploaded = [];
     const locks = [];
     let directory, pending, closed;
@@ -90,7 +95,7 @@ test('publishes the Engine, CLI and npm components ZIPs to their download direct
                     '/releases/pink/cli-sdk/': 'electron.zip',
                     '/releases/npm/component/': uploaded.some(([source]) => source === 'out/components.zip') ? 'parts.zip' : 'components.zip',
                 }[directory] ?? (locks.length ? 'original.zip' : engineRecordName(receipt));
-                assert.equal(command, 'MKD .lock-' + target);
+                assert.equal(command, 'MKD ' + directory + '.lock-' + target);
             } else {
                 assert(command.startsWith('MKD ' + locks.at(-1) + '/owner-'));
             }
@@ -121,7 +126,8 @@ test('publishes the Engine, CLI and npm components ZIPs to their download direct
         { type: 'npm-components', zipFile: 'out/components.zip', zipSha256: 'd'.repeat(64) },
         { type: 'npm-parts', zipFile: 'out/parts.zip', zipSha256: 'd'.repeat(64) },
     ];
-    await uploadReleaseArchives({ file: 'download/original.zip', receipt }, cli, env, client);
+    const upload = archive => uploadReleaseArchives(archive, cli, env, client, undefined, () => ({ ...client }));
+    await upload({ file: 'download/original.zip', receipt });
     assert.deepEqual(uploaded, [
         ['download/original.zip', '/releases/pink/engine-sdk/original.zip'],
         ['record', '/releases/pink/engine-sdk/' + engineRecordName(receipt)],
@@ -132,11 +138,11 @@ test('publishes the Engine, CLI and npm components ZIPs to their download direct
     ]);
     assert.equal(closed, true);
     uploaded.length = 0;
-    await uploadReleaseArchives({ reused: true }, cli, env, client);
+    await upload({ reused: true });
     assert.deepEqual(uploaded.map(([source]) => source), ['out/node.zip', 'out/electron.zip', 'out/components.zip', 'out/parts.zip']);
     client.rename = async () => { throw new Error('FTP denied rename'); };
     closed = false;
-    await assert.rejects(uploadReleaseArchives({ file: 'download/original.zip', receipt }, cli, env, client), /denied rename/);
+    await assert.rejects(upload({ file: 'download/original.zip', receipt }), /denied rename/);
     assert.equal(pending, undefined);
     assert.deepEqual(locks, []);
     assert.equal(uploaded.length, 4);
@@ -206,7 +212,7 @@ test('the first publisher owns the CDN record across retries and competing ZIP n
         async removeEmptyDir(lock) { assert(locks.delete(lock)); },
         async downloadTo(out, name) { out.end(files.get(name)); },
         async uploadFrom(source, tmp) {
-            assert(locks.has('.lock-' + key));
+            assert(locks.has('/pink/engine-sdk/.lock-' + key));
             files.set(tmp, typeof source === 'string' ? fs.readFileSync(source) : await require('node:stream/consumers').buffer(source));
         },
         async rename(tmp, name) {
@@ -239,7 +245,7 @@ test('the first publisher owns the CDN record across retries and competing ZIP n
 test('losing the first MKD reply reports the unconfirmed lock and leaves it untouched', async () => {
     const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/', ORG_UPLOAD_URL: 'ftp.example.test',
         ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
-    const key = '.lock-' + engineRecordName(receipt);
+    const key = '/pink/engine-sdk/.lock-' + engineRecordName(receipt);
     const locks = new Set();
     const replyLost = new Error('connection closed before MKD reply');
     const client = {
@@ -257,7 +263,7 @@ test('losing the first MKD reply reports the unconfirmed lock and leaves it unto
         close() {},
     };
     await assert.rejects(uploadReleaseArchives({ file: 'original.zip', receipt }, [], env, client), error => {
-        assert(error.message.includes('/pink/engine-sdk/' + key));
+        assert(error.message.includes(key));
         assert.match(error.message, /Check active publishers before manual cleanup/);
         assert.equal(error.cause, replyLost);
         return true;
@@ -271,8 +277,8 @@ test('FTP reconnect releases both owned locks without deleting a replacement loc
     const archive = { file: 'original.zip', receipt };
     for (const scenario of ['disconnect', 'replacement', 'offline', 'lost-reply']) {
         const locks = new Set();
-        const outer = '.lock-' + engineRecordName(receipt);
-        const inner = '.lock-original.zip';
+        const outer = '/releases/pink/engine-sdk/.lock-' + engineRecordName(receipt);
+        const inner = '/releases/pink/engine-sdk/.lock-original.zip';
         let temporary;
         let connections = 0;
         let directory;
@@ -413,7 +419,7 @@ test('CLI ZIP names are immutable across retries and competing uploads', async (
         },
         async removeEmptyDir(lock) { assert(locks.delete(lock)); },
         async uploadFrom(source, tmp) {
-            assert(locks.has('.lock-' + name));
+            assert(locks.has('/pink/cli-sdk/.lock-' + name));
             files.set(tmp, source.split('/')[0]);
         },
         async rename(tmp, dest) {
@@ -434,4 +440,187 @@ test('CLI ZIP names are immutable across retries and competing uploads', async (
     assert.equal(writes, 1);
     assert.equal(files.get(name), first);
     assert.equal(locks.size, 0);
+});
+
+test('publishes the expanded npm layout atomically and verifies it on retry', async t => {
+    const { finishNpmLayout, npmLayoutName, readNpmLayout } = require('../npm-release-layout');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-layout-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const source = path.join(root, 'staging');
+    const files = ['cli-registry/index.json', 'engine-registry/index.json', 'npm/cocos-cli.tgz'];
+    for (const name of files) {
+        const file = path.join(source, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, name);
+    }
+    assert.equal(npmLayoutName('cocos-cli-mac-261220210000-0.2.0-beta.5', '0.2.0-beta.5', 'darwin'), 'mac-20261220210000-beta.5');
+    const name = 'win-20261220210000-beta.5';
+    const layout = await finishNpmLayout(root, source, name);
+    assert.deepEqual(await readNpmLayout(root), layout);
+
+    const base = '/releases/npm/component';
+    const remote = new Map();
+    const dirs = new Set([base]);
+    let failFile, failListing, active = 0, peak = 0, renamed = 0, hashing = 0, hashPeak = 0;
+    function client() {
+        let cwd;
+        const resolve = name => path.posix.resolve(cwd, name);
+        return {
+            async access() { this.closed = false; cwd = '/'; },
+            async ensureDir(dir) {
+                cwd = resolve(dir);
+                for (let parent = cwd; parent !== '/'; parent = path.posix.dirname(parent)) dirs.add(parent);
+            },
+            async cd(dir) {
+                // A failed CWD leaves the session inside the published layout.
+                if (cwd.startsWith(base + '/' + name + '/') && resolve(dir) === base) throw Error('450 Cannot return to parent');
+                cwd = resolve(dir);
+            },
+            async list(dir) {
+                if (cwd === failListing) throw Error('450 Listing interrupted');
+                assert.equal(dir, undefined); // LIST -a with a path is not portable.
+                return [...dirs, ...remote.keys()].filter(entry => path.posix.dirname(entry) === cwd && !path.posix.basename(entry).startsWith('.'))
+                    .map(entry => ({ name: path.posix.basename(entry), isDirectory: dirs.has(entry), isFile: remote.has(entry) }));
+            },
+            async send(command) {
+                if (command.startsWith('MKD ')) {
+                    const dir = resolve(command.slice(4));
+                    assert(!dirs.has(dir));
+                    dirs.add(dir);
+                } else if (command.startsWith('HASH ')) {
+                    hashPeak = Math.max(hashPeak, ++hashing);
+                    await new Promise(resolve => setImmediate(resolve));
+                    hashing--;
+                    const contents = remote.get(resolve(command.slice(5)));
+                    return { message: '213 ' + createHash('sha256').update(contents).digest('hex') };
+                }
+            },
+            async uploadFrom(sourceFile, file) {
+                control.closed = true; // Simulate an idle disconnect during parallel transfers.
+                active++;
+                peak = Math.max(peak, active);
+                try {
+                    assert(!dirs.has(base + '/' + name));
+                    await new Promise(resolve => setImmediate(resolve));
+                    if (file === failFile) throw Error('transfer failed');
+                    remote.set(resolve(file), fs.readFileSync(sourceFile));
+                } finally { active--; }
+            },
+            async rename(from, to) {
+                assert.equal(this.closed, false);
+                assert.equal(active, 0);
+                assert(to === name);
+                assert.equal(remote.size, files.length);
+                const prefix = resolve(from);
+                for (const store of [dirs, remote]) {
+                    for (const key of [...store.keys()]) {
+                        if (key !== prefix && !key.startsWith(prefix + '/')) continue;
+                        const target = resolve(to) + key.slice(prefix.length);
+                        if (store === dirs) store.add(target);
+                        else store.set(target, store.get(key));
+                        store.delete(key);
+                    }
+                }
+                renamed++;
+            },
+            async removeDir(dir) {
+                assert.equal(this.closed, false);
+                assert.ok(dir.startsWith(base + '/.upload-'));
+                assert.equal(active, 0);
+                for (const store of [dirs, remote]) {
+                    for (const key of store.keys()) if (key === dir || key.startsWith(dir + '/')) store.delete(key);
+                }
+            },
+            async removeEmptyDir(dir) { assert(dirs.delete(resolve(dir))); },
+            close() {},
+        };
+    }
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const control = client();
+    const upload = () => uploadReleaseArchives({ reused: true }, [], env, control, layout, client);
+    failFile = 'cocos-cli.tgz';
+    await assert.rejects(upload(), /transfer failed/);
+    assert.equal(remote.size, 0);
+    assert.deepEqual([...dirs].filter(dir => dir.includes('.upload-') || dir.includes('.lock-')), []);
+    assert.equal(peak, 3);
+    failFile = undefined;
+    peak = 0;
+    env.COCOS_NPM_UPLOAD_CONCURRENCY = '2';
+    await upload();
+    assert.equal(peak, 2);
+    // A nested listing failure must preserve the original error and allow an immediate retry.
+    failListing = base + '/' + name + '/cli-registry';
+    await assert.rejects(upload(), /450 Listing interrupted/);
+    assert.deepEqual([...dirs].filter(dir => dir.includes('.lock-')), []);
+    failListing = undefined;
+    hashPeak = 0;
+    await upload();
+    assert.equal(hashPeak, 2);
+    assert.equal(renamed, 1);
+    assert.deepEqual([...remote.keys()].sort(), files.map(file => base + '/' + name + '/' + file).sort());
+    // A valid subset of the remote files does not identify the same release.
+    const foreign = base + '/' + name + '/npm/older-entry.tgz';
+    remote.set(foreign, Buffer.from('other release'));
+    await assert.rejects(upload(), /already exists with different contents/);
+    assert.equal(remote.get(foreign).toString(), 'other release');
+    remote.delete(foreign);
+    const engineOnly = { ...layout, files: layout.files.filter(file => file.name.startsWith('engine-registry/')) };
+    await assert.rejects(uploadReleaseArchives({ reused: true }, [], env, control, engineOnly, client), /already exists with different contents/);
+    const entry = base + '/' + name + '/' + files[2];
+    remote.delete(entry);
+    await assert.rejects(upload(), /already exists with different contents/);
+    dirs.add(entry);
+    await assert.rejects(upload(), /already exists with different contents/);
+    dirs.delete(entry);
+    remote.set(entry, Buffer.from(files[2]));
+    assert.equal(renamed, 1);
+    assert.deepEqual([...dirs].filter(dir => dir.includes('.lock-')), []);
+    remote.set(base + '/' + name + '/' + files[0], Buffer.from('changed'));
+    await assert.rejects(upload(), /already exists with different contents/);
+    fs.writeFileSync(path.join(layout.root, files[0]), 'changed');
+    await assert.rejects(readNpmLayout(root), /contents changed/);
+});
+
+test('independent npm ZIPs upload concurrently and finish before layout publication begins', { timeout: 5000 }, async () => {
+    const env = { DOWNLOAD_BASE_URL: 'https://cdn.example.test/releases/', ORG_UPLOAD_URL: 'ftp.example.test',
+        ORG_FTP_USER: 'test', ORG_FTP_PASS: 'fixture' };
+    const names = ['components.zip', 'parts.zip'];
+    const releases = names.map((name, index) => ({
+        type: index ? 'npm-parts' : 'npm-components', zipFile: name, zipSha256: 'd'.repeat(64),
+    }));
+    const layout = { name: 'win-20261220210000-beta.5', files: [{ name: 'cli-registry/index.json', sha256: 'a'.repeat(64) }] };
+    const attempts = [];
+    const finished = [];
+    const gate = Promise.withResolvers();
+    const root = {
+        async access() {},
+        async ensureDir() { assert.fail('A failed ZIP upload must stop before publishing registries'); },
+        close() {},
+    };
+    function client() {
+        let source;
+        return {
+            async access() {},
+            async ensureDir(directory) { assert.equal(directory, '/releases/npm/component/'); },
+            async list() { return []; },
+            async send(command) {
+                if (command.startsWith('HASH ')) return { message: '213 ' + 'd'.repeat(64) };
+            },
+            async uploadFrom(file) {
+                source = file;
+                attempts.push(file);
+                if (attempts.length === releases.length) gate.resolve();
+                await gate.promise;
+                if (file === names[0]) throw Error('ZIP unavailable');
+            },
+            async rename(_temporary, name) { assert.equal(name, source); finished.push(name); },
+            async remove() {},
+            async removeEmptyDir() {},
+            close() {},
+        };
+    }
+    await assert.rejects(uploadReleaseArchives({ reused: true }, releases, env, root, layout, client), /ZIP unavailable/);
+    assert.deepEqual([...attempts].sort(), [...names].sort());
+    assert.deepEqual(finished, [names[1]]);
 });

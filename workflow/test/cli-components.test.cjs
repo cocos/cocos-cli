@@ -184,6 +184,45 @@ exports.createProgram = () => {
     return { root, output: path.join(root, 'registry') };
 }
 
+test('CLI and Engine npm registries build in distinct child processes and close before returning', async t => {
+    const { packNpmRegistry } = require('../npm-pack-process.cjs');
+    const { root, output } = await fixture(t);
+    const engine = temporary(t);
+    const file = { path: 'package.json', content: Buffer.from('{"version":"4.0.0"}'), bytes: 19, mode: 0o644 };
+    const sdkParts = {
+        catalog: { base: ['core'], parts: { core: { deps: [] } } },
+        plan: { root: engine, version: '4.0.0', files: [file], graph: { warnings: [] } },
+        groups: new Map([['core', [file]]]),
+    };
+    const fork = t.mock.method(require('node:child_process'), 'fork');
+    const cliJob = packNpmRegistry('cli', { source: root, output, preparedRelease: true });
+    const engineOutput = path.join(engine, 'registry');
+    const engineJob = packNpmRegistry('engine', { sdkParts, output: engineOutput });
+    const children = fork.mock.calls.map(call => call.result);
+    const closed = new Set();
+    for (const child of children) child.once('close', () => closed.add(child.pid));
+    const [, result] = await Promise.all([cliJob, engineJob]);
+    assert.equal(children.length, 2);
+    assert.equal(closed.size, 2);
+    assert.ok(!closed.has(process.pid));
+    assert.equal(result.engineVersion, '4.0.0');
+    assert.ok(fs.existsSync(path.join(output, 'npm/cocos-cli-1.2.3.tgz')));
+    const index = read(path.join(engineOutput, '4.0.0/index.json'));
+    const archive = path.join(engineOutput, index.parts.core.artifacts.any.file);
+    const dest = temporary(t);
+    await tar.extract({ file: archive, cwd: dest });
+    assert.deepEqual(fs.readFileSync(path.join(dest, file.path)), file.content);
+});
+
+test('compresses components concurrently within the limit and preserves serial archive digests', async t => {
+    const { root, output } = await fixture(t);
+    await require('./npm-compression-fixture.cjs')(t, async (limit, onProgress) => {
+        const result = await packCliComponents({ source: root, output: output + limit, components: ['base', 'a', 'build', 'a'],
+            onProgress });
+        return result.components;
+    });
+});
+
 const entries = async file => { const names = []; await tar.list({ file, onReadEntry: entry => names.push(entry.path.replace(/^\.\//, '')) }); return names.sort(); };
 
 const platformKey = { environment: 'fat', platformCode: 'openpaas', channelCode: 'cocos-cli', releaseId: 'test' };
@@ -452,9 +491,12 @@ test('a release produces one ZIP with the npm entry and the full component regis
     assert.equal(await packReleaseCliComponents({ releaseDir: source }), undefined);
     assert.equal(await packReleaseCliComponents({ releaseDir: source, zipFile: source + '.zip' }), undefined);
     const outputs = [];
+    const layout = path.join(source, 'layout');
+    fs.mkdirSync(layout);
+    const registryUrls = { registry: 'https://cdn.example.test/cli-registry/', engineRegistry: 'https://cdn.example.test/engine-registry/' };
     const { zipFile } = await packReleaseCliComponents({
         releaseDir: source, zipFile: source + '.zip',
-    }, { platformSource: { downloadBase: 'https://cdn.example.test/' }, outputs });
+    }, { platformSource: { downloadBase: 'https://cdn.example.test/' }, outputs, layout, registryUrls });
     assert.equal(zipFile, source + '-npm-components.zip');
     assert.deepEqual(outputs, [zipFile]);
     assert.deepEqual(fs.readdirSync(output).sort(), [path.basename(source), path.basename(zipFile)].sort());
@@ -462,6 +504,8 @@ test('a release produces one ZIP with the npm entry and the full component regis
     const zip = await require('jszip').loadAsync(fs.readFileSync(zipFile));
     const registry = JSON.parse(await zip.file('index.json').async('string'));
     const index = JSON.parse(await zip.file(registry.versions['1.2.3'].index).async('string'));
+    assert.deepEqual(read(path.join(layout, 'cli-registry/index.json')), registry);
+    assert.deepEqual(read(path.join(layout, 'cli-registry', registry.versions['1.2.3'].index)), index);
     assert.equal(registry.profile, 'full');
     assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build', 'c', 'extras']);
     assert.deepEqual(index.partners, { [keyPartner]: { components: index.partners[keyPartner].components, platforms: { openpaas: partnerComponent } } });
@@ -476,10 +520,14 @@ test('a release produces one ZIP with the npm entry and the full component regis
     }
     const entry = path.join(output, 'entry.tgz');
     fs.writeFileSync(entry, await zip.file('npm/cocos-cli-1.2.3.tgz').async('nodebuffer'));
+    assert.deepEqual(fs.readFileSync(path.join(layout, 'npm/cocos-cli-1.2.3.tgz')), fs.readFileSync(entry));
     const installed = path.join(output, 'installed');
     fs.mkdirSync(installed);
     await tar.extract({ file: entry, cwd: installed });
-    assert.equal(read(path.join(installed, 'package/cli-entry.json')).revision, index.revision);
+    const marker = read(path.join(installed, 'package/cli-entry.json'));
+    assert.equal(marker.revision, index.revision);
+    assert.equal(marker.registry, registryUrls.registry);
+    assert.equal(marker.engineRegistry, registryUrls.engineRegistry);
     const tools = path.join(output, 'tools.tgz');
     fs.writeFileSync(tools, await zip.file(index.components.c.artifacts[host].file).async('nodebuffer'));
     await tar.extract({ file: tools, cwd: installed });

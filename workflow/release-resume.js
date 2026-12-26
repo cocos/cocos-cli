@@ -5,11 +5,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { parseArgs } = require('node:util');
 const { Client } = require('basic-ftp');
-const { hashReleaseZip } = require('./release-info');
+const { hashReleaseZip, publishNpmReceipt } = require('./release-info');
 const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const engineSdk = require('./release-engine-sdk');
 const ftp = require('./release-ftp');
 const management = require('./upload-release-info');
+const { readNpmLayout, verifyNpmLayout } = require('./npm-release-layout');
 
 const usage = 'npm run release:resume -- <YYMMDDhhmmss> [--electron <timestamp> | --node-only | --electron-only] [--publish-dir <dir>] [--upload]';
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -49,12 +50,28 @@ async function npmArchives(dir, releaseDir, version, base) {
         const info = read(record);
         assert.equal(info.zipFilename, zipFilename, 'Unexpected archive in ' + record);
         const zipSha256 = await verify(zipFile, 'sha256:' + info.zipSha256);
-        archives.push({ type, zipFile, zipSha256 });
+        archives.push({ type, zipFile, zipSha256, layoutSha256: info.layoutSha256 });
         const data = { zipFilename, zipUrl: sdkArchiveUrl(base, type, zipFilename), zipSha256 };
-        if (fs.existsSync(file)) assert.deepEqual(read(file), data, 'Conflicting upload receipt ' + file);
-        else receipts.push({ file, data });
+        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (stat) assert(stat.isFile(), 'Expected a regular upload receipt: ' + file);
+        if (stat?.size) assert.deepEqual(read(file), data, 'Conflicting upload receipt ' + file);
+        else receipts.push({ file, data, placeholder: stat });
     }
     return { archives, receipts };
+}
+
+async function completeReceipt({ file, data, placeholder }) {
+    if (!placeholder) return publishNpmReceipt(file, data);
+    // Older builds reserved an empty file before FTP. Never truncate a concurrent writer's receipt.
+    const handle = await fs.promises.open(file, 'r+');
+    try {
+        const stat = await handle.stat();
+        assert(stat.isFile() && stat.size === 0 && stat.nlink === 1
+            && stat.dev === placeholder.dev && stat.ino === placeholder.ino, 'Conflicting upload receipt ' + file);
+        await handle.writeFile(JSON.stringify(data, null, 2) + '\n');
+    } finally {
+        await handle.close();
+    }
 }
 
 async function resume(args) {
@@ -110,6 +127,8 @@ async function resume(args) {
     }
     const requests = management.prepareBuiltReleases(releases, receipt);
     const { archives, receipts } = await npmArchives(dir, primary, receipt.version, base);
+    const layout = await readNpmLayout(primary);
+    await verifyNpmLayout(layout, { releaseDir: primary, version, base, archives });
     const archive = receipt.downloadSource === 'cdn'
         ? { receipt, reused: true }
         : await engineSdk.prepareReleaseEngineArchive({ archiveDir: dir, receipt });
@@ -118,10 +137,8 @@ async function resume(args) {
         console.log('Management targets: DEV, FAT, RELEASE');
         for (const request of requests) console.log(request.method, request.route);
         if (!values.upload) return console.log('Preview only. Add --upload to publish.');
-        await ftp.uploadReleaseArchives(archive, [...releases, ...archives], process.env, new Client(300_000));
-        for (const { file, data } of receipts) {
-            fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-        }
+        await ftp.uploadReleaseArchives(archive, [...releases, ...archives], process.env, new Client(300_000), layout);
+        for (const receipt of receipts) await completeReceipt(receipt);
         await management.sendRequests(requests);
     } finally {
         if (archive.workspace) await fs.promises.rm(archive.workspace, { recursive: true, force: true });

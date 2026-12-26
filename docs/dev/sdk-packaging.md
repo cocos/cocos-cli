@@ -62,6 +62,19 @@ npm run release -- --nodejs --zip --zip-level 3
 
 日志按 `[release:nodejs]`、`[release:electron]` 和 `[release:shared]` 记录各阶段的秒数。`pack` 总耗时已包含 `zip (level N)` 压缩和 `hashReleaseZip` 摘要计算。两个目标可能并行执行，各项耗时不宜直接相加。
 
+npm 分包 ZIP 生成后，发布目录内会保留当前宿主的展开版，例如 `win32-x64/{cli-registry,engine-registry,npm}` 或 `darwin-arm64/{cli-registry,engine-registry,npm}`。只构建引擎分包时，目录只包含 `engine-registry`。FTP 同时保留 ZIP 下载，并将展开版发布到 `npm/component/<宿主>-<时间>-<版本>/`，例如 `npm/component/mac-20261220210000-beta.5/`。时间保留到秒，以区分同一小时内的发布。CLI 组件 ZIP 和引擎分包 ZIP 独立构建和上传，展开版校验通过后公开目录。
+
+发布时，CLI 组件和引擎分包各用一个 Node.js 子进程生成索引并压缩 `.tgz`。只构建一组时只启动对应的子进程。默认每个进程最多并发压缩 4 个分包，两组同时运行时合计最多 8 个。每组子进程成功退出后，主进程调用 ZIP 工具以等级 `0` 封装该组文件。任一组失败时，流程等待已启动的任务结束后再清理本次构建产物。
+
+上传时先并发传输两个 npm ZIP，全部成功后再通过独立 FTP 连接并发上传展开目录中的文件。每个文件都要通过 SHA-256 校验。重试时，若远端已有同名目录，先按本地清单核对目录结构、文件名和类型，再并发校验文件摘要。发现多余、缺失或不匹配的文件时，停止本次发布并保留远端原目录。
+
+以下环境变量也可设为 GitHub Actions 同名仓库变量。取值为 `1` 到 `8` 的整数，留空使用默认值。发布流程会在准备引擎前校验本次启用的并发参数。仅本地打包时，上传并发参数不参与校验。
+
+| 环境变量 | 默认值 | 并发范围 |
+| --- | --- | --- |
+| `COCOS_NPM_PACK_CONCURRENCY` | 4 | 每个子进程同时压缩的分包数。设为 1 时，CLI 和引擎仍可同时构建，各组内逐个压缩 |
+| `COCOS_NPM_UPLOAD_CONCURRENCY` | 3 | npm ZIP 或展开文件同时传输的文件数。另有一个管理目录和发布锁的 FTP 连接 |
+
 Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目录及其 ZIP、MD5 校验文件计为一组，仍被保留组引用的 Engine ZIP 会一起保留。
 
 所有发布目标构建和测试成功后，流程会在上传前核对 ZIP 摘要、推荐引擎版本和架构。首次发布先上传独立 Engine ZIP，再写入对应的 CDN 记录，最后上传 CLI 包并登记元数据。CDN 命中时跳过 Engine 文件上传。旧 ZIP 缺少对应记录时，首次发布会从源码重新构建。只打包不上传可执行 `npm run release -- --nodejs --zip` 或 `npm run release -- --electron --zip`。
@@ -148,7 +161,9 @@ npm run release:resume -- 261220121600 --upload
 
 命令校验 CLI 和已记录的 npm ZIP 摘要，复用原发布选中的 CDN 引擎。对本地引擎，命令从输出目录读取 `engine-sdk-selection.json` 指向的原始 ZIP，并重新校验 SDK。如果原 ZIP 保存在单独的下载目录，请先把它按原名复制到输出目录。
 
-加上 `--upload` 后，FTP 超时为 5 分钟。服务器上同名且 SHA-256 一致的 ZIP 会跳过，内容冲突时停止。全部 ZIP 上传或校验成功后，命令补写 npm 回执，再向三个环境提交发布数据。如果只有部分环境的登记失败，请用 `npm run upload:release-info -- --release-dir <发布子目录> --env <环境> --only <engine|cli|compatibility>` 补交对应请求，避免重复提交已成功的记录。
+发布包含展开的 npm 分包时，请一并保留 `npm-layout.json` 和宿主目录。补传会核对清单摘要、原始宿主、时间戳、版本和入口包中的下载地址。校验失败时会在上传和登记前停止，请从同一次构建恢复缺失或变动的文件。旧版仅生成 ZIP 的发布仍可补传。
+
+加上 `--upload` 后，FTP 超时为 5 分钟。服务器上同名且 SHA-256 一致的 ZIP 会跳过，内容冲突时停止。全部 ZIP 和展开目录上传或校验成功后，命令补写 npm 回执，再向三个环境提交发布数据。旧版上传中断留下的零字节回执可自动补写，已有回执内容冲突时会停止登记。如果只有部分环境的登记失败，请用 `npm run upload:release-info -- --release-dir <发布子目录> --env <环境> --only <engine|cli|compatibility>` 补交对应请求，避免重复提交已成功的记录。
 
 ## 使用方式
 
