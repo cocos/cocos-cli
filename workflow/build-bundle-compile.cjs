@@ -354,6 +354,7 @@ function initNativeAndWasmSeeds() {
         path.resolve(CLI, '..', 'ascii-regex-wasm', 'dist', 'ascii-regex-wasm.wasm'),
         path.resolve(CLI, '..', 'gltf-vertex-pack-wasm', 'dist', 'gltf-vertex-pack-wasm.wasm'),
         path.resolve(CLI, '..', 'accessor-row-pack-wasm', 'dist', 'accessor-row-pack-wasm.wasm'),
+        path.resolve(CLI, '..', 'shdc-wasm', 'dist', 'shdc-wasm.wasm'),
         path.join(CLI, 'node_modules', 'draco3dgltf', 'draco_decoder_gltf.wasm'),
         path.join(CLI, 'node_modules', 'draco3dgltf', 'draco_encoder.wasm'),
         path.join(CLI, 'node_modules', 'gltfpack', 'bin', 'gltfpack.wasm'),
@@ -953,7 +954,7 @@ const ALLOWED_EXTERNAL_PACKAGES = new Set([
     // Runtime require.resolve path lookups: packages physically shipped in the release node_modules whitelist (asserted by build-release-bundle.cjs):
     '@cocos/module-system',
     '@cocos/ascii-regex-wasm', '@cocos/image-byte-ops-wasm', '@cocos/png-filter-wasm',
-    'accessor-row-pack-wasm', '@cocos/gltf-vertex-pack-wasm', '@cocos/fbx-gltf-conv-wasm',
+    'accessor-row-pack-wasm', '@cocos/gltf-vertex-pack-wasm', '@cocos/fbx-gltf-conv-wasm', '@cocos/shdc-wasm',
     // Legacy opt-in userData.legacyFbxImporter branch only (require.resolve inside convert()); default models use FBX-glTF-conv / WASM converter:
     '@cocos/fbx2gltf',
     // Optional/platform-conditional or try/catch-guarded branches (same behavior as unbundled dev runs on this machine):

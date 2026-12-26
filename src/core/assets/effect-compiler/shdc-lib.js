@@ -2690,10 +2690,22 @@ async function buildEffectWithLinkPool(name, content, syncHooks) {
 // exports
 // ==================
 
+const runFinalTypeCheckWithEffectName = (effectNameArg, vert, frag, defines, vertName, fragName) => {
+    const savedEffectName = effectName;
+    effectName = effectNameArg;
+    try {
+        finalTypeCheck(vert, frag, defines, vertName, fragName);
+    } finally {
+        effectName = savedEffectName;
+    }
+};
+
 module.exports = {
     options,
     addChunk,
     compileShader,
     buildEffect,
     buildEffectWithLinkPool,
+    finalTypeCheck,
+    runFinalTypeCheckWithEffectName,
 };

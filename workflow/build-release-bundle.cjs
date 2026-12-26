@@ -373,7 +373,7 @@ async function main() {
     fs.copyFileSync(path.join(ccbSrc, 'package.json'), path.join(nmDst, '@cocos', 'ccbuild', 'package.json'));
 
     // Rust+WASM crates used by asset import fast paths: package.json + index.cjs + dist/*.wasm (real WASM via require.resolve)
-    const wasmCrates = ['png-filter-wasm', 'image-byte-ops-wasm', 'ascii-regex-wasm', 'gltf-vertex-pack-wasm', 'fbx-gltf-conv-wasm', 'accessor-row-pack-wasm'];
+    const wasmCrates = ['png-filter-wasm', 'image-byte-ops-wasm', 'ascii-regex-wasm', 'gltf-vertex-pack-wasm', 'fbx-gltf-conv-wasm', 'accessor-row-pack-wasm', 'shdc-wasm'];
     for (const crate of wasmCrates) {
         const crateSrc = path.resolve(CLI, '..', crate);
         if (!fs.existsSync(path.join(crateSrc, 'package.json'))) {
@@ -451,7 +451,7 @@ async function main() {
         '- `packages/engine/`：官方运行时与脚本编译所需的引擎子集（`native` 仅带 `external/emscripten`）。',
         '- `packages/cc-module/`：磁盘路径加载的引擎代理模块。',
         '- `static/`：静态资源及运行时小工具（`cmft`、`mali_win32` HDR 转换、`LightFX`、`unzip.exe`）。',
-        '- `node_modules/`：极小静态路径寻址白名单（FBX-glTF-conv.exe、@cocos/systemjs、@cocos/module-system 模板、typescript 默认 lib `.d.ts`、6 个 Rust+WASM crate 入口与 wasm）。',
+        '- `node_modules/`：极小静态路径寻址白名单（FBX-glTF-conv.exe、@cocos/systemjs、@cocos/module-system 模板、typescript 默认 lib `.d.ts`、7 个 Rust+WASM crate 入口与 wasm）。',
         '',
         `源码 commit：${sourceCommit}（cocos-cli 分支 codex/perf-coldstart-modlo-cache 系）`,
         '',
@@ -494,6 +494,7 @@ async function main() {
         'node_modules/@cocos/ascii-regex-wasm/dist/ascii-regex-wasm.wasm',
         'node_modules/@cocos/gltf-vertex-pack-wasm/dist/gltf-vertex-pack-wasm.wasm',
         'node_modules/@cocos/fbx-gltf-conv-wasm/dist/fbx-gltf-conv-wasm.wasm',
+        'node_modules/@cocos/shdc-wasm/dist/shdc-wasm.wasm',
     ];
     const missingWhitelist = whitelistRequired.filter(rel => !fs.existsSync(path.join(pkgDir, rel)));
     if (missingWhitelist.length) {
@@ -600,7 +601,7 @@ async function main() {
             'dist 仅含 bundle JS/CJS、native、wasm、scene-runtime（去 .map）与必要 JSON/EJS/平台 view/static/薄包装。',
             'packages/engine/native 仅保留 external/emscripten（约 14MB），去掉约 3.1GB 原生平台 SDK/源码与嵌套 .git。',
             'static/tools 仅保留 cmft、mali_win32（HDR convert.exe）、LightFX、unzip.exe（约 33MB），去掉 cmake/Python27/quickgame-toolkit 等原生构建工具。',
-            'node_modules 仅保留按磁盘路径读取的小体量白名单（FBX-glTF-conv.exe、@cocos/systemjs、@cocos/module-system 模板与 systemjs 源、typescript/lib/*.d.ts、6 个 Rust+WASM crate 入口与 wasm），不带完整 npm 依赖。',
+            'node_modules 仅保留按磁盘路径读取的小体量白名单（FBX-glTF-conv.exe、@cocos/systemjs、@cocos/module-system 模板与 systemjs 源、typescript/lib/*.d.ts、7 个 Rust+WASM crate 入口与 wasm），不带完整 npm 依赖。',
         ],
     };
     const manifestOut = path.join(path.dirname(pkgDir), 'release-manifest.json');

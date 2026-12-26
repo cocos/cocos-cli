@@ -208,6 +208,7 @@ const WASM_SOURCES = [
     path.resolve(CLI, '..', 'ascii-regex-wasm', 'dist', 'ascii-regex-wasm.wasm'),
     path.resolve(CLI, '..', 'gltf-vertex-pack-wasm', 'dist', 'gltf-vertex-pack-wasm.wasm'),
     path.resolve(CLI, '..', 'accessor-row-pack-wasm', 'dist', 'accessor-row-pack-wasm.wasm'),
+    path.resolve(CLI, '..', 'shdc-wasm', 'dist', 'shdc-wasm.wasm'),
     path.join(CLI, 'node_modules', 'draco3dgltf', 'draco_decoder_gltf.wasm'),
     path.join(CLI, 'node_modules', 'draco3dgltf', 'draco_encoder.wasm'),
     path.join(CLI, 'node_modules', 'gltfpack', 'bin', 'gltfpack.wasm'),
