@@ -97,9 +97,9 @@ describe('giantFbxWorkerImport switch and giant fbx worker delegation after prec
         return a;
     }
 
-    it('switch defaults to false before A/B and honors 0/false/off/no and 1', () => {
-        expect(isPerfSwitchEnabled('giantFbxWorkerImport')).toBe(false);
-        expect(isGiantFbxWorkerImportEnabled()).toBe(false);
+    it('switch defaults to true after Wave 110 default-on commit and honors 0/false/off/no and 1', () => {
+        expect(isPerfSwitchEnabled('giantFbxWorkerImport')).toBe(true);
+        expect(isGiantFbxWorkerImportEnabled()).toBe(true);
         process.env[envKey] = '1';
         refreshPerfSwitchCache();
         expect(isGiantFbxWorkerImportEnabled()).toBe(true);
