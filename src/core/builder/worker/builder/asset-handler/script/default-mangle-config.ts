@@ -1,5 +1,36 @@
+import type * as ccBuild from '@cocos/ccbuild';
+import { constants, copyFile, link, mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathExists, writeJson } from 'fs-extra';
+import { getDocUrl } from '../../../../../base/utils/url';
 
-import * as ccBuild from '@cocos/ccbuild';
+export function mangleConfigPath(project: string): string {
+    return join(project, 'engine-mangle-config.json');
+}
+
+// Prefer atomic publication. An editor or another builder creating the
+// configuration between the initial check and publication always wins.
+export async function ensureMangleConfig(project: string): Promise<void> {
+    const file = mangleConfigPath(project);
+    if (await pathExists(file)) return;
+    const staging = await mkdtemp(join(project, '.mangle-'));
+    const temporary = join(staging, 'default.json');
+    try {
+        await writeJson(temporary, {
+            ...defaultMangleConfig,
+            __doc_url__: getDocUrl('advanced-topics/mangle-properties.html'),
+        }, { spaces: 2 });
+        await link(temporary, file).catch((error: NodeJS.ErrnoException) => {
+            // Some project volumes (e.g. exFAT) cannot create hard links.
+            if (!['EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code ?? '')) throw error;
+            return copyFile(temporary, file, constants.COPYFILE_EXCL);
+        });
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    } finally {
+        await rm(staging, { recursive: true, force: true });
+    }
+}
 
 export type MangleConfigPlatformType = Exclude<ccBuild.StatsQuery.ConstantManager.PlatformType, 'WEB_MOBILE' | 'WEB_DESKTOP' | 'BAIDU' | 'WEB_EDITOR' | 'COCOSPLAY' | 'QTT' | 'LINKSURE' | 'NATIVE_EDITOR' | 'TAOBAO' | 'WECHAT_MINI_PROGRAM' | 'INVALID_PLATFORM'> | 'COMMON' | 'MINIGAME';
 

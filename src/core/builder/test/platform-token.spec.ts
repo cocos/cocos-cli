@@ -17,6 +17,7 @@ jest.mock('fs-extra', () => ({ readJSONSync: mockReadJSONSync }));
 
 jest.mock('../manager/plugin', () => ({
     pluginManager: {
+        platformConfig: {},
         ensurePlatform: jest.fn(async () => true),
         usePlatformKey: mockUsePlatformKey,
         getOptionsByPlatform: jest.fn(async () => ({})),

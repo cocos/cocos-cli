@@ -1,0 +1,37 @@
+CCEffect %{
+  techniques:
+  - name: opaque
+    passes:
+    - vert: flash-vs:vert
+      frag: flash-fs:frag
+      properties:
+        baseColor:   { value: [0.2, 0.4, 0.8, 1], linear: true, editor: { type: color } }
+        hitColor:    { value: [1, 1, 1, 1], linear: true, editor: { type: color } }
+        flashAmount: { value: 0, target: flashParams.x, editor: { slide: true, range: [0, 1], step: 0.01 } }
+}%
+
+CCProgram flash-vs %{
+  precision highp float;
+  #include <builtin/uniforms/cc-global>
+  #include <builtin/uniforms/cc-local>
+  in vec3 a_position;
+
+  vec4 vert () {
+    return cc_matProj * (cc_matView * cc_matWorld) * vec4(a_position, 1.0);
+  }
+}%
+
+CCProgram flash-fs %{
+  precision highp float;
+  #include <legacy/output-standard>
+  uniform Flash {
+    vec4 baseColor;
+    vec4 hitColor;
+    vec4 flashParams;
+  };
+
+  vec4 frag () {
+    vec3 rgb = mix(baseColor.rgb, hitColor.rgb, clamp(flashParams.x, 0.0, 1.0));
+    return CCFragOutput(vec4(rgb, 1.0));
+  }
+}%
