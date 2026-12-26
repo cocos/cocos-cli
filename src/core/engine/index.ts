@@ -541,33 +541,39 @@ class EngineManager implements IEngine {
         checkEngineCompatibility(selection, GlobalPaths.workspace, 'runtime');
         const { default: preload } = await import('cc/preload');
         await this.importEditorExtensions();
-        await preload({
-            editorMode: info.editorMode ?? false,
-            previewMode: info.previewMode ?? false,
-            engineRoot: this._info.typescript.path,
-            engineDev: join(this._info.typescript.path, 'bin', '.cache', 'dev-cli'),
-            writablePath: info.writablePath,
-            validateEngine: (engine: unknown) => assertRuntimeInterfaces(engine, selection, GlobalPaths.workspace),
-            requiredModules: [
-                'cc',
-                'cc/editor/populate-internal-constants',
-                'cc/editor/serialization',
-                'cc/editor/new-gen-anim',
-                'cc/editor/embedded-player',
-                'cc/editor/reflection-probe',
-                'cc/editor/lod-group-utils',
-                'cc/editor/material',
-                'cc/editor/2d-misc',
-                'cc/editor/offline-mappings',
-                'cc/editor/custom-pipeline',
-                'cc/editor/animation-clip-migration',
-                'cc/editor/exotic-animation',
-                'cc/editor/color-utils',
-            ]
-        }).catch((error: unknown) => {
-            if (error instanceof Error && error.message.startsWith('[Engine compatibility]')) throw error;
-            throw compatibilityError(selection, readPolicy(GlobalPaths.workspace), `Engine preload failed: ${error instanceof Error ? error.message : String(error)}`);
-        });
+        const { installEngineBundleCodeCacheHook } = require('../base/engine-bundle-code-cache') as typeof import('../base/engine-bundle-code-cache');
+        const restoreCodeCacheHook = installEngineBundleCodeCacheHook();
+        try {
+            await preload({
+                editorMode: info.editorMode ?? false,
+                previewMode: info.previewMode ?? false,
+                engineRoot: this._info.typescript.path,
+                engineDev: join(this._info.typescript.path, 'bin', '.cache', 'dev-cli'),
+                writablePath: info.writablePath,
+                validateEngine: (engine: unknown) => assertRuntimeInterfaces(engine, selection, GlobalPaths.workspace),
+                requiredModules: [
+                    'cc',
+                    'cc/editor/populate-internal-constants',
+                    'cc/editor/serialization',
+                    'cc/editor/new-gen-anim',
+                    'cc/editor/embedded-player',
+                    'cc/editor/reflection-probe',
+                    'cc/editor/lod-group-utils',
+                    'cc/editor/material',
+                    'cc/editor/2d-misc',
+                    'cc/editor/offline-mappings',
+                    'cc/editor/custom-pipeline',
+                    'cc/editor/animation-clip-migration',
+                    'cc/editor/exotic-animation',
+                    'cc/editor/color-utils',
+                ]
+            }).catch((error: unknown) => {
+                if (error instanceof Error && error.message.startsWith('[Engine compatibility]')) throw error;
+                throw compatibilityError(selection, readPolicy(GlobalPaths.workspace), `Engine preload failed: ${error instanceof Error ? error.message : String(error)}`);
+            });
+        } finally {
+            restoreCodeCacheHook();
+        }
         await this.initEditorExtensions();
 
         const offscreenRendering = info.enableOffscreenRendering
