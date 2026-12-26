@@ -6,6 +6,7 @@ import { v1, v4 } from 'node-uuid';
 import { CustomConsole } from './console';
 import { fsDelete, fsExists, fsExistsSyncStatPath, fsWriteFile, isFsExistsSyncStatEnabled, IAssetDeleteOptions, IAssetWriteFileOptions } from './filesystem';
 import { createPathRecord, isSamePath, replacePathRecordKey } from './path-identity';
+import { canUseVooyaNative, isVooyaMetaFsEnabled, readVooyaMetaUtf8WithFallback } from './vooya-batch';
 
 // Meta json 文件的格式
 export interface Meta {
@@ -249,6 +250,10 @@ export class MetaManager {
         let failedCount = 0;
         let enoentCount = 0;
         let cursor = 0;
+        const useVooyaRead = isVooyaMetaFsEnabled() && canUseVooyaNative();
+        const readMetaUtf8: (p: string) => Promise<string> = useVooyaRead
+            ? readVooyaMetaUtf8WithFallback
+            : ((p: string) => fsPromises.readFile(p, 'utf8'));
         const workerCount = Math.max(1, Math.min(concurrency, todo.length));
         const workers: Promise<void>[] = [];
         for (let w = 0; w < workerCount; w++) {
@@ -259,7 +264,7 @@ export class MetaManager {
                         return;
                     }
                     try {
-                        strings[i] = await fsPromises.readFile(todo[i], 'utf8');
+                        strings[i] = await readMetaUtf8(todo[i]);
                     } catch (error) {
                         failedCount++;
                         const code = (error as NodeJS.ErrnoException)?.code;

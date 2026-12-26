@@ -343,6 +343,7 @@ function initNativeAndWasmSeeds() {
         'node_modules/gl/build/Release/webgl.node',
         'node_modules/sharp/build/Release/sharp-win32-x64.node',
         'node_modules/@rollup/rollup-win32-x64-msvc/rollup.win32-x64-msvc.node',
+        'static/native/vooya-fs.win32-x64-msvc.node',
     ]) {
         const abs = path.join(CLI, rel);
         if (fs.existsSync(abs)) registerNative(abs);

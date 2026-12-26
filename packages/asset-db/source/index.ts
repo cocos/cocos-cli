@@ -108,6 +108,16 @@ export {
     resetFsDirEntryCacheForTest,
 } from './libs/filesystem';
 
+export {
+    VOOYA_META_FS_DEFAULT,
+    isVooyaMetaFsEnabled,
+    getVooyaNative,
+    canUseVooyaNative,
+    readVooyaMetaUtf8WithFallback,
+    listMetaFilesFastGlob,
+    listMetaFilesVooya,
+} from './libs/vooya-batch';
+
 let version = '';
 try {
     version = require('./package.json').version;

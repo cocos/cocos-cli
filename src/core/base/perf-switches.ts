@@ -612,6 +612,11 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: false,
         description: '（实验开关，默认关，Wave 117 供同 dist A/B；按 fs-cross-domain-ideas.html F4 方案）bundle runtime.cjs 全局 fs.statSync / fs.existsSync 包装的零分配短路：原包装 mapFfprobePath 每次调用都对路径执行 split(\\).join(/).toLowerCase() 三次字符串分配，且 statSync 包装用 ...rest 每次分配数组；本机微基准实测包装使 statSync 正命中从 5,538ns 涨到 6,709ns（+21%）。开启后 statSync 包装改为固定 (p, opt) 形参并对非候选路径（非字符串、长度 <20 或不含任意大小写 ffprobe 子串——原映射条件 /@ffprobe-installer/ 长 20 字符必含小写 ffprobe，非候选绝无可能命中映射）零分配直接透传 origStat，existsSync 负向分支同样先经廉价候选判断再决定是否调 mapFfprobePath，ffprobe 映射与 .wasm/.node 映射逻辑、调用顺序与参数透传完全一致，并在安装时打印一次 [fs-stat-wrapper-fastpath] active 日志供核对。设 0/false/off/no 恢复安装原包装函数（OFF 代码逐字保留原路径）',
     },
+    vooyaMetaFs: {
+        key: 'COCOS_PERF_VOOYA_META_FS',
+        defaultEnabled: false,
+        description: '（实验开关，默认关，Wave 119 供同 dist A/B；按用户对 @rush-fs/core 及继任者 @vooya/fs 的评估结论落地，仅使用原生批量/异步接口）使用入库在 static/native/vooya-fs.win32-x64-msvc.node（@vooya/fs@0.1.2 MIT 原生预编译 NAPI 绑定，LICENSE 同目录入库）加速批量 .meta 读取：1) MetaManager.prefetch 游标池 worker 数、cursor 领取与 strings[i] 下标回填顺序完全不变，仅把单文件 fsPromises.readFile(p, utf8) 换为原生 readFile(p, {encoding:utf8})（读回 utf8 字符串与 Node 逐字节一致，applyContent 顺序与结果完全不变）；读取失败时把原生 GenericFailure 且消息含 ENOENT:/ENOTDIR:/EACCES:/EPERM: 前缀的错误规范化为对应 error.code 后原样抛出（不吞异常），保持原 catch 的 ENOENT 计数与非 ENOENT warn 分类一致；2) buildLazyUuidSourceIndex 默认分支中列 .meta 由 fast-glob 换为原生异步 native.glob(**/*.meta, {cwd, concurrency:8}, true) 并在 JS 按路径段严格剔除点开头条目与 node_modules（对齐 dot:false 与 ignore **/node_modules/**），再按相同 BATCH=64 批与 !(uuid in map) 去重规则读取建 uuid→source 映射；其余批次分支与单文件 stat/exists 路径完全不动。原生绑定仅加载 win32-x64 版本，非 win32-x64 平台或所有候选路径加载失败均打 console.error 日志并回退原 Node fs 实现；首次成功加载打印一次 [vooya-meta-fs] native binding loaded 日志供 A/B 核对。设 0/false/off/no 完全不加载原生模块、100% 走原 fsPromises.readFile 与 fast-glob 路径',
+    },
     fsDirEntryCache: {
         key: 'COCOS_PERF_FS_DIR_ENTRY_CACHE',
         defaultEnabled: false,

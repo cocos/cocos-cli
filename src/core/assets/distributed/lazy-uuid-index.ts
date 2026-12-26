@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { extractRootUuidFromMetaText } from './lazy-disk-prescan';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { canUseVooyaNative, listMetaFilesFastGlob, listMetaFilesVooya, readVooyaMetaUtf8WithFallback } from '@cocos/asset-db';
 
 export const LAZY_UUID_INDEX_BOUNDED_CONCURRENCY_CAP = 8;
 
@@ -23,15 +24,10 @@ export async function buildLazyUuidSourceIndex(inputs: LazyUuidIndexTargetInput[
     if (isPerfSwitchEnabled('lazyUuidIndexBoundedConcurrency')) {
         return buildLazyUuidSourceIndexBounded(inputs, LAZY_UUID_INDEX_BOUNDED_CONCURRENCY_CAP);
     }
-    const fg = require('fast-glob') as (pattern: string, opts: Record<string, unknown>) => Promise<string[]>;
+    const useVooya = isPerfSwitchEnabled('vooyaMetaFs') && canUseVooyaNative();
     const out: LazyUuidSourceIndexFile = { version: 1, dbs: {} };
     await Promise.all(inputs.map(async ({ name, target }) => {
-        const metaFiles = await fg('**/*.meta', {
-            cwd: target,
-            absolute: true,
-            dot: false,
-            ignore: ['**/node_modules/**'],
-        });
+        const metaFiles = useVooya ? await listMetaFilesVooya(target) : await listMetaFilesFastGlob(target);
         const map: Record<string, string> = {};
         const BATCH = 64;
         for (let i = 0; i < metaFiles.length; i += BATCH) {
@@ -39,7 +35,7 @@ export async function buildLazyUuidSourceIndex(inputs: LazyUuidIndexTargetInput[
             await Promise.all(slice.map(async (metaPath) => {
                 const source = metaPath.slice(0, -'.meta'.length);
                 try {
-                    const text = await fs.promises.readFile(metaPath, 'utf8');
+                    const text = useVooya ? await readVooyaMetaUtf8WithFallback(metaPath) : await fs.promises.readFile(metaPath, 'utf8');
                     const uuid = extractRootUuidFromMetaText(text);
                     if (uuid && !(uuid in map)) {
                         map[uuid] = source;
