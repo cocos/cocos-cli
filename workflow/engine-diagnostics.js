@@ -94,7 +94,8 @@ function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
         catch { /* the registry setting is reported where it is used */ }
         if (registry) report.warnings.push(`No engine is installed yet. It is downloaded from ${registry} when a project is first opened.`);
         // The default engine is downloaded when a project is first opened. Checking the CLI before that is not a failure.
-        if (report.enginePending && registry) report.ok = true;
+        // Other errors from the same check stay failures.
+        if (report.enginePending && registry && /Cannot use Engine SDK/.test(error.message)) report.ok = true;
         else report.errors.push(error.message);
     }
     if (report.project) {
