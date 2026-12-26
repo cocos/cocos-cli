@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractRootUuidFromMetaText } from './lazy-disk-prescan';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 
 export interface LazyUuidSourceIndexFile {
     version: 1;
@@ -19,6 +20,37 @@ export interface LazyUuidIndexTargetInput {
 export async function buildLazyUuidSourceIndex(inputs: LazyUuidIndexTargetInput[]): Promise<LazyUuidSourceIndexFile> {
     const fg = require('fast-glob') as (pattern: string, opts: Record<string, unknown>) => Promise<string[]>;
     const out: LazyUuidSourceIndexFile = { version: 1, dbs: {} };
+    if (isPerfSwitchEnabled('lazyUuidIndexBoundedIo')) {
+        const t0 = Date.now();
+        for (const { name, target } of inputs) {
+            const metaFiles = await fg('**/*.meta', {
+                cwd: target,
+                absolute: true,
+                dot: false,
+                ignore: ['**/node_modules/**'],
+            });
+            const map: Record<string, string> = {};
+            for (let i = 0; i < metaFiles.length; i++) {
+                const metaPath = metaFiles[i];
+                const source = metaPath.slice(0, -'.meta'.length);
+                try {
+                    const text = fs.readFileSync(metaPath, 'utf8');
+                    const uuid = extractRootUuidFromMetaText(text);
+                    if (uuid && !(uuid in map)) {
+                        map[uuid] = source;
+                    }
+                } catch (err) {
+                    console.warn(`[lazy-uuid-index] read meta failed on ${metaPath}, skip in index: ${(err as Error)?.message || String(err)}`);
+                }
+                if ((i + 1) % 128 === 0 && i + 1 < metaFiles.length) {
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+                }
+            }
+            out.dbs[name] = map;
+        }
+        console.log(`[lazy-uuid-index] bounded sync index mode built in ${Date.now() - t0} ms dbCount=${Object.keys(out.dbs).length}`);
+        return out;
+    }
     await Promise.all(inputs.map(async ({ name, target }) => {
         const metaFiles = await fg('**/*.meta', {
             cwd: target,
