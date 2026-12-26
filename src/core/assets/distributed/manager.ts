@@ -173,6 +173,19 @@ let prescanSnapshotFileToCleanup: string | null = null;
 let prescanSnapshotWritePromise: Promise<void> | null = null;
 let lazyUuidIndexFileToCleanup: string | null = null;
 let lazyUuidIndexWritePromise: Promise<void> | null = null;
+let deferredLazyIndexTrigger: ((reason: string) => void) | null = null;
+let deferredLazyIndexTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function triggerDeferredLazyUuidIndex(reason: string): void {
+    const fn = deferredLazyIndexTrigger;
+    if (!fn) return;
+    deferredLazyIndexTrigger = null;
+    if (deferredLazyIndexTimer) {
+        clearTimeout(deferredLazyIndexTimer);
+        deferredLazyIndexTimer = null;
+    }
+    fn(reason);
+}
 let lagTimer: ReturnType<typeof setInterval> | null = null;
 const loopLag = { maxMs: 0, over100MsSum: 0, samples: 0 };
 
@@ -253,6 +266,11 @@ export function startDistributedImport(assetDBManager: unknown): void {
     prescanSnapshotWritePromise = null;
     lazyUuidIndexFileToCleanup = null;
     lazyUuidIndexWritePromise = null;
+    deferredLazyIndexTrigger = null;
+    if (deferredLazyIndexTimer) {
+        clearTimeout(deferredLazyIndexTimer);
+        deferredLazyIndexTimer = null;
+    }
     let lastTick = Date.now();
     lagTimer = setInterval(() => {
         const now = Date.now();
@@ -333,6 +351,38 @@ export function startDistributedImport(assetDBManager: unknown): void {
                     finish(false);
                 }
             });
+        } else if (isPerfSwitchEnabled('lazyUuidIndexAfterPreStat')) {
+            const tGate0 = Date.now();
+            lazyUuidIndexWritePromise = new Promise<void>((resolve) => {
+                deferredLazyIndexTrigger = (reason: string) => {
+                    void (async () => {
+                        const tBuild0 = Date.now();
+                        try {
+                            const data = await buildLazyUuidSourceIndex(indexInputs);
+                            await writeLazyUuidSourceIndexAtomic(indexPath, data);
+                            notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: indexPath });
+                            const buildWriteMs = Date.now() - tBuild0;
+                            console.log(`[lazy-uuid-index] main shared uuid-source index ready dbCount=${Object.keys(data.dbs).length}`);
+                            console.log(`[lazy-uuid-index] after-preStat deferred index ready reason=${reason} triggerDelayMs=${tBuild0 - tGate0} buildWriteMs=${buildWriteMs}`);
+                        } catch (err) {
+                            console.warn(`[lazy-uuid-index] deferred build/write failed, notifying workers to fallback without uuid index map: ${(err as Error)?.message || String(err)}`);
+                            try {
+                                notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: '' });
+                            } catch (notifyErr) {
+                                console.warn(`[lazy-uuid-index] deferred fallback notify failed: ${(notifyErr as Error)?.message || String(notifyErr)}`);
+                            }
+                        } finally {
+                            resolve();
+                        }
+                    })();
+                };
+            });
+            deferredLazyIndexTimer = setTimeout(() => {
+                deferredLazyIndexTimer = null;
+                console.warn('[lazy-uuid-index] after-preStat gate fallback timer fired after 6000 ms without preStat callback, starting index build immediately');
+                triggerDeferredLazyUuidIndex('fallback-timeout-6s');
+            }, 6000);
+            deferredLazyIndexTimer.unref?.();
         } else {
             lazyUuidIndexWritePromise = (async () => {
                 try {
@@ -576,6 +626,13 @@ export async function applyTreeToMain(database: unknown, node: VirtualAsset, dat
 }
 
 export async function stopDistributedImport(): Promise<void> {
+    if (deferredLazyIndexTrigger) {
+        triggerDeferredLazyUuidIndex('stop-flush');
+    }
+    if (deferredLazyIndexTimer) {
+        clearTimeout(deferredLazyIndexTimer);
+        deferredLazyIndexTimer = null;
+    }
     if (lagTimer) { clearInterval(lagTimer); lagTimer = null; }
     setDistributedImportExecHandler(null);
     const pool = activePool;

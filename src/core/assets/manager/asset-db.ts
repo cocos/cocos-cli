@@ -22,7 +22,7 @@ import { attachEarlyFbxPreconvertHooks } from './fbx-early-preconvert';
 import { attachLargeFbxPreconvertHooks } from './fbx-large-preconvert';
 import { startEarliestFbxPreconvertIfEnabled, startSmallFbxPreconvertIfEnabled, startFbxPreconvertBeforeInternalDbs } from './fbx-earliest-preconvert';
 import { startIdleWindowScriptPackWatch } from './idle-window-script-pack';
-import { startDistributedImport, stopDistributedImport } from '../distributed/manager';
+import { startDistributedImport, stopDistributedImport, triggerDeferredLazyUuidIndex } from '../distributed/manager';
 import { AddFilesLptAdmissionBuffer, AddTaskTarget, computeAddFilesLptScore, LptAdmissionTaskObject } from '../distributed/add-files-lpt';
 import { schedulePluginScriptPrefetches } from '../asset-handler/assets/utils/plugin-babel-prefetch';
 import { prewarmShaderTypeCheckPool } from '../effect-compiler/shader-type-check-pool';
@@ -460,6 +460,7 @@ class AssetDBManager extends EventEmitter {
             };
             // HACK 1/3 启动数据库时，不导入全部资源，先把预导入资源导入完成后进入等待状态
             hooks.afterPreImport = async () => {
+                triggerDeferredLazyUuidIndex(`preStat:${db.options.name}`);
                 await afterPreImport(db);
                 console.debug(`PreImport db ${db.options.name} success`);
                 resolve(handleInfo);
@@ -541,6 +542,7 @@ class AssetDBManager extends EventEmitter {
         };
 
         hooks.afterPreImport = async () => {
+            triggerDeferredLazyUuidIndex(`preStat:${name}`);
             await afterPreImport(db);
             notifyDbPreImportDoneForEarlyScriptPack(name);
             if (lptAdmissionBuffer) {
