@@ -37,6 +37,11 @@ function parseArgs(argv) {
     return { project: positional[0], script: positional[1], ...options };
 }
 
+function isInside(parent, child) {
+    const relative = path.relative(path.resolve(parent), path.resolve(child));
+    return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
 // Same as the editor's compressUuid(uuid, false): keep 5 hex digits, pack the other 27 into 18 base64 chars.
 function compressUuid(uuid) {
     const hex = uuid.replace(/-/g, '');
@@ -83,8 +88,9 @@ function main() {
     const sceneFile = path.resolve(project, args.scene);
 
     if (!fs.existsSync(path.join(project, 'package.json'))) usage(`not a project directory: ${args.project}`);
-    if (!scriptFile.startsWith(path.join(project, 'assets') + path.sep)) usage('the script must be inside the assets folder of the project');
+    if (!isInside(path.join(project, 'assets'), scriptFile)) usage('the script must be inside the assets folder of the project');
     if (!/\.ts$/.test(scriptFile) || !fs.existsSync(scriptFile)) usage(`script not found: ${args.script}`);
+    if (!isInside(project, sceneFile)) usage('the scene must be inside the project directory');
     if (!fs.existsSync(sceneFile)) usage(`scene not found: ${args.scene}`);
 
     const source = fs.readFileSync(scriptFile, 'utf8');

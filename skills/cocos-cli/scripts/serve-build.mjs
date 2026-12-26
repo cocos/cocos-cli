@@ -9,6 +9,7 @@
 //        answering there is this server, and prints {"url","pid","port","title"}.
 //        Servers started this way are recorded in .serve-build.json in the current directory.
 // stop:  stops the servers for <build dir>, or every server recorded in the current directory.
+//        A recorded pid is killed only after the port still answers with that server's token.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -68,6 +69,12 @@ function isRunning(pid) {
     }
 }
 
+function samePath(left, right) {
+    const a = path.resolve(left);
+    const b = path.resolve(right);
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 function portIsFree(port) {
     return new Promise((resolve) => {
         const probe = net.createServer();
@@ -87,6 +94,16 @@ function get(url) {
         request.setTimeout(2000, () => request.destroy(new Error('timeout')));
         request.on('error', reject);
     });
+}
+
+async function isOurServer(entry) {
+    if (!entry || !entry.token || !entry.port) return false;
+    try {
+        const { headers } = await get(`http://127.0.0.1:${entry.port}/`);
+        return headers['x-serve-build'] === entry.token;
+    } catch {
+        return false;
+    }
 }
 
 function serve(root, port, token) {
@@ -123,8 +140,11 @@ async function start(dir, firstPort) {
         if (!(await portIsFree(port))) continue;
         const result = await tryPort(root, port);
         if (result) {
-            const entries = readState().filter((e) => isRunning(e.pid));
-            entries.push({ pid: result.pid, port, dir: root });
+            const entries = [];
+            for (const entry of readState()) {
+                if (await isOurServer(entry)) entries.push(entry);
+            }
+            entries.push({ pid: result.pid, port, dir: root, token: result.token });
             writeState(entries);
             console.log(JSON.stringify({ url: result.url, pid: result.pid, port, title: result.title }));
             return;
@@ -153,7 +173,7 @@ async function tryPort(root, port) {
             const { headers, body } = await get(url);
             if (headers['x-serve-build'] !== token) break;
             const title = (body.match(/<title>([^<]*)<\/title>/i) || [])[1] || '';
-            return { url, pid: child.pid, title };
+            return { url, pid: child.pid, title, token };
         } catch {
             // not listening yet
         }
@@ -162,18 +182,20 @@ async function tryPort(root, port) {
     return null;
 }
 
-function stop(dir) {
+async function stop(dir) {
     const root = dir && path.resolve(dir);
     const entries = readState();
     const stopped = [];
     const kept = [];
     for (const entry of entries) {
-        if (root && entry.dir !== root) {
+        if (root && !samePath(entry.dir, root)) {
             kept.push(entry);
             continue;
         }
-        if (isRunning(entry.pid)) process.kill(entry.pid);
-        stopped.push(entry.port);
+        if (await isOurServer(entry)) {
+            if (isRunning(entry.pid)) process.kill(entry.pid);
+            stopped.push(entry.port);
+        }
     }
     writeState(kept);
     console.log(JSON.stringify({ stopped }));
@@ -193,7 +215,7 @@ if (mode === 'serve') {
     if (!dir) usage();
     await start(dir, port);
 } else if (mode === 'stop') {
-    stop(args[0]);
+    await stop(args[0]);
 } else {
     usage();
 }
