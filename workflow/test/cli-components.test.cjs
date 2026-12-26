@@ -88,6 +88,20 @@ test('public profile dry-run selects only the public components of the built CLI
         assert.ok(PUBLIC_COMPONENTS.includes(item.dependenciesOf), item.name);
         assert.ok(summary.components.find(owner => owner.name === item.dependenciesOf).deps.includes(item.name), item.name);
     }
+    const plan = await planCliComponents({ source: cli, dryRun: true });
+    const projectFiles = new Set(plan.components.project.files.map(file => file.path));
+    for (const file of [
+        'static/game-agent/cocos-game-development/SKILL.md',
+        'static/game-tools/cocos-game-development/setup.cjs',
+        'static/game-tools/cocos-game-development/scripts/playtest-modules.cjs',
+        'static/game-tools/cocos-game-development/scripts/playtest-templates.cjs',
+        'dist/core/base/build-template-paths.js',
+        'static/game-tools/cocos-game-development/web-playtest/client.cjs',
+    ]) assert.ok(projectFiles.has(file), file);
+    // The prompt hook resolves scripts before a Web build has installed the assets component.
+    for (const name of ['@cocos/creator-programming-rollup-plugin-mod-lo', '@cocos/creator-programming-mod-lo', 'ejs']) {
+        assert.ok(plan.components.project.packages.some(dir => dir.endsWith(`node_modules/${name}`)), name);
+    }
     // Naming components keeps the profile and stays inside it. The component's third-party packages come with it.
     const one = await packCliComponents({ source: cli, output: temporary(t), profile: 'public', components: ['project'], dryRun: true });
     assert.deepEqual([one.profile, one.components.map(item => item.name)], ['public', one.components.some(item => item.name === 'project-deps') ? ['project', 'project-deps'] : ['project']]);
@@ -1164,6 +1178,9 @@ test('the entry shows help without downloading, and installs what a command need
     assert.match(help.stdout, /^Usage: other /, 'the command goes by the name it was published under');
     for (const command of ['build', 'create', 'doctor', 'engine', 'component', 'start-mcp-server']) assert.match(help.stdout, new RegExp(`^  ${command}\\b`, 'm'));
     assert.match(run(['build', '--help']).stdout, /-p, --platform <platform>/);
+    assert.match(run(['agent', 'install', '--help']).stdout, /--upgrade/);
+    assert.match(run(['tools', '--help']).stdout, /playtest/);
+    assert.match(run(['agent', 'install', '--serve']).stderr, /unknown option '--serve'/);
     assert.equal(run(['--version']).stdout.trim(), '0.2.0');
     assert.equal(run([]).status, 0);
     const invalid = run(['build', '-p', 'android']);
@@ -1176,6 +1193,17 @@ test('the entry shows help without downloading, and installs what a command need
     assert.equal(doctor.status, 0, doctor.stderr);
     assert.equal(doctor.stdout, 'RUNTIME --debug doctor --json\n', 'progress goes to stderr, the command line reaches the runtime unchanged');
     assert.match(doctor.stderr, /Installed component project/);
+    // The entry must preserve the tool's own argument parser, including its help.
+    for (const args of [
+        ['agent', 'install', '--project', root],
+        ['tools', 'playtest', '--serve'],
+        ['tools', 'engine-update', '--project', root, 'check'],
+        ['tools', 'playtest', '--help'],
+    ]) {
+        const forwarded = run(args);
+        assert.equal(forwarded.status, 0, forwarded.stderr);
+        assert.equal(forwarded.stdout, `RUNTIME ${args.join(' ')}\n`);
+    }
     assert.deepEqual(installed(), ['project.json']);
     // 运行时从组件目录里的记录知道下载源和命令名
     const state = () => read(path.join(store, `0.2.0-abababababab-${host}`, '.cli-components', 'cli.json'));

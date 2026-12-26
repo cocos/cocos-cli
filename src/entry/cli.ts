@@ -25,6 +25,8 @@ interface CommandManifest {
     pack: string;
     description: string;
     aliases: string[];
+    allowUnknownOption?: boolean;
+    helpOption?: boolean;
     /** 命令名后面的参数写法，例如 "[parts...]" */
     arguments: string;
     options: OptionManifest[];
@@ -59,6 +61,9 @@ function addOptions(command: Command, options: readonly OptionManifest[]): void 
 function addCommand(parent: Command, spec: CommandManifest): void {
     const command = parent.command(spec.arguments ? `${spec.name} ${spec.arguments}` : spec.name).description(spec.description);
     if (spec.aliases.length) command.aliases(spec.aliases);
+    // Some tools parse their own options and provide their own help in the runtime.
+    if (spec.allowUnknownOption) command.allowUnknownOption();
+    if (spec.helpOption === false) command.helpOption(false);
     addOptions(command, spec.options);
     if (spec.commands.length) {
         for (const child of spec.commands) addCommand(command, child);
