@@ -15,6 +15,10 @@ import { importPackModule, loadPack, packEngineParts, resolvePackOrder } from '.
  */
 const SERVICE_PACKS = ['builder-common', 'scene'];
 
+export function getStageOneScriptsBudgetMs(): number {
+    return isPerfSwitchEnabled('stageOneScriptsLongWait') ? 20000 : 8000;
+}
+
 const loadBuilder = () => importPackModule<typeof import('./builder')>('builder-common', 'core/builder');
 
 /**
@@ -169,11 +173,13 @@ export default class Launcher {
 
             if (twoStageGate) {
                 const stageOneStartedAt = Date.now();
+                const scriptsBudgetMs = getStageOneScriptsBudgetMs();
+                console.log(`[stage-one-gate] scripts budget=${scriptsBudgetMs} ms`);
                 void (async () => {
                     const { default: assetDBManager, onEarlyScriptPackSettled } = await import('./assets/manager/asset-db');
                     const { sceneWorker } = await import('./scene/main-process/scene-worker');
                     const scriptsReady = new Promise<'scripts' | 'timeout'>(resolve => {
-                        const t = setTimeout(() => resolve('timeout'), 8000);
+                        const t = setTimeout(() => resolve('timeout'), scriptsBudgetMs);
                         onEarlyScriptPackSettled(() => {
                             clearTimeout(t);
                             resolve('scripts');
@@ -197,7 +203,7 @@ export default class Launcher {
                         };
                         assetDBManager.on('db-started', onDbStarted);
                     });
-                    const remainingBudgetMs = Math.max(1, 8000 - (Date.now() - stageOneStartedAt));
+                    const remainingBudgetMs = Math.max(1, scriptsBudgetMs - (Date.now() - stageOneStartedAt));
                     const gateReady = sceneWorker.waitForPrewarmGateWaiting(remainingBudgetMs);
                     const [s, i, g] = await Promise.all([scriptsReady, internalReady, gateReady]);
                     if (s !== 'scripts' || i !== 'internal' || !g) {

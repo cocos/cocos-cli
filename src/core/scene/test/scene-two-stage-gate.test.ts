@@ -73,11 +73,13 @@ async function flushMicrotasks(times = 5): Promise<void> {
 describe('sceneTwoStageGate switch and two-stage scene prewarm orchestration', () => {
     const envKey = 'COCOS_PERF_SCENE_TWO_STAGE_GATE';
     const prewarmKey = 'COCOS_PERF_SCENE_PREWARM';
+    const longWaitKey = 'COCOS_PERF_STAGE_ONE_SCRIPTS_LONG_WAIT';
     let savedEnv: Record<string, string | undefined> = {};
 
     beforeEach(() => {
-        savedEnv = { [envKey]: process.env[envKey], [prewarmKey]: process.env[prewarmKey] };
+        savedEnv = { [envKey]: process.env[envKey], [prewarmKey]: process.env[prewarmKey], [longWaitKey]: process.env[longWaitKey] };
         delete process.env[envKey];
+        delete process.env[longWaitKey];
         process.env[prewarmKey] = '1';
         refreshPerfSwitchCache();
         (globalThis as any).__w81EarlyScriptCbs = [];
@@ -96,7 +98,8 @@ describe('sceneTwoStageGate switch and two-stage scene prewarm orchestration', (
     });
 
     afterEach(() => {
-        for (const k of [envKey, prewarmKey]) {
+        jest.useRealTimers();
+        for (const k of [envKey, prewarmKey, longWaitKey]) {
             if (savedEnv[k] === undefined) delete process.env[k];
             else process.env[k] = savedEnv[k];
         }
@@ -259,5 +262,93 @@ describe('sceneTwoStageGate switch and two-stage scene prewarm orchestration', (
         expect(require('../main-process/scene-worker').sceneWorker.releaseGameRunGate).toHaveBeenCalledTimes(1);
         expect(require('../index').releaseScenePrewarm).toHaveBeenCalledTimes(1);
         expect(packOrder).toContain('scene');
+    });
+
+    it('stageOneScriptsLongWait defaults to false and honors falsy/truthy values with cache refresh', () => {
+        expect(isPerfSwitchEnabled('stageOneScriptsLongWait')).toBe(false);
+        expect(require('../../launcher').getStageOneScriptsBudgetMs()).toBe(8000);
+        process.env[longWaitKey] = '1';
+        expect(isPerfSwitchEnabled('stageOneScriptsLongWait')).toBe(false);
+        refreshPerfSwitchCache();
+        expect(isPerfSwitchEnabled('stageOneScriptsLongWait')).toBe(true);
+        expect(require('../../launcher').getStageOneScriptsBudgetMs()).toBe(20000);
+        for (const f of ['0', 'false', 'OFF', 'No']) {
+            process.env[longWaitKey] = f;
+            refreshPerfSwitchCache();
+            expect(isPerfSwitchEnabled('stageOneScriptsLongWait')).toBe(false);
+            expect(require('../../launcher').getStageOneScriptsBudgetMs()).toBe(8000);
+        }
+    });
+
+    async function runLongWaitScenario(longWaitOn: boolean): Promise<{ earlyReleasedAt: number | null; skipWarns: string[]; budgetLogs: string[] }> {
+        process.env[envKey] = '1';
+        process.env[longWaitKey] = longWaitOn ? '1' : '0';
+        refreshPerfSwitchCache();
+        const assetDbMock = require('../../assets/manager/asset-db').default;
+        assetDbMock.assetDBInfo = { internal: { state: 'startup' } };
+
+        jest.useFakeTimers();
+        const launcher = new Launcher('/tmp/proj');
+        let resolveImport!: () => void;
+        const importP = new Promise<void>(r => { resolveImport = r; });
+        jest.spyOn(launcher as any, 'import').mockReturnValue(importP);
+        (launcher as any).startPacks = jest.fn().mockResolvedValue(undefined);
+
+        const logSpy = (console.log as jest.Mock);
+        const warnSpy = (console.warn as jest.Mock);
+        logSpy.mockClear();
+        warnSpy.mockClear();
+
+        const p = launcher.startup(19531, { publishReady: false });
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        await jest.advanceTimersByTimeAsync(0);
+
+        const releasedMock = require('../index').releaseScenePrewarm as jest.Mock;
+        const callsBefore = releasedMock.mock.calls.length;
+        let earlyReleasedAt: number | null = null;
+        let pDone = false;
+        p.then(() => { pDone = true; });
+
+        await jest.advanceTimersByTimeAsync(8100);
+        const releasedAt8100 = releasedMock.mock.calls.length > callsBefore;
+        if (releasedAt8100) earlyReleasedAt = 8100;
+
+        if (longWaitOn && !releasedAt8100) {
+            await jest.advanceTimersByTimeAsync(1400);
+            for (const cb of (globalThis as any).__w81EarlyScriptCbs as Array<() => void>) cb();
+            for (let i = 0; i < 30; i++) await Promise.resolve();
+            if (releasedMock.mock.calls.length > callsBefore) earlyReleasedAt = 9500;
+        }
+
+        resolveImport();
+        for (let i = 0; i < 10; i++) {
+            await jest.advanceTimersByTimeAsync(0);
+            if (pDone) break;
+        }
+        await p;
+        jest.useRealTimers();
+
+        const allLogs = (console.log as jest.Mock).mock.calls.map(c => String(c[0]));
+        const allWarns = (console.warn as jest.Mock).mock.calls.map(c => String(c[0]));
+        return {
+            earlyReleasedAt,
+            skipWarns: allWarns.filter(s => s.includes('skip early stage-1 release')),
+            budgetLogs: allLogs.filter(s => s.includes('[stage-one-gate] scripts budget=')),
+        };
+    }
+
+    it('OFF (stageOneScriptsLongWait=0) times out scripts at 8s and skips early stage-1 release when scripts settle after 8s', async () => {
+        const r = await runLongWaitScenario(false);
+        expect(r.budgetLogs.some(s => s.includes('budget=8000 ms'))).toBe(true);
+        expect(r.earlyReleasedAt).toBeNull();
+        expect(r.skipWarns.some(s => s.includes('scripts=timeout'))).toBe(true);
+    });
+
+    it('ON (stageOneScriptsLongWait=1) does NOT time out at 8s and releases early when scripts settle at 9.5s before importP finishes', async () => {
+        const r = await runLongWaitScenario(true);
+        expect(r.budgetLogs.some(s => s.includes('budget=20000 ms'))).toBe(true);
+        expect(r.earlyReleasedAt).toBe(9500);
+        expect(r.skipWarns.length).toBe(0);
+        expect(require('../index').releaseScenePrewarm).toHaveBeenCalledTimes(1);
     });
 });
