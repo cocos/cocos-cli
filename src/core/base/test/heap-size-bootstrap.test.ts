@@ -1,5 +1,5 @@
 import { applyMaxOldSpaceSizeBootstrap, buildHeapNodeOptions, HEAP_LIMIT_MB } from '../heap-size-bootstrap';
-import { refreshPerfSwitchCache } from '../perf-switches';
+import { PERF_SWITCH_DEFINITIONS, refreshPerfSwitchCache } from '../perf-switches';
 
 describe('heap-size bootstrap', () => {
     const origEnv = { ...process.env };
@@ -31,6 +31,16 @@ describe('heap-size bootstrap', () => {
         process.env.COCOS_PERF_MAX_OLD_SPACE_3072 = '0';
         process.env.NODE_OPTIONS = '--max-old-space-size=1024';
         process.argv = ['/usr/bin/node', '/some/jest/runner.js'];
+        refreshPerfSwitchCache();
+        applyMaxOldSpaceSizeBootstrap();
+        expect(process.env.NODE_OPTIONS).toBe('--max-old-space-size=1024');
+    });
+
+    it('defaults to false after Wave 121 so unset env leaves NODE_OPTIONS untouched even on cli.js entry', () => {
+        expect(PERF_SWITCH_DEFINITIONS.maxOldSpace3072.defaultEnabled).toBe(false);
+        delete process.env.COCOS_PERF_MAX_OLD_SPACE_3072;
+        process.env.NODE_OPTIONS = '--max-old-space-size=1024';
+        process.argv = ['node', '/cli/dist/cli.js', 'start-mcp-server'];
         refreshPerfSwitchCache();
         applyMaxOldSpaceSizeBootstrap();
         expect(process.env.NODE_OPTIONS).toBe('--max-old-space-size=1024');

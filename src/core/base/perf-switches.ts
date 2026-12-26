@@ -513,8 +513,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     maxOldSpace3072: {
         key: 'COCOS_PERF_MAX_OLD_SPACE_3072',
-        defaultEnabled: true,
-        description: '以 --max-old-space-size=3072 限制老生代堆上限（实测配对 GC 时长不增且就绪墙钟稳定改善，峰值常驻堆降低约 30MB）：子进程经 NODE_OPTIONS 继承，CLI 主入口启动期一次自重执行生效；设 0 保持 Node 默认 4288MB 限制',
+        defaultEnabled: false,
+        description: '（Wave 121 起默认关；设 1 恢复旧的 3072MB 堆上限与自重执行行为）原机制：以 --max-old-space-size=3072 限制老生代堆上限（早期高负载大堆栈曾实测配对 GC 时长不增且就绪墙钟改善，峰值常驻堆降低约 30MB），子进程经 NODE_OPTIONS 继承，CLI 主入口 cli.ts 第 4 行 applyMaxOldSpaceSizeBootstrap 发现当前堆上限不在 3072～3328MB 时用 spawnSync 以 3072 自重执行一次并退出外层进程。默认翻为 false 的依据：当前 bundle + 纯 SWC + 多轮分配削减后的代码栈中主进程 GC 占比已降至约 1.7%（约 190ms），3072 上限的 GC 控制收益已消失，而每轮启动早期先跑一遍外层进程再 spawnSync 重开完整 Node 进程、外层驻留阻塞干等的固定开销仍在；Wave 117 窗口内探索 8 对实测 =0（不 relaunch、保持 Node 默认约 4288MB 堆上限）相对 =1（relaunch）均值 9606.1 vs 9946.2ms（-340.1ms，-3.42%）、中位 9570.5 vs 9967.5ms、最小 9341 vs 9664ms、6/8 对 =0 更快，relaunch 计数 off=0 / on=1。默认关时首行直接返回，不改写 process.env.NODE_OPTIONS、不 spawnSync 二次启动；设 1/true/on 显式开启旧 relaunch 行为供溯源',
     },
     wasmAsciiRegexScan: {
         key: 'COCOS_PERF_WASM_ASCII_REGEX_SCAN',
