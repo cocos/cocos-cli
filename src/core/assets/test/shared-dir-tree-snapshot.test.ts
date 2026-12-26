@@ -69,8 +69,8 @@ describe('sharedDirTreeSnapshot shared DFS walk snapshot (Wave 120)', () => {
         }
     });
 
-    it('defaults to false and parses falsy env values', () => {
-        expect(isPerfSwitchEnabled('sharedDirTreeSnapshot')).toBe(false);
+    it('defaults to true after Wave 120 default-on commit and parses falsy env values', () => {
+        expect(isPerfSwitchEnabled('sharedDirTreeSnapshot')).toBe(true);
         for (const v of ['0', 'false', 'off', 'no']) {
             process.env[envKey] = v;
             refreshPerfSwitchCache();

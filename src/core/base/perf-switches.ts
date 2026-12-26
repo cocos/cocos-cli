@@ -624,8 +624,8 @@ export const PERF_SWITCH_DEFINITIONS = {
     },
     sharedDirTreeSnapshot: {
         key: 'COCOS_PERF_SHARED_DIR_TREE_SNAPSHOT',
-        defaultEnabled: false,
-        description: '（实验开关，默认关，Wave 120 供同 dist A/B；按 fs-cross-domain-ideas.html F1 共享一次目录树快照方案）在 AssetDBManager.start() 同一同步执行栈内，collectScriptCandidateUrls、collectLargeFbxFiles、collectSmallFbxFiles 共享按 rootDir（path.resolve）缓存的一次不剪枝 DFS 扁平目录项快照（readdirSync withFileTypes:true）：每个节点记录 isDir/isFile 与 scriptExcluded（自身或祖先目录为点开头/node_modules，或文件自身点开头，与原脚本剪枝条件数学等价），FBX 大小收集器共享一次 statSync size（失败记 size=0 与错误消息，由各收集器按原 warn 前缀打印并按各自阈值过滤），排序保持 (b.size - a.size) || (a.index - b.index) 的严格 DFS 序号 tie-break，脚本 URL 仍走 Set + sort 且 pathToFileURL(full) 字符串与原 join 路径逐字一致；缓存仅存活于当前同步 tick，queueMicrotask 立即清空，跨任何 await/事件后自动重读磁盘，稳态零额外驻留内存。设 0/false/off/no 100% 走原三次独立 walk 路径',
+        defaultEnabled: true,
+        description: '（Wave 120 实测支持后默认开启；按 fs-cross-domain-ideas.html F1 共享一次目录树快照方案落地）在 AssetDBManager.start() 同一同步执行栈内，collectScriptCandidateUrls、collectLargeFbxFiles、collectSmallFbxFiles 共享按 rootDir（path.resolve）缓存的一次不剪枝 DFS 扁平目录项快照（readdirSync withFileTypes:true）：每个节点记录 isDir/isFile 与 scriptExcluded（自身或祖先目录为点开头/node_modules，或文件自身点开头，与原脚本剪枝条件数学等价），FBX 大小收集器共享一次 statSync size（失败记 size=0 与错误消息，由各收集器按原 warn 前缀打印并按各自阈值过滤），排序保持 (b.size - a.size) || (a.index - b.index) 的严格 DFS 序号 tie-break，脚本 URL 仍走 Set + sort 且 pathToFileURL(full) 字符串与原 join 路径逐字一致；缓存仅存活于当前同步 tick，queueMicrotask 立即清空，跨任何 await/事件后自动重读磁盘，稳态零额外驻留内存。设 0/false/off/no 100% 走原三次独立 walk 路径；【Wave 120 正式 8 对同 dist 交叉 A/B 实测结论（初始 defaultEnabled:false 基线 commit 9dd7554c15e853a9ab45883d22c0a10e85f1a63d，延续 library/temp/build 产物目录 Defender 实时扫描排除并停闭后台干扰进程 Wu.exe/magpie.exe，两侧同环境交叉）：正向 7/8 对，均值 9,769.1→9,629.2ms（-139.9ms，-1.43%），中位 9,724.5→9,631.5ms（-93.0ms），最小 9,496→9,461ms，最大 10,221→9,929ms；首试成功 16/16；ON 轮共享快照构建日志 100% 覆盖、OFF 轮 0 条日志，两侧 scriptsTimeout 与 failedFallback 均为 0。均值与中位数一致正向，符合规则 5，在独立后续 commit 将 perf-switches.ts 的 defaultEnabled 翻为 true（不 amend 基线 commit）并同步更新单测默认值断言】',
     },
 } as const satisfies Record<string, PerfSwitchDescriptor>;
 
