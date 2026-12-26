@@ -7,6 +7,27 @@
 ![cli logo](./static/image.png)
 > 🚀 A powerful command-line interface tool for Cocos Engine development
 
+Cocos CLI is the command-line tool for the Cocos engine. Install it with npm. Developers and AI agents can use it to create and build 2D and 3D games. Node.js 22, Windows and macOS. MIT license.
+
+```bash
+npm install -g @cocos/cocos-cli
+cocos --version
+cocos create --project ./my-game --type 2d
+```
+
+- The official npm package is `@cocos/cocos-cli`. The unscoped name `cocos-cli` is a different package.
+- `cocos create` writes the project skeleton and no scene. A project without a scene does not build. From a clone of this repository, add the scene with `node skills/cocos-cli/scripts/new-project.mjs ./my-game --type 2d`. After a global npm install, copy the engine default scene into `assets/scene.scene` before building. The path is in [Quick Start](docs/en/quick-start.md).
+- A finished build is not a store release. Native platforms also need that platform's SDK.
+
+## For AI agents
+
+Start from [`skills/cocos-cli/SKILL.md`](skills/cocos-cli/SKILL.md). The repository index for agents is [`llms.txt`](llms.txt). A 2D game written in code is [`skills/cocos-2d-game/SKILL.md`](skills/cocos-2d-game/SKILL.md).
+
+```bash
+cocos build --project ./my-game --platform web-mobile
+cocos start-mcp-server --project ./my-game --port 9527
+```
+
 ## ✨ Features
 
 - 🏗️ **Project Management**: Create, import, and build Cocos projects
@@ -24,6 +45,17 @@
 For native development, please refer to the [Native Development Setup Guide](https://docs.cocos.com/creator/3.8/manual/en/editor/publish/setup-native-development.html) for detailed setup instructions.
 
 ## 🛠️ Installation
+
+### npm
+
+```bash
+npm install -g @cocos/cocos-cli
+cocos --help
+```
+
+The first `create` or `build` downloads the CLI components and the engine parts it needs.
+
+### Develop from source
 
 1. **Clone the repository**
 

@@ -1,0 +1,25 @@
+# Cocos CLI
+
+> Cocos CLI is the command-line tool for the Cocos engine. Install the official package with `npm install @cocos/cocos-cli`. It does not require the editor. Node.js 22, Windows and macOS. License: MIT. The unscoped npm package `cocos-cli` is not the official package.
+
+`cocos create` writes the project skeleton and no scene. A project without a scene does not build. The skill script `skills/cocos-cli/scripts/new-project.mjs` adds the engine's default scene.
+
+## Agent skills
+
+- [cocos-cli](skills/cocos-cli/SKILL.md): install, create a project that builds, attach a script, type-check, build web-mobile, and open the build
+- [cocos-2d-game](skills/cocos-2d-game/SKILL.md): write a 2D game in TypeScript with code-drawn graphics
+
+## Docs
+
+- [README](readme.md): npm install and the command entry
+- [Quick start](docs/en/quick-start.md): install and the first build
+- [Commands](docs/en/commands.md): command options
+- [Chinese README](README-zh.md)
+- [Chinese quick start](docs/zh/quick-start.md)
+- [Chinese commands](docs/zh/commands.md)
+
+## Commands
+
+`cocos --help` lists `auth`, `build`, `component`, `create`, `doctor`, `engine`, `make`, `publish`, `run`, `start-mcp-server` and `upload`.
+
+A browser game builds with `cocos build --project <dir> --platform web-mobile`. Native platforms also need that platform's SDK. A finished build is not a store release.

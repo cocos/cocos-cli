@@ -4,6 +4,7 @@
 
 | 命令 | 用途 |
 | --- | --- |
+| [`auth`](#cocos-auth) | 用浏览器登录 |
 | [`create`](#cocos-create) | 创建项目 |
 | [`build`](#cocos-build) | 构建项目 |
 | [`make`](#cocos-make) / [`run`](#cocos-run) | 编译、运行构建出来的工程 |
@@ -111,6 +112,16 @@ cocos start-mcp-server --project <project-path> [options]
 ```bash
 cocos start-mcp-server --project /path/to/project --port 9527
 ```
+
+### `cocos auth`
+
+用浏览器完成本地 OAuth 登录。会话保存在用户主目录。
+
+```bash
+cocos auth [options]
+```
+
+- `--timeout <seconds>` - 等待浏览器回调的秒数。默认 `180`
 
 ### `cocos doctor`
 

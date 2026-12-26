@@ -7,9 +7,26 @@ This guide will help you get started with Cocos CLI, from installation to basic 
 ### 1. 📋 Prerequisites
 
 - Node.js 22.17.0 or higher
-- Git
 
-### 2. 📦 Installation Steps
+### 2. Install from npm
+
+```bash
+npm install -g @cocos/cocos-cli
+cocos --version
+```
+
+The official package is `@cocos/cocos-cli`. `cocos create` writes no scene. From a clone of this repository, add the scene with the skill script:
+
+```bash
+node skills/cocos-cli/scripts/new-project.mjs ./my-game --type 2d
+cocos build --project ./my-game --platform web-mobile
+```
+
+After a global npm install, `create` the project, read `engine.path` from `cocos doctor --project ./my-game --json`, copy `<engine.path>/editor/assets/default_file_content/scene/2d.scene` to `./my-game/assets/scene.scene`, then build.
+
+### 3. Develop from source
+
+Git is required for a source checkout.
 
 ```bash
 # Clone repository
@@ -29,7 +46,7 @@ npm link
 
 For engine source development, explicitly run `npm run fetch:engine` when source is missing, `npm run install:engine`, then `npm run setup:dev` instead of `setup:cli`. Skip fetching for a custom engine. Default installation preserves automatic compilation; the SDK example explicitly skips root preparation with COCOS_SKIP_POSTINSTALL_PREPARE=true. See [environment setup](../dev/environment-setup.md) for local defaults and CI.
 
-### 3. ✅ Verify Installation
+### 4. ✅ Verify Installation
 
 ```bash
 # Check if command is available

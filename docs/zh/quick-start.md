@@ -7,9 +7,26 @@
 ### 1. 📋 环境要求
 
 - Node.js 22.17.0 或更高版本
-- Git
 
-### 2. 📦 安装步骤
+### 2. 用 npm 安装
+
+```bash
+npm install -g @cocos/cocos-cli
+cocos --version
+```
+
+官方包名是 `@cocos/cocos-cli`。`cocos create` 不写场景。从本仓库运行 skill 脚本补上场景：
+
+```bash
+node skills/cocos-cli/scripts/new-project.mjs ./my-game --type 2d
+cocos build --project ./my-game --platform web-mobile
+```
+
+如果只做了全局 npm 安装：先 `create`，再用 `cocos doctor --project ./my-game --json` 读出 `engine.path`，把 `<engine.path>/editor/assets/default_file_content/scene/2d.scene` 复制到 `./my-game/assets/scene.scene`，然后构建。
+
+### 3. 从源码开发
+
+源码检出需要 Git。
 
 ```bash
 # 克隆仓库
@@ -29,7 +46,7 @@ npm link
 
 开发引擎源码时，在缺少源码的情况下显式运行 `npm run fetch:engine`，再运行 `npm run install:engine`，用 `npm run setup:dev` 替代 `setup:cli`。自定义引擎跳过下载。默认安装保留自动编译；SDK 示例通过 COCOS_SKIP_POSTINSTALL_PREPARE=true 显式跳过自动准备，本机默认地址与 CI 配置见[环境配置说明](../dev/environment-setup.md)。
 
-### 3. ✅ 验证安装
+### 4. ✅ 验证安装
 
 ```bash
 # 检查命令是否可用

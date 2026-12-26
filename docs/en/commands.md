@@ -4,6 +4,7 @@
 
 | Command | Purpose |
 | --- | --- |
+| [`auth`](#cocos-auth) | Sign in with the browser |
 | [`create`](#cocos-create) | Create a project |
 | [`build`](#cocos-build) | Build a project |
 | [`make`](#cocos-make) / [`run`](#cocos-run) | Compile and run a built project |
@@ -111,6 +112,16 @@ cocos start-mcp-server --project <project-path> [options]
 ```bash
 cocos start-mcp-server --project /path/to/project --port 9527
 ```
+
+### `cocos auth`
+
+Sign in with the browser through a local OAuth callback. The session is stored in the user's home directory.
+
+```bash
+cocos auth [options]
+```
+
+- `--timeout <seconds>` - Seconds to wait for the browser callback. Default: `180`
 
 ### `cocos doctor`
 
