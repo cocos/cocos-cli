@@ -1,8 +1,53 @@
 import { readdirSync, statSync } from 'fs';
-import { extname, join, normalize } from 'path';
+import { extname, join, normalize, resolve } from 'path';
 import { readJson } from 'fs-extra';
 import type * as assetdb from '@cocos/asset-db';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { getSharedDirTreeSnapshot } from '../../base/shared-dir-tree-snapshot';
+
+interface SharedFbxSizeEntry {
+    file: string;
+    size: number;
+    statError: string | null;
+}
+
+const sharedFbxSizeCache = new Map<string, SharedFbxSizeEntry[]>();
+let sharedFbxSizeClearScheduled = false;
+
+function collectFbxEntriesWithSharedTree(targetDir: string): SharedFbxSizeEntry[] | null {
+    const snap = getSharedDirTreeSnapshot(targetDir);
+    if (!snap) {
+        return null;
+    }
+    const cacheKey = resolve(targetDir);
+    const cached = sharedFbxSizeCache.get(cacheKey);
+    if (cached) {
+        return cached;
+    }
+    const list: SharedFbxSizeEntry[] = [];
+    for (const e of snap.entries) {
+        if (!e.isFile || extname(e.name).toLowerCase() !== '.fbx') {
+            continue;
+        }
+        let size = 0;
+        let statError: string | null = null;
+        try {
+            size = statSync(e.full).size;
+        } catch (err) {
+            statError = (err as Error)?.message || String(err);
+        }
+        list.push({ file: e.full, size, statError });
+    }
+    sharedFbxSizeCache.set(cacheKey, list);
+    if (!sharedFbxSizeClearScheduled) {
+        sharedFbxSizeClearScheduled = true;
+        queueMicrotask(() => {
+            sharedFbxSizeCache.clear();
+            sharedFbxSizeClearScheduled = false;
+        });
+    }
+    return list;
+}
 
 export const MIN_EARLIEST_FBX_BYTES = 4 * 1024 * 1024;
 
@@ -16,6 +61,25 @@ export function isEarliestFbxPreconvertActive(): boolean {
 export function collectLargeFbxFiles(targetDir: string, minBytes: number): Array<{ file: string; size: number }> {
     const out: Array<{ file: string; size: number; index: number }> = [];
     let seq = 0;
+    if (isPerfSwitchEnabled('sharedDirTreeSnapshot')) {
+        const snap = getSharedDirTreeSnapshot(targetDir);
+        const sharedList = collectFbxEntriesWithSharedTree(targetDir);
+        if (snap && sharedList) {
+            for (const re of snap.readdirErrors) {
+                console.warn(`[fbx-earliest-preconvert] readdir failed on ${re.dir}, skip directory: ${re.message}`);
+            }
+            for (const item of sharedList) {
+                if (item.statError !== null) {
+                    console.warn(`[fbx-earliest-preconvert] stat failed on ${item.file}, fallback size 0: ${item.statError}`);
+                }
+                if (item.size >= minBytes) {
+                    out.push({ file: item.file, size: item.size, index: seq++ });
+                }
+            }
+            out.sort((a, b) => (b.size - a.size) || (a.index - b.index));
+            return out.map(({ file, size }) => ({ file, size }));
+        }
+    }
     const walk = (dir: string) => {
         let entries;
         try {
@@ -200,6 +264,25 @@ export function startFbxPreconvertBeforeInternalDbs(assetDBMap: Record<string, a
 export function collectSmallFbxFiles(targetDir: string, maxExclusiveBytes: number): Array<{ file: string; size: number }> {
     const out: Array<{ file: string; size: number; index: number }> = [];
     let seq = 0;
+    if (isPerfSwitchEnabled('sharedDirTreeSnapshot')) {
+        const snap = getSharedDirTreeSnapshot(targetDir);
+        const sharedList = collectFbxEntriesWithSharedTree(targetDir);
+        if (snap && sharedList) {
+            for (const re of snap.readdirErrors) {
+                console.warn(`[fbx-small-preconvert] readdir failed on ${re.dir}, skip directory: ${re.message}`);
+            }
+            for (const item of sharedList) {
+                if (item.statError !== null) {
+                    console.warn(`[fbx-small-preconvert] stat failed on ${item.file}, fallback size 0: ${item.statError}`);
+                }
+                if (item.size < maxExclusiveBytes) {
+                    out.push({ file: item.file, size: item.size, index: seq++ });
+                }
+            }
+            out.sort((a, b) => (b.size - a.size) || (a.index - b.index));
+            return out.map(({ file, size }) => ({ file, size }));
+        }
+    }
     const walk = (dir: string) => {
         let entries;
         try {
