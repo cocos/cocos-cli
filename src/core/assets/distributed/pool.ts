@@ -57,6 +57,8 @@ export class DistributedImportPool {
         private readonly jobTimeoutMs = JOB_TIMEOUT_MS,
     ) {}
 
+    public onLazyUuidIndexBuilt?: (msg: { path?: string; ms?: number; error?: string }) => void;
+
     start(payload: DistributedWorkerInitPayload): void {
         if (this.slots.length > 0) return;
         const workerCandidates = [
@@ -85,7 +87,7 @@ export class DistributedImportPool {
                 bootReady: false,
             };
             slot.ready = new Promise<void>((resolve, reject) => {
-                child.on('message', (msg: { type?: string; id?: number; error?: string; result?: DistributedImportResult }) => {
+                child.on('message', (msg: { type?: string; id?: number; error?: string; result?: DistributedImportResult; path?: string; ms?: number }) => {
                     if (msg.type === 'ready') {
                         slot.bootReady = true;
                         resolve();
@@ -109,6 +111,14 @@ export class DistributedImportPool {
                             r.workerIndex = slot.index;
                             active.resolve(r);
                             this.pump();
+                        }
+                    } else if (msg.type === 'lazy-uuid-index-built') {
+                        if (this.onLazyUuidIndexBuilt) {
+                            try {
+                                this.onLazyUuidIndexBuilt({ path: msg.path, ms: msg.ms, error: msg.error });
+                            } catch (cbErr) {
+                                console.warn(`[distributed-import] onLazyUuidIndexBuilt callback threw: ${(cbErr as Error)?.message || String(cbErr)}`);
+                            }
                         }
                     }
                 });
@@ -349,6 +359,25 @@ export class DistributedImportPool {
             } catch (err) {
                 console.warn(`[distributed-import] control message send threw on worker ${slot.index}: ${(err as Error)?.message || err}`);
             }
+        }
+    }
+
+    sendControlToSlot(index: number, message: unknown): boolean {
+        const slot = this.slots[index];
+        if (!slot || slot.broken) {
+            console.warn(`[distributed-import] sendControlToSlot target slot ${index} unavailable or broken`);
+            return false;
+        }
+        try {
+            slot.child.send(message as never, (err) => {
+                if (err) {
+                    console.warn(`[distributed-import] slot control message send failed on slot ${index}: ${err.message || err}`);
+                }
+            });
+            return true;
+        } catch (err) {
+            console.warn(`[distributed-import] slot control message send threw on slot ${index}: ${(err as Error)?.message || err}`);
+            return false;
         }
     }
 

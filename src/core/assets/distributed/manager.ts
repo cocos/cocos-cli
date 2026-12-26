@@ -291,18 +291,61 @@ export function startDistributedImport(assetDBManager: unknown): void {
     if (fast && isPerfSwitchEnabled('workerLazyDiskPrescan')) {
         const indexPath = path.join(Project.path, 'temp', 'distributed-prescan', `lazy-uuid-index-${process.pid}.json`);
         lazyUuidIndexFileToCleanup = indexPath;
-        lazyUuidIndexWritePromise = (async () => {
-            try {
-                const indexInputs = dbs.map(d => ({ name: d.name, target: String(d.options.target) }));
-                const data = await buildLazyUuidSourceIndex(indexInputs);
-                await writeLazyUuidSourceIndexAtomic(indexPath, data);
-                notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: indexPath });
-                console.log(`[lazy-uuid-index] main shared uuid-source index ready dbCount=${Object.keys(data.dbs).length}`);
-            } catch (err) {
-                console.warn(`[lazy-uuid-index] build/write failed, notifying workers to fallback without uuid index map: ${(err as Error)?.message || String(err)}`);
-                notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: '' });
-            }
-        })();
+        const indexInputs = dbs.map(d => ({ name: d.name, target: String(d.options.target) }));
+        if (isPerfSwitchEnabled('lazyUuidIndexBoundedIo')) {
+            const tReq0 = Date.now();
+            lazyUuidIndexWritePromise = new Promise<void>((resolve) => {
+                let settled = false;
+                let timer: NodeJS.Timeout | null = null;
+                const finish = (ok: boolean) => {
+                    if (settled) return;
+                    settled = true;
+                    if (timer) { clearTimeout(timer); timer = null; }
+                    try {
+                        notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: ok ? indexPath : '' });
+                    } catch (fwdErr) {
+                        console.warn(`[lazy-uuid-index] forward index notify failed: ${(fwdErr as Error)?.message || String(fwdErr)}`);
+                    }
+                    resolve();
+                };
+                pool.onLazyUuidIndexBuilt = (info) => {
+                    if (info && typeof info.path === 'string' && info.path.length > 0) {
+                        const totalMs = Date.now() - tReq0;
+                        console.log(`[lazy-uuid-index] worker-0 offload index built and forwarded in ${totalMs} ms (workerBuildMs=${info.ms ?? -1})`);
+                        finish(true);
+                    } else {
+                        console.warn(`[lazy-uuid-index] worker-0 reported index build failure: ${(info && info.error) || 'unknown'}`);
+                        finish(false);
+                    }
+                };
+                timer = setTimeout(() => {
+                    console.warn(`[lazy-uuid-index] timed out waiting worker-0 index build after 12000 ms, notifying workers to fallback without uuid index map`);
+                    finish(false);
+                }, 12000);
+                timer.unref?.();
+                try {
+                    const dispatched = pool.sendControlToSlot(0, { type: 'build-lazy-uuid-index', path: indexPath, inputs: indexInputs });
+                    if (!dispatched) {
+                        finish(false);
+                    }
+                } catch (sendErr) {
+                    console.warn(`[lazy-uuid-index] failed to dispatch index build to worker 0: ${(sendErr as Error)?.message || String(sendErr)}`);
+                    finish(false);
+                }
+            });
+        } else {
+            lazyUuidIndexWritePromise = (async () => {
+                try {
+                    const data = await buildLazyUuidSourceIndex(indexInputs);
+                    await writeLazyUuidSourceIndexAtomic(indexPath, data);
+                    notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: indexPath });
+                    console.log(`[lazy-uuid-index] main shared uuid-source index ready dbCount=${Object.keys(data.dbs).length}`);
+                } catch (err) {
+                    console.warn(`[lazy-uuid-index] build/write failed, notifying workers to fallback without uuid index map: ${(err as Error)?.message || String(err)}`);
+                    notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: '' });
+                }
+            })();
+        }
     }
 
     if (buildSnapshotOnMain) {

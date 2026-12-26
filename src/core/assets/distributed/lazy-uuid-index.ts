@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractRootUuidFromMetaText } from './lazy-disk-prescan';
-import { isPerfSwitchEnabled } from '../../base/perf-switches';
 
 export interface LazyUuidSourceIndexFile {
     version: 1;
@@ -20,37 +19,6 @@ export interface LazyUuidIndexTargetInput {
 export async function buildLazyUuidSourceIndex(inputs: LazyUuidIndexTargetInput[]): Promise<LazyUuidSourceIndexFile> {
     const fg = require('fast-glob') as (pattern: string, opts: Record<string, unknown>) => Promise<string[]>;
     const out: LazyUuidSourceIndexFile = { version: 1, dbs: {} };
-    if (isPerfSwitchEnabled('lazyUuidIndexBoundedIo')) {
-        const t0 = Date.now();
-        let syncIoMs = 0;
-        for (const { name, target } of inputs) {
-            const metaFiles = await fg('**/*.meta', {
-                cwd: target,
-                absolute: true,
-                dot: false,
-                ignore: ['**/node_modules/**'],
-            });
-            const map: Record<string, string> = {};
-            for (let i = 0; i < metaFiles.length; i++) {
-                const metaPath = metaFiles[i];
-                const source = metaPath.slice(0, -'.meta'.length);
-                try {
-                    const r0 = Date.now();
-                    const text = fs.readFileSync(metaPath, 'utf8');
-                    syncIoMs += Date.now() - r0;
-                    const uuid = extractRootUuidFromMetaText(text);
-                    if (uuid && !(uuid in map)) {
-                        map[uuid] = source;
-                    }
-                } catch (err) {
-                    console.warn(`[lazy-uuid-index] read meta failed on ${metaPath}, skip in index: ${(err as Error)?.message || String(err)}`);
-                }
-            }
-            out.dbs[name] = map;
-        }
-        console.log(`[lazy-uuid-index] bounded sync index mode built in ${Date.now() - t0} ms (syncIoMs=${syncIoMs}) dbCount=${Object.keys(out.dbs).length}`);
-        return out;
-    }
     await Promise.all(inputs.map(async ({ name, target }) => {
         const metaFiles = await fg('**/*.meta', {
             cwd: target,
@@ -77,6 +45,42 @@ export async function buildLazyUuidSourceIndex(inputs: LazyUuidIndexTargetInput[
         }
         out.dbs[name] = map;
     }));
+    return out;
+}
+
+/**
+ * 供指定 worker（worker 0）进程在自身 libuv 线程池内构建共享索引：按 DB 顺序逐批（默认 16 并发，不超过进程 libuv 池线程数）异步读取，
+ * 避免主进程 3×64=192 路并发占用主进程 libuv 线程池；提取正则、去重与失败 warn 跳过语义与 buildLazyUuidSourceIndex 完全一致。
+ */
+export async function buildLazyUuidSourceIndexInWorker(inputs: LazyUuidIndexTargetInput[], batchSize = 16): Promise<LazyUuidSourceIndexFile> {
+    const fg = require('fast-glob') as (pattern: string, opts: Record<string, unknown>) => Promise<string[]>;
+    const out: LazyUuidSourceIndexFile = { version: 1, dbs: {} };
+    const BATCH = Math.max(1, Math.floor(batchSize) || 16);
+    for (const { name, target } of inputs) {
+        const metaFiles = await fg('**/*.meta', {
+            cwd: target,
+            absolute: true,
+            dot: false,
+            ignore: ['**/node_modules/**'],
+        });
+        const map: Record<string, string> = {};
+        for (let i = 0; i < metaFiles.length; i += BATCH) {
+            const slice = metaFiles.slice(i, i + BATCH);
+            await Promise.all(slice.map(async (metaPath) => {
+                const source = metaPath.slice(0, -'.meta'.length);
+                try {
+                    const text = await fs.promises.readFile(metaPath, 'utf8');
+                    const uuid = extractRootUuidFromMetaText(text);
+                    if (uuid && !(uuid in map)) {
+                        map[uuid] = source;
+                    }
+                } catch (err) {
+                    console.warn(`[lazy-uuid-index] read meta failed on ${metaPath}, skip in index: ${(err as Error)?.message || String(err)}`);
+                }
+            }));
+        }
+        out.dbs[name] = map;
+    }
     return out;
 }
 

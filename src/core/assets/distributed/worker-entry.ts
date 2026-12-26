@@ -6,7 +6,7 @@ import { map as assetDbGlobalMap } from '@cocos/asset-db/dist/libs/manager';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { LazyDiskPathMap, LazyDiskStats, LazyDiskUuidMap } from './lazy-disk-prescan';
-import { LazyUuidSourceIndexFile } from './lazy-uuid-index';
+import { LazyUuidSourceIndexFile, LazyUuidIndexTargetInput, buildLazyUuidSourceIndexInWorker, writeLazyUuidSourceIndexAtomic } from './lazy-uuid-index';
 import { prepareWorkerInputMeta, prepareNodeIpcMeta, prepareNodeDataEntry } from './job-meta-transfer';
 import assetDBManager from '../manager/asset-db';
 import assetHandlerManager from '../manager/asset-handler';
@@ -506,7 +506,7 @@ async function runAndReply(job: DistributedImportJob): Promise<void> {
 let serialJobChain: Promise<void> = Promise.resolve();
 let workerPoolConcurrency = 1;
 
-process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPayload; job?: DistributedImportJob; path?: string; dbs?: DistributedWorkerInitPayload['dbs'] }) => {
+process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPayload; job?: DistributedImportJob; path?: string; dbs?: DistributedWorkerInitPayload['dbs']; inputs?: LazyUuidIndexTargetInput[] }) => {
     if (msg.type === 'get-timing') {
         try {
             process.send?.({ type: 'timing-report', timing: { ...workerTiming, pid: process.pid } });
@@ -519,6 +519,35 @@ process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPaylo
         resolvePrescanSnapshot(msg.path || '');
     } else if (msg.type === 'lazy-uuid-index') {
         resolveLazyUuidIndexPath(msg.path || '');
+    } else if (msg.type === 'build-lazy-uuid-index') {
+        const outPath = msg.path || '';
+        const replyBuilt = (payload: { type: string; path: string; ms: number; error?: string }) => {
+            if (typeof process.send !== 'function') {
+                console.warn('[lazy-uuid-index] process.send unavailable when replying index build result');
+                return;
+            }
+            try {
+                process.send(payload, (err: Error | null) => {
+                    if (err) console.warn(`[lazy-uuid-index] failed to send index build reply: ${err.message || err}`);
+                });
+            } catch (sendErr) {
+                console.warn(`[lazy-uuid-index] process.send threw for index build reply: ${(sendErr as Error)?.message || String(sendErr)}`);
+            }
+        };
+        void (async () => {
+            try {
+                const t0 = Date.now();
+                const inputs = Array.isArray(msg.inputs) ? msg.inputs : [];
+                const data = await buildLazyUuidSourceIndexInWorker(inputs);
+                if (!outPath) throw new Error('empty lazy-uuid-index output path');
+                await writeLazyUuidSourceIndexAtomic(outPath, data);
+                const ms = Date.now() - t0;
+                replyBuilt({ type: 'lazy-uuid-index-built', path: outPath, ms });
+            } catch (err) {
+                console.warn(`[lazy-uuid-index] worker offload build/write failed, notifying main fallback: ${(err as Error)?.message || String(err)}`);
+                replyBuilt({ type: 'lazy-uuid-index-built', path: '', ms: -1, error: (err as Error)?.message || String(err) });
+            }
+        })();
     } else if (msg.type === 'init-dbs' && msg.dbs) {
         const dbsList = msg.dbs;
         void (async () => {
