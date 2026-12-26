@@ -1052,13 +1052,18 @@ test('an entry with a release per host uses this machine\'s revision and downloa
     const platform = Object.getOwnPropertyDescriptor(process, 'platform');
     const arch = Object.getOwnPropertyDescriptor(process, 'arch');
     try {
-        Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-        Object.defineProperty(process, 'arch', { ...arch, value: 'x64' });
-        const windows = resolveCliInstall(entry, env);
-        assert.equal(windows.revision, revision('b'));
-        assert.equal(windows.registry, 'https://example.test/win/cli');
-        assert.equal(windows.engineRegistry, 'https://example.test/win/engine');
+        // A more specific host key wins over the platform fallback, so switch to the other OS.
+        const other = process.platform === 'win32'
+            ? { platform: 'darwin', arch: 'arm64', revision: revision('a'), registry: 'https://example.test/mac/cli', engineRegistry: 'https://example.test/mac/engine' }
+            : { platform: 'win32', arch: 'x64', revision: revision('b'), registry: 'https://example.test/win/cli', engineRegistry: 'https://example.test/win/engine' };
+        Object.defineProperty(process, 'platform', { ...platform, value: other.platform });
+        Object.defineProperty(process, 'arch', { ...arch, value: other.arch });
+        const switched = resolveCliInstall(entry, env);
+        assert.equal(switched.revision, other.revision);
+        assert.equal(switched.registry, other.registry);
+        assert.equal(switched.engineRegistry, other.engineRegistry);
         Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+        Object.defineProperty(process, 'arch', { ...arch, value: 'x64' });
         assert.throws(() => resolveCliInstall(entry, env), /no component package for linux-x64/);
     } finally {
         Object.defineProperty(process, 'platform', platform);
