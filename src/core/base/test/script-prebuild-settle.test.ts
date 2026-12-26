@@ -27,14 +27,14 @@ describe('scriptPrebuildFastSettle switch and scheduler (Wave 122)', () => {
         jest.useRealTimers();
     });
 
-    it('defaults to false and resolves 1500ms settle, firing only at 1500ms', () => {
-        expect(PERF_SWITCH_DEFINITIONS.scriptPrebuildFastSettle.defaultEnabled).toBe(false);
-        expect(getScriptPrebuildSettleMs()).toBe(DEFAULT_SCRIPT_PREBUILD_SETTLE_MS);
+    it('defaults to true after Wave 122 default-on commit and resolves fast settle by default', () => {
+        expect(PERF_SWITCH_DEFINITIONS.scriptPrebuildFastSettle.defaultEnabled).toBe(true);
+        expect(getScriptPrebuildSettleMs()).toBe(FAST_SCRIPT_PREBUILD_SETTLE_MS);
 
         const cb = jest.fn();
         const { timer, settleMs } = scheduleScriptPrebuildSettle(cb);
-        expect(settleMs).toBe(1500);
-        jest.advanceTimersByTime(1499);
+        expect(settleMs).toBe(250);
+        jest.advanceTimersByTime(249);
         expect(cb).not.toHaveBeenCalled();
         jest.advanceTimersByTime(1);
         expect(cb).toHaveBeenCalledTimes(1);
