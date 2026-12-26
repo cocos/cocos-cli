@@ -23,14 +23,18 @@ export class EngineCommand extends BaseCommand {
                     projectRoot: options.project, explicitPath: this.program.opts().enginePath, defaultRegistry: cliInstall().engineRegistry,
                 });
                 // 引擎在、但没能读出分包的状态：这是错误，不能当成“完整的引擎”
-                const failed = !report.engine || !!report.partsError;
+                // 还没装默认引擎时列表成功返回：引擎会在第一次打开工程时下载
+                const pending = !report.engine && !!report.enginePending;
+                const failed = !!report.partsError || (!report.engine && !pending);
                 if (options.json) {
                     console.log(JSON.stringify({
-                        engine: report.engine, parts: report.parts, partsError: report.partsError, warnings: report.warnings,
-                        errors: report.partsError ? [report.partsError] : report.engine ? [] : report.errors,
+                        engine: report.engine, enginePending: !!report.enginePending, parts: report.parts, partsError: report.partsError, warnings: report.warnings,
+                        errors: report.partsError ? [report.partsError] : report.engine || pending ? [] : report.errors,
                     }, null, 2));
                 } else if (!report.engine) {
-                    for (const message of [...report.errors, ...report.warnings]) console.log(message);
+                    const messages = pending ? report.warnings : [...report.errors, ...report.warnings];
+                    if (pending && !messages.length) console.log('No engine is installed yet. It is downloaded when a project is first opened.');
+                    else for (const message of messages) console.log(message);
                 } else if (report.partsError) {
                     console.log(`Engine: ${report.engine.version} (${report.engine.path})`);
                     console.log(`Cannot inspect the engine parts: ${report.partsError}`);
