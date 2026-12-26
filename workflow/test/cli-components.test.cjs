@@ -99,8 +99,13 @@ test('public profile dry-run selects only the public components of the built CLI
         'static/game-tools/cocos-game-development/web-playtest/client.cjs',
     ]) assert.ok(projectFiles.has(file), file);
     // The prompt hook resolves scripts before a Web build has installed the assets component.
+    // Third-party packages now ship with the companion -deps component.
+    const projectPackages = [
+        ...plan.components.project.packages,
+        ...(plan.components['project-deps'] ? plan.components['project-deps'].packages : []),
+    ];
     for (const name of ['@cocos/creator-programming-rollup-plugin-mod-lo', '@cocos/creator-programming-mod-lo', 'ejs']) {
-        assert.ok(plan.components.project.packages.some(dir => dir.endsWith(`node_modules/${name}`)), name);
+        assert.ok(projectPackages.some(dir => dir.endsWith(`node_modules/${name}`)), name);
     }
     // Naming components keeps the profile and stays inside it. The component's third-party packages come with it.
     const one = await packCliComponents({ source: cli, output: temporary(t), profile: 'public', components: ['project'], dryRun: true });
@@ -888,13 +893,18 @@ test('an entry with a release per host uses this machine\'s revision and downloa
     const platform = Object.getOwnPropertyDescriptor(process, 'platform');
     const arch = Object.getOwnPropertyDescriptor(process, 'arch');
     try {
-        Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-        Object.defineProperty(process, 'arch', { ...arch, value: 'x64' });
-        const windows = resolveCliInstall(entry, env);
-        assert.equal(windows.revision, revision('b'));
-        assert.equal(windows.registry, 'https://example.test/win/cli');
-        assert.equal(windows.engineRegistry, 'https://example.test/win/engine');
+        // A more specific host key wins over the platform fallback, so switch to the other OS.
+        const other = process.platform === 'win32'
+            ? { platform: 'darwin', arch: 'arm64', revision: revision('a'), registry: 'https://example.test/mac/cli', engineRegistry: 'https://example.test/mac/engine' }
+            : { platform: 'win32', arch: 'x64', revision: revision('b'), registry: 'https://example.test/win/cli', engineRegistry: 'https://example.test/win/engine' };
+        Object.defineProperty(process, 'platform', { ...platform, value: other.platform });
+        Object.defineProperty(process, 'arch', { ...arch, value: other.arch });
+        const switched = resolveCliInstall(entry, env);
+        assert.equal(switched.revision, other.revision);
+        assert.equal(switched.registry, other.registry);
+        assert.equal(switched.engineRegistry, other.engineRegistry);
         Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+        Object.defineProperty(process, 'arch', { ...arch, value: 'x64' });
         assert.throws(() => resolveCliInstall(entry, env), /no component package for linux-x64/);
     } finally {
         Object.defineProperty(process, 'platform', platform);
