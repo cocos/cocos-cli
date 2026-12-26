@@ -22,6 +22,7 @@ export async function buildLazyUuidSourceIndex(inputs: LazyUuidIndexTargetInput[
     const out: LazyUuidSourceIndexFile = { version: 1, dbs: {} };
     if (isPerfSwitchEnabled('lazyUuidIndexBoundedIo')) {
         const t0 = Date.now();
+        let syncIoMs = 0;
         for (const { name, target } of inputs) {
             const metaFiles = await fg('**/*.meta', {
                 cwd: target,
@@ -34,7 +35,9 @@ export async function buildLazyUuidSourceIndex(inputs: LazyUuidIndexTargetInput[
                 const metaPath = metaFiles[i];
                 const source = metaPath.slice(0, -'.meta'.length);
                 try {
+                    const r0 = Date.now();
                     const text = fs.readFileSync(metaPath, 'utf8');
+                    syncIoMs += Date.now() - r0;
                     const uuid = extractRootUuidFromMetaText(text);
                     if (uuid && !(uuid in map)) {
                         map[uuid] = source;
@@ -42,13 +45,10 @@ export async function buildLazyUuidSourceIndex(inputs: LazyUuidIndexTargetInput[
                 } catch (err) {
                     console.warn(`[lazy-uuid-index] read meta failed on ${metaPath}, skip in index: ${(err as Error)?.message || String(err)}`);
                 }
-                if ((i + 1) % 128 === 0 && i + 1 < metaFiles.length) {
-                    await new Promise<void>((resolve) => setImmediate(resolve));
-                }
             }
             out.dbs[name] = map;
         }
-        console.log(`[lazy-uuid-index] bounded sync index mode built in ${Date.now() - t0} ms dbCount=${Object.keys(out.dbs).length}`);
+        console.log(`[lazy-uuid-index] bounded sync index mode built in ${Date.now() - t0} ms (syncIoMs=${syncIoMs}) dbCount=${Object.keys(out.dbs).length}`);
         return out;
     }
     await Promise.all(inputs.map(async ({ name, target }) => {
