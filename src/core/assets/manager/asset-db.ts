@@ -17,6 +17,7 @@ import Utils from '../../base/utils';
 import assetConfig from '../asset-config';
 import scripting from '../../scripting';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { DEFAULT_SCRIPT_PREBUILD_SETTLE_MS, scheduleScriptPrebuildSettle } from '../../base/script-prebuild-settle';
 import { prioritizeFbxInSuffix } from './fbx-import-order';
 import { attachEarlyFbxPreconvertHooks } from './fbx-early-preconvert';
 import { attachLargeFbxPreconvertHooks } from './fbx-large-preconvert';
@@ -1143,15 +1144,17 @@ function maybeStartIdleWindowScriptPackWatch() {
         return;
     }
     if (isPerfSwitchEnabled('fastDistributedImport')) {
-        const timer = setTimeout(() => {
+        const { timer, settleMs } = scheduleScriptPrebuildSettle(() => {
             stopIdleWindowScriptPackWatch = null;
             if (earlyScriptPackStarted) {
                 return;
             }
-            console.log('[fast-distributed-script-prebuild] starting prebuild after 1500ms preImport settling inside worker execution window');
+            if (settleMs !== DEFAULT_SCRIPT_PREBUILD_SETTLE_MS) {
+                console.log(`[script-prebuild-fast-settle] fast settle active settleMs=${settleMs}`);
+            }
+            console.log(`[fast-distributed-script-prebuild] starting prebuild after ${settleMs}ms preImport settling inside worker execution window`);
             startEarlyScriptPackOnce('fast-distributed-script-prebuild');
-        }, 1500);
-        timer.unref();
+        });
         stopIdleWindowScriptPackWatch = () => clearTimeout(timer);
         return;
     }
