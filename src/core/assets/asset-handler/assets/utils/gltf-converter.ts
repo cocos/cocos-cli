@@ -24,6 +24,9 @@ import { GlTFUserData } from '../../../@types/userDatas';
 import { NormalImportSetting, TangentImportSetting } from '../../../@types/interface';
 import { defaultMagFilter, defaultMinFilter } from '../texture-base';
 import { decodeBase64ToArrayBuffer } from './base64';
+import { readAccessorComponents } from './accessor-reader';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
+import { murmurHash2Uint8 } from '../../../../base/fast-hash';
 import {
     getGltfAccessorTypeComponents,
     GltfAccessorComponentType,
@@ -41,6 +44,7 @@ import {
     KHRDracoMeshCompression,
 } from './khr-draco-mesh-compression';
 import { PPGeometry, PPGeometryTypedArray, getGfxAttributeName } from './pp-geometry';
+import { tryInterleaveAttributesWasm } from './wasm-vertex-interleave';
 import {
     Adsk3dsMaxPhysicalMaterialProperties,
     ADSK_3DS_MAX_PHYSICAL_MATERIAL_DEFAULT_PARAMETERS,
@@ -676,6 +680,12 @@ export class GltfConverter {
         const mesh = new cc.Mesh();
         mesh.name = this._getGltfXXName(GltfAssetKind.Mesh, iGltfMesh);
         mesh.assign(meshStruct, bufferBlob.getCombined());
+        if (isPerfSwitchEnabled('fastMeshHash')) {
+            const meshData = (mesh as unknown as { data?: Uint8Array }).data;
+            if (meshData && meshData.byteLength > 0) {
+                (mesh as unknown as { _hash: number })._hash = murmurHash2Uint8(meshData, 666);
+            }
+        }
         mesh.hash; // serialize hashes
         return mesh;
     }
@@ -1948,21 +1958,20 @@ export class GltfConverter {
             (gltfBufferView.byteOffset !== undefined ? gltfBufferView.byteOffset : 0);
 
         const inputBuffer = createDataViewFromBuffer(this._buffers[gltfBufferView.buffer], inputStartOffset);
-
-        const inputStride = gltfBufferView.byteStride !== undefined ? gltfBufferView.byteStride : componentsPerAttribute * bytesPerElement;
-
-        const componentReader = this._getComponentReader(gltfAccessor.componentType);
-        const componentWriter = this._getComponentWriter(gltfAccessor.componentType);
-
-        for (let iAttribute = 0; iAttribute < gltfAccessor.count; ++iAttribute) {
-            const i = createDataViewFromTypedArray(inputBuffer, inputStride * iAttribute);
-            const o = createDataViewFromTypedArray(outputBuffer, outputStride * iAttribute);
-            for (let iComponent = 0; iComponent < componentsPerAttribute; ++iComponent) {
-                const componentBytesOffset = bytesPerElement * iComponent;
-                const value = componentReader(i, componentBytesOffset);
-                componentWriter(o, componentBytesOffset, value);
-            }
-        }
+        const elementBytes = componentsPerAttribute * bytesPerElement;
+        const inputStride = gltfBufferView.byteStride !== undefined ? gltfBufferView.byteStride : elementBytes;
+        readAccessorComponents(
+            inputBuffer,
+            outputBuffer,
+            inputStride,
+            outputStride,
+            gltfAccessor.count,
+            componentsPerAttribute,
+            bytesPerElement,
+            this._getComponentReader(gltfAccessor.componentType),
+            this._getComponentWriter(gltfAccessor.componentType),
+            gltfAccessor.componentType === GltfAccessorComponentType.FLOAT,
+        );
     }
 
     private _applyDeviation(glTFAccessor: FieldsRequired<Accessor, 'sparse'>, baseValues: AccessorStorage) {
@@ -3262,7 +3271,7 @@ function getDataviewWritterOfTypedArray(typedArray: PPGeometryTypedArray, little
     }
 }
 
-function interleaveVertices(ppGeometry: PPGeometry, bGenerateUV = false, bAddVertexColor = false) {
+export function interleaveVertices(ppGeometry: PPGeometry, bGenerateUV = false, bAddVertexColor = false) {
     const vertexCount = ppGeometry.vertexCount;
     let hasUV1 = false;
     let hasColor = false;
@@ -3309,14 +3318,23 @@ function interleaveVertices(ppGeometry: PPGeometry, bGenerateUV = false, bAddVer
     const vertexBufferView = new DataView(vertexBuffer);
     let currentByteOffset = 0;
     const formats: any[] = [];
+    const packedByWasm = tryInterleaveAttributesWasm(
+        validAttributes.map(([, attribute]) => attribute.data as ArrayBufferView),
+        validAttributes.map(([, attribute]) => attribute.data.BYTES_PER_ELEMENT * attribute.components),
+        vertexCount,
+        vertexStride,
+        vertexBuffer,
+    );
     for (const [gfxAttributeName, attribute] of validAttributes) {
         const attributeData = attribute.data;
-        const dataviewWritter = getDataviewWritterOfTypedArray(attributeData, DataViewUseLittleEndian);
-        for (let iVertex = 0; iVertex < vertexCount; ++iVertex) {
-            const offset1 = currentByteOffset + vertexStride * iVertex;
-            for (let iComponent = 0; iComponent < attribute.components; ++iComponent) {
-                const value = attributeData[attribute.components * iVertex + iComponent];
-                dataviewWritter(vertexBufferView, offset1 + attributeData.BYTES_PER_ELEMENT * iComponent, value);
+        if (!packedByWasm) {
+            const dataviewWritter = getDataviewWritterOfTypedArray(attributeData, DataViewUseLittleEndian);
+            for (let iVertex = 0; iVertex < vertexCount; ++iVertex) {
+                const offset1 = currentByteOffset + vertexStride * iVertex;
+                for (let iComponent = 0; iComponent < attribute.components; ++iComponent) {
+                    const value = attributeData[attribute.components * iVertex + iComponent];
+                    dataviewWritter(vertexBufferView, offset1 + attributeData.BYTES_PER_ELEMENT * iComponent, value);
+                }
             }
         }
         currentByteOffset += attribute.data.BYTES_PER_ELEMENT * attribute.components;

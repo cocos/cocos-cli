@@ -21,7 +21,7 @@ import { convertsEncodedSeparatorsInURI } from './utils/uri-utils';
 import { AnimationClip, MeshRenderer, Node } from 'cc';
 
 import { resolveGlTfImagePath } from './utils/resolve-glTF-image-path';
-import { serializeForLibrary } from './utils/serialize-library';
+import { serializeForLibraryAsync } from './utils/serialize-library';
 import { getOriginalAnimationLibraryPath } from './gltf/original-animation';
 import { isAbsolute, relative, sep } from 'path';
 
@@ -720,7 +720,7 @@ async function saveOriginalAnimations(asset: Asset, glTFConverter: GltfConverter
             // if (compress) {
             //     compressAnimationClip(animation);
             // }
-            const { data, extension } = serializeForLibrary(animation);
+            const { data, extension } = await serializeForLibraryAsync(animation);
             const libraryPath = getOriginalAnimationLibraryPath(iAnimation);
 
             // @ts-expect-error

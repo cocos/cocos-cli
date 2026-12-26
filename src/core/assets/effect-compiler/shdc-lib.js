@@ -4,6 +4,9 @@ const tokenizer = require('glsl-tokenizer/string');
 const parser = require('glsl-parser/direct');
 const mappings = require('./offline-mappings');
 const yaml = require('js-yaml');
+const { trySigMatchWasm } = require('../asset-handler/assets/utils/wasm-ascii-scan');
+const { isPerfSwitchEnabled } = require('../../base/perf-switches');
+const { getDefineString } = require('./shader-type-check-common');
 
 const tabAsSpaces = 2;
 const plainDefineRE = /#define\s+(\w+)\s+(\w+)/g;
@@ -24,6 +27,7 @@ const textureFuncRemap = new Map([['ExternalOES', '2D']]);
 let effectName = '',
     shaderName = '',
     shaderTokens = [];
+let typeCheckInterceptor = null;
 const formatMsg = (msg, ln) => `${effectName}.effect - ${shaderName}` + (ln !== undefined ? ` - ${ln}: ` : ': ') + msg;
 const options = {
     throwOnError: true,
@@ -600,7 +604,9 @@ const eliminateDeadCode = (() => {
     let beg = 0;
     let end = 0;
     const recordBegin = (code, leftParen) => {
-        const cap = code.substring(end, leftParen).match(sigRE) || ['', ''];
+        const sub = code.substring(end, leftParen);
+        const fast = trySigMatchWasm(sub);
+        const cap = fast === undefined ? (sub.match(sigRE) || ['', '']) : (fast || ['', '']);
         name = cap[1];
         beg = leftParen - cap[0].length;
     };
@@ -1235,30 +1241,21 @@ const miscChecks = (() => {
 })();
 
 const finalTypeCheck = (() => {
-    let gl = require('gl')(300, 150, { preserveDrawingBuffer: true });
-    const supportedExtensions = gl.getSupportedExtensions();
-    for (let i = 0; i !== supportedExtensions.length; ++i) {
-        gl.getExtension(supportedExtensions[i]);
+    const lazyGL = isPerfSwitchEnabled('shaderLazyTypeCheckGL');
+    let gl = null;
+    const initGL = () => {
+        if (gl) {
+            return;
+        }
+        gl = require('gl')(300, 150, { preserveDrawingBuffer: true });
+        const supportedExtensions = gl.getSupportedExtensions();
+        for (let i = 0; i !== supportedExtensions.length; ++i) {
+            gl.getExtension(supportedExtensions[i]);
+        }
+    };
+    if (!lazyGL) {
+        initGL();
     }
-    const getDefineString = (defines) =>
-        defines.reduce((acc, cur) => {
-            let value = 1; // enable all boolean swithces
-            switch (cur.type) {
-                case 'string':
-                    value = cur.options[0];
-                    break;
-                case 'number':
-                    value = cur.range[0];
-                    break;
-                case 'constant':
-                    value = cur.default;
-                    break;
-                case 'boolean':
-                    value = cur.default === undefined ? 1 : cur.default;
-                    break;
-            }
-            return `${acc}#define ${cur.name} ${value}\n`;
-        }, '');
     const compile = (source, type) => {
         let shader = gl.createShader(type);
         gl.shaderSource(shader, source);
@@ -1273,10 +1270,54 @@ const finalTypeCheck = (() => {
         }
         return shader;
     };
+    let nativeLinkHelpers = null;
+    const getNativeLinkHelpers = () => {
+        if (nativeLinkHelpers) {
+            return nativeLinkHelpers;
+        }
+        let nativeProto = null;
+        let fixupProto = null;
+        try {
+            nativeProto = require('gl/src/javascript/native-gl').gl;
+            let p = Object.getPrototypeOf(gl);
+            while (p && !Object.prototype.hasOwnProperty.call(p, '_fixupLink')) {
+                p = Object.getPrototypeOf(p);
+            }
+            fixupProto = p || null;
+        } catch (e) {
+            console.warn('[shdc-lib] failed to init native link helpers, falling back to standard gl.linkProgram:', e);
+        }
+        nativeLinkHelpers = { nativeProto, fixupProto };
+        return nativeLinkHelpers;
+    };
     const link = (...args) => {
         let prog = gl.createProgram();
         args.forEach((s) => gl.attachShader(prog, s));
-        gl.linkProgram(prog);
+        if (isPerfSwitchEnabled('shaderNativeLink')) {
+            const helpers = getNativeLinkHelpers();
+            if (helpers.fixupProto && helpers.nativeProto) {
+                const origFixup = helpers.fixupProto._fixupLink;
+                // finalTypeCheck only consumes LINK_STATUS and failure log; skip _fixupLink's redundant 2nd link and uniform introspection.
+                helpers.fixupProto._fixupLink = function fastTypeCheckFixup(p) {
+                    const ok = !!helpers.nativeProto.getProgramParameter.call(this, p._, this.LINK_STATUS);
+                    if (!ok) {
+                        p._linkInfoLog = helpers.nativeProto.getProgramInfoLog.call(this, p._) || '';
+                        return false;
+                    }
+                    p._linkInfoLog = '';
+                    return true;
+                };
+                try {
+                    gl.linkProgram(prog);
+                } finally {
+                    helpers.fixupProto._fixupLink = origFixup;
+                }
+            } else {
+                gl.linkProgram(prog);
+            }
+        } else {
+            gl.linkProgram(prog);
+        }
         if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
             const err = gl.getProgramInfoLog(prog);
             gl.deleteProgram(prog);
@@ -1286,6 +1327,7 @@ const finalTypeCheck = (() => {
         return prog;
     };
     return (vert, frag, defines, vertName, fragName) => {
+        initGL();
         const prefix = '#version 100\n' + getDefineString(defines);
         shaderName = vertName;
         const vs = compile(prefix + vert, gl.VERTEX_SHADER);
@@ -1933,7 +1975,11 @@ const shaderFactory = (() => {
             src[stage] = compile(stageNames[stage], stage, defines, shaderInfo, chunks, deprecations);
         }
         if (type === 'graphics') {
-            finalTypeCheck(src.vert.glsl1, src.frag.glsl1, defines, stageNames['vert'], stageNames['frag']);
+            if (typeCheckInterceptor) {
+                typeCheckInterceptor(src.vert.glsl1, src.frag.glsl1, defines, stageNames['vert'], stageNames['frag']);
+            } else {
+                finalTypeCheck(src.vert.glsl1, src.frag.glsl1, defines, stageNames['vert'], stageNames['frag']);
+            }
         }
 
         const builtins = { globals: createBuiltinInfo(), locals: createBuiltinInfo(), statistics: {} };
@@ -2594,13 +2640,72 @@ const buildEffect = (name, content) => {
     return effect;
 };
 
+async function buildEffectWithLinkPool(name, content, syncHooks) {
+    const { runTypeChecksInPool } = require('./shader-type-check-pool');
+    const jobs = [];
+    const collectSyncBuild = () => {
+        if (syncHooks && typeof syncHooks.prepareSync === 'function') {
+            syncHooks.prepareSync();
+        }
+        const prevInterceptor = typeCheckInterceptor;
+        typeCheckInterceptor = (vert, frag, defines, vertName, fragName) => {
+            const prefix = '#version 100\n' + getDefineString(defines);
+            jobs.push({
+                input: { vertFull: prefix + vert, fragFull: prefix + frag },
+                inlineArgs: { vert, frag, defines, vertName, fragName },
+            });
+        };
+        try {
+            return buildEffect(name, content);
+        } finally {
+            typeCheckInterceptor = prevInterceptor;
+        }
+    };
+    const effect = (syncHooks && typeof syncHooks.runSyncInTurn === 'function')
+        ? await syncHooks.runSyncInTurn(collectSyncBuild)
+        : collectSyncBuild();
+    if (!effect || jobs.length === 0) {
+        return effect;
+    }
+    const results = await runTypeChecksInPool(jobs.map(j => j.input));
+    // Any failed or fallback job is re-run through untouched synchronous finalTypeCheck on main thread
+    // so error()/throw/log flow and shaderTokens handling remain 100% original.
+    const savedEffectName = effectName;
+    try {
+        for (let i = 0; i < jobs.length; i++) {
+            const r = results[i];
+            if (!r || !r.ok) {
+                effectName = name;
+                const a = jobs[i].inlineArgs;
+                finalTypeCheck(a.vert, a.frag, a.defines, a.vertName, a.fragName);
+            }
+        }
+    } finally {
+        effectName = savedEffectName;
+    }
+    return effect;
+}
+
 // ==================
 // exports
 // ==================
+
+const runFinalTypeCheckWithEffectName = (effectNameArg, vert, frag, defines, vertName, fragName) => {
+    const savedEffectName = effectName;
+    effectName = effectNameArg;
+    try {
+        finalTypeCheck(vert, frag, defines, vertName, fragName);
+    } finally {
+        effectName = savedEffectName;
+    }
+};
 
 module.exports = {
     options,
     addChunk,
     compileShader,
     buildEffect,
+    buildEffectWithLinkPool,
+    finalTypeCheck,
+    runFinalTypeCheckWithEffectName,
 };

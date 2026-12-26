@@ -1,5 +1,5 @@
 import * as DataURI from '@cocos/data-uri';
-import { Asset, VirtualAsset } from '@cocos/asset-db';
+import { Asset, VirtualAsset, noteFsDirEntryCacheCreated } from '@cocos/asset-db';
 import fs, { outputFile } from 'fs-extra';
 import ps, { join } from 'path';
 import URI from 'urijs';
@@ -160,6 +160,7 @@ export const GltfImageHandler: AssetHandler = {
                 } else if (extName.toLowerCase() === '.exr') {
                     const tempFile = join(asset.temp, `image${extName}`);
                     await outputFile(tempFile, imageData);
+                    noteFsDirEntryCacheCreated(tempFile);
                     // TODO 需要与 image/index 整合复用 https://github.com/cocos/3d-tasks/issues/19092
                     const converted = await convertHDROrEXR(extName, tempFile, asset.uuid, asset.temp);
                     if (converted instanceof Error || !converted) {

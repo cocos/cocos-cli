@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL, URL } from 'url';
 import { performance } from 'perf_hooks';
 import { makePrerequisiteImportsMod, makeTentativePrerequisiteImports, prerequisiteImportsModURL } from './prerequisite-imports';
 import { editorBrowserslistQuery } from '@cocos/lib-programming/dist/utils';
-import { StatsQuery } from '@cocos/ccbuild';
+import { StatsQuery } from '../../engine/stats-query';
 import { asserts } from '../utils/asserts';
 import { querySharedSettings, scriptConfig, SharedSettings } from '../shared/query-shared-settings';
 import { Logger } from '@cocos/creator-programming-common/lib/logger';
@@ -21,13 +21,39 @@ import { AssetChange, AssetChangeInfo, AssetDatabaseDomain, AssetDbInterop, DBCh
 import { AssetActionEnum } from '@cocos/asset-db';
 import { PackerDriverLogger } from './logger';
 import { attachModuleResolutionDiagnostics, getMissingRelativeImport, type MissingRelativeImport } from './module-resolution-diagnostics';
-import { LanguageServiceAdapter } from '../language-service';
+import { installModLoResolveResultMemo } from './module-resolve-memo';
+import type { LanguageServiceAdapter } from '../language-service';
 import { AsyncDelegate } from '../utils/delegate';
 import JSON5 from 'json5';
 import { existsSync } from 'fs';
 import { url2path } from '../utils/url2path';
 import Utils from '../../base/utils';
-import { TypeScriptConfigBuilder } from '../intelligence';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { installQuickPackAsyncChunkWrite } from './quick-pack-async-write';
+import { installQuickPackCooperativeYield } from './quick-pack-yield';
+import { ScriptTransformPool } from '../transform-pool';
+import { ModLoWorkerInitConfig, PrecompiledModuleItem } from '../transform-worker';
+import { clearEarlyPrecompilePromises, collectScriptCandidateUrls, getEarlyPrecompilePromise, startEarlyPrecompile } from '../early-precompile';
+import type { TypeScriptConfigBuilder } from '../intelligence';
+let cachedLanguageServiceModule: typeof import('../language-service') | null = null;
+let cachedIntelligenceModule: typeof import('../intelligence') | null = null;
+const lazyIdeDeps = (require('../../base/perf-switches') as typeof import('../../base/perf-switches')).isPerfSwitchEnabled('packerLazyIdeDeps');
+if (!lazyIdeDeps) {
+    cachedLanguageServiceModule = require('../language-service') as typeof import('../language-service');
+    cachedIntelligenceModule = require('../intelligence') as typeof import('../intelligence');
+}
+function loadLanguageServiceAdapterModule(): typeof import('../language-service') {
+    if (!cachedLanguageServiceModule) {
+        cachedLanguageServiceModule = require('../language-service') as typeof import('../language-service');
+    }
+    return cachedLanguageServiceModule;
+}
+function loadIntelligenceModule(): typeof import('../intelligence') {
+    if (!cachedIntelligenceModule) {
+        cachedIntelligenceModule = require('../intelligence') as typeof import('../intelligence');
+    }
+    return cachedIntelligenceModule;
+}
 import { eventEmitter, compilationState } from '../event-emitter';
 import { DBInfo } from '../@types/config-export';
 import path from 'path';
@@ -143,8 +169,10 @@ export class PackerDriver {
      * 创建 Packer 驱动器。
      */
     public static async create(projectPath: string, engineTsPath: string) {
+        installQuickPackAsyncChunkWrite();
+        installQuickPackCooperativeYield();
         await scriptConfig.init();
-        const tsBuilder = new TypeScriptConfigBuilder(projectPath, engineTsPath);
+        const tsBuilder = new (loadIntelligenceModule().TypeScriptConfigBuilder)(projectPath, engineTsPath);
         PackerDriver._cceModuleMap = PackerDriver.queryCCEModuleMap();
         const baseWorkspace = ps.join(tsBuilder.getTempPath(), 'programming', 'packer-driver');
         const versionFile = ps.join(baseWorkspace, 'VERSION');
@@ -211,22 +239,34 @@ export class PackerDriver {
                 browsersListTargets = incrementalRecord.config.previewTarget;
                 logger.debug(`Use specified preview browserslist target: ${browsersListTargets}`);
             }
-            const modLo = new ModLo({
+            const workerModLoOptions = {
                 targets: browsersListTargets,
                 loose: incrementalRecord.config.loose,
                 guessCommonJsExports: incrementalRecord.config.guessCommonJsExports,
                 useDefineForClassFields: incrementalRecord.config.useDefineForClassFields,
                 allowDeclareFields: incrementalRecord.config.allowDeclareFields,
                 cr: crOptions,
+                checkObsolete: true,
+                importRestrictions: PackerDriver._importRestrictions,
+                preserveSymlinks: incrementalRecord.config.preserveSymlinks,
+            };
+            scriptTransformConfigs[targetId] = {
+                modLoOptions: workerModLoOptions,
+                exportsConditions: incrementalRecord.config.exportsConditions,
+                loadMappings,
+                modLoExternals,
+            };
+            const modLo = new ModLo({
+                ...workerModLoOptions,
                 _compressUUID(uuid: string) {
                     return Utils.UUID.compressUUID(uuid, false);
                 },
                 logger,
-                checkObsolete: true,
-                importRestrictions: PackerDriver._importRestrictions,
-                preserveSymlinks: incrementalRecord.config.preserveSymlinks,
             });
 
+            if (isPerfSwitchEnabled('packerResolveResultMemo')) {
+                installModLoResolveResultMemo(modLo);
+            }
             attachModuleResolutionDiagnostics(modLo, targetId, message => logger.error(message));
 
             modLo.setExtraExportsConditions(incrementalRecord.config.exportsConditions);
@@ -343,7 +383,7 @@ export class PackerDriver {
             const projectPath = tsBuilder.getProjectPath();
             const compilerOptions = await tsBuilder.getCompilerOptions();
             const internalDbURLInfos = await tsBuilder.getInternalDbURLInfos();
-            self.languageService = new LanguageServiceAdapter(realTsConfigPath, projectPath, self.beforeEditorBuildDelegate, compilerOptions, internalDbURLInfos);
+            self.languageService = new (loadLanguageServiceAdapterModule().LanguageServiceAdapter)(realTsConfigPath, projectPath, self.beforeEditorBuildDelegate, compilerOptions, internalDbURLInfos);
             for (const target of Object.values(this._targets)) {
                 target.updateDbInfos(this._dbInfos);
                 await target.setAssetDatabaseDomains(assetDatabaseDomains);
@@ -374,8 +414,9 @@ export class PackerDriver {
      *  }
      * @param assetChanges 资源变更列表
      * @param taskId 任务ID，用于跟踪任务状态
+     * @param forceBuild 为 true 时即使仍处于初始导入延迟窗口也执行本次构建（供 earlyScriptPack 提前预构建调用）
      */
-    public async build(changeInfos?: AssetChangeInfo[], taskId?: string) {
+    public async build(changeInfos?: AssetChangeInfo[], taskId?: string, forceBuild = false) {
         const logger = this._logger;
 
         logger.debug('Pulling asset-db.');
@@ -395,7 +436,37 @@ export class PackerDriver {
 
         logger.debug(`Fetch asset-db cost: ${t2 - t1}ms.`);
 
+        if (this._deferBuilds && !forceBuild) {
+            logger.debug(`Build deferred during initial database startup (queued changes: ${this._assetChangeQueue.length}).`);
+            return;
+        }
+
         await this._startBuild(taskId);
+    }
+
+    public setDeferBuilds(defer: boolean): void {
+        this._deferBuilds = defer;
+    }
+
+    public startEarlyScriptPrecompile(): void {
+        if (!isPerfSwitchEnabled('scriptEarlyPrecompile') || !isPerfSwitchEnabled('scriptTransformWorkers')) {
+            return;
+        }
+        if (getEarlyPrecompilePromise('editor') || getEarlyPrecompilePromise('preview')) {
+            return;
+        }
+        const urls = collectScriptCandidateUrls(this._dbInfos.map(info => info.target));
+        const tasks = Object.keys(scriptTransformConfigs).map(targetName => ({
+            targetName,
+            urls,
+            assetPrefixes: this._targets[targetName].getAssetPrefixesSnapshot(),
+        }));
+        this._logger.debug(`Starting early background script precompile for ${urls.length} candidate files across ${tasks.length} targets.`);
+        startEarlyPrecompile(getScriptTransformPool(), tasks);
+    }
+
+    public clearEarlyScriptPrecompile(): void {
+        clearEarlyPrecompilePromises();
     }
 
     public async clearCache() {
@@ -472,6 +543,7 @@ export class PackerDriver {
     private _statsQuery: StatsQuery;
     private readonly _assetDbInterop: AssetDbInterop;
     private _assetChangeQueue: AssetChange[] = [];
+    private _deferBuilds = false;
     private _building = false;
     private _featureChanged = false;
     private _beforeBuildTasks: (() => void)[] = [];
@@ -517,6 +589,8 @@ export class PackerDriver {
 
     async destroyed() {
         this._init = false;
+        clearEarlyPrecompilePromises();
+        await disposeSharedScriptTransformPool();
         await this._assetDbInterop.destroyed();
     }
 
@@ -752,6 +826,24 @@ type PredefinedTargetName = 'editor' | 'preview';
 
 const DEFAULT_PREVIEW_BROWSERS_LIST_TARGET = 'supports es6-module';
 
+const scriptTransformConfigs: Record<string, ModLoWorkerInitConfig> = {};
+let sharedScriptTransformPool: ScriptTransformPool | null = null;
+
+function getScriptTransformPool(): ScriptTransformPool {
+    if (!sharedScriptTransformPool) {
+        sharedScriptTransformPool = new ScriptTransformPool(scriptTransformConfigs);
+    }
+    return sharedScriptTransformPool;
+}
+
+async function disposeSharedScriptTransformPool(): Promise<void> {
+    const pool = sharedScriptTransformPool;
+    sharedScriptTransformPool = null;
+    if (pool) {
+        await pool.dispose();
+    }
+}
+
 const predefinedTargets: Record<PredefinedTargetName, PredefinedTarget> = {
     editor: {
         name: 'Editor',
@@ -863,6 +955,11 @@ class PackTarget {
         return this._ready;
     }
 
+    public getAssetPrefixesSnapshot(): string[] {
+        const internal = this._modLo as unknown as { _assetPrefixes: string[] };
+        return internal._assetPrefixes.slice();
+    }
+
     get respectToEngineFeatureSetting() {
         return this._respectToFeatureSetting;
     }
@@ -945,6 +1042,10 @@ class PackTarget {
     }
 
     private async _build(): Promise<BuildResult> {
+        const clearableModLo = this._modLo as unknown as { clearResolveCache?: () => void };
+        if (typeof clearableModLo.clearResolveCache === 'function') {
+            clearableModLo.clearResolveCache();
+        }
         const prerequisiteAssetMods = await this._getPrerequisiteAssetModsWithFilter();
         const buildEntries = [
             engineIndexModURL,
@@ -959,12 +1060,47 @@ class PackTarget {
             console.debug('This build will perform a clean module resolution.');
         }
         let buildResult: BuildResult = {};
-        await wrapToSetImmediateQueue(this, async () => {
-            buildResult = await this._quickPack.build(buildEntries, {
-                retryResolutionOnUnchangedModule: this._firstBuild,
-                cleanResolution: cleanResolution,
+        const quickPackWithCache = this._quickPack as unknown as {
+            _precompiledModuleCache?: Map<string, PrecompiledModuleItem>;
+        };
+        let precompiledCache: Map<string, PrecompiledModuleItem> | undefined;
+        if (isPerfSwitchEnabled('scriptTransformWorkers')) {
+            try {
+                const earlyPromise = isPerfSwitchEnabled('scriptEarlyPrecompile') ? getEarlyPrecompilePromise(this._name) : undefined;
+                if (earlyPromise) {
+                    precompiledCache = await earlyPromise;
+                    this._logger.debug(`Using early precompiled script cache (${precompiledCache.size} modules) for target ${this._name}.`);
+                } else {
+                    const urls = Array.from(new Set<string>([...prerequisiteAssetMods, engineIndexModURL, prerequisiteImportsModURL]));
+                    const modLoInternal = this._modLo as unknown as {
+                        _uuidMap: Map<string, string>;
+                        _assetPrefixes: string[];
+                        _memoryModules: Record<string, { source: string }>;
+                    };
+                    precompiledCache = await getScriptTransformPool().precompile(
+                        this._name,
+                        urls,
+                        Array.from(modLoInternal._uuidMap.entries()),
+                        modLoInternal._assetPrefixes.slice(),
+                        Object.entries(modLoInternal._memoryModules).map(([href, m]) => [href, m.source] as [string, string]),
+                    );
+                }
+            } catch (err) {
+                this._logger.debug(`Script worker precompile skipped due to error: ${String(err)}`);
+                precompiledCache = undefined;
+            }
+        }
+        quickPackWithCache._precompiledModuleCache = precompiledCache;
+        try {
+            await wrapToSetImmediateQueue(this, async () => {
+                buildResult = await this._quickPack.build(buildEntries, {
+                    retryResolutionOnUnchangedModule: this._firstBuild,
+                    cleanResolution: cleanResolution,
+                });
             });
-        });
+        } finally {
+            quickPackWithCache._precompiledModuleCache = undefined;
+        }
 
         return buildResult;
 

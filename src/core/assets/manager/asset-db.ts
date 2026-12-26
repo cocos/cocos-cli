@@ -6,6 +6,7 @@ import type { IAssetFileSystemProvider } from '@cocos/asset-db';
 import EventEmitter from 'events';
 import { ensureDirSync, existsSync } from 'fs-extra';
 import { extname, join, relative } from 'path';
+import { statSync } from 'fs';
 import { newConsole } from '../../base/console';
 import { decidePromiseState, PROMISE_STATE } from '../utils';
 import pluginManager from './plugin';
@@ -15,6 +16,17 @@ import i18n from '../../base/i18n';
 import Utils from '../../base/utils';
 import assetConfig from '../asset-config';
 import scripting from '../../scripting';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { DEFAULT_SCRIPT_PREBUILD_SETTLE_MS, scheduleScriptPrebuildSettle } from '../../base/script-prebuild-settle';
+import { prioritizeFbxInSuffix } from './fbx-import-order';
+import { attachEarlyFbxPreconvertHooks } from './fbx-early-preconvert';
+import { attachLargeFbxPreconvertHooks } from './fbx-large-preconvert';
+import { startEarliestFbxPreconvertIfEnabled, startSmallFbxPreconvertIfEnabled, startFbxPreconvertBeforeInternalDbs } from './fbx-earliest-preconvert';
+import { startIdleWindowScriptPackWatch } from './idle-window-script-pack';
+import { startDistributedImport, stopDistributedImport, triggerDeferredLazyUuidIndex } from '../distributed/manager';
+import { AddFilesLptAdmissionBuffer, AddTaskTarget, computeAddFilesLptScore, LptAdmissionTaskObject } from '../distributed/add-files-lpt';
+import { schedulePluginScriptPrefetches } from '../asset-handler/assets/utils/plugin-babel-prefetch';
+import { prewarmShaderTypeCheckPool } from '../effect-compiler/shader-type-check-pool';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import { AssetActionEnum } from '@cocos/asset-db';
 
@@ -136,13 +148,40 @@ class AssetDBManager extends EventEmitter {
         await this._retryStartupCleanup();
         const assetDBNames = await this._prepareStartupDatabases();
         try {
-            if (AssetDBManager.useCache) {
-                await this._startFromCache(assetDBNames);
-            } else {
-                await this._startDirectly(assetDBNames);
+            resetEarlyScriptPackTracking(assetDBNames);
+            scripting.setInitialScriptBuildDeferral(true);
+            scripting.startEarlyScriptPrecompile();
+            startDistributedImport(this);
+            if (!AssetDBManager.useCache) {
+                startFbxPreconvertBeforeInternalDbs(this.assetDBMap);
             }
-            await afterStartDB(this.assetDBInfo);
+            try {
+                try {
+                    if (AssetDBManager.useCache) {
+                        await this._startFromCache(assetDBNames);
+                    } else {
+                        await this._startDirectly(assetDBNames);
+                    }
+                } finally {
+                    scripting.setInitialScriptBuildDeferral(false);
+                }
+                try {
+                    await afterStartDB(this.assetDBInfo);
+                } finally {
+                    scripting.clearEarlyScriptPrecompile();
+                }
+            } finally {
+                await stopDistributedImport();
+            }
         } catch (error) {
+            if (earlyScriptPackPromise) {
+                try {
+                    await earlyScriptPackPromise;
+                } catch (drainError) {
+                    console.warn(`[early-script-pack] drain before rollback failed: ${(drainError as Error)?.message || String(drainError)}`);
+                }
+            }
+            resetEarlyScriptPackTracking([]);
             await this._rollbackStartupDatabases(assetDBNames);
             throw error;
         }
@@ -280,6 +319,13 @@ class AssetDBManager extends EventEmitter {
      * 全部目录注册完成后，按原优先级直接启动已创建的数据库。
      */
     private async _startDirectly(assetDBNames: readonly string[]) {
+        if (isPerfSwitchEnabled('parallelDbStartup')) {
+            await Promise.all(assetDBNames.map(async (assetDBName) => {
+                await this._startDB(assetDBName);
+                this.emit('assets:db-ready', this.assetDBInfo[assetDBName]);
+            }));
+            return;
+        }
         for (const assetDBName of assetDBNames) {
             await this._startDB(assetDBName);
             this.emit('assets:db-ready', this.assetDBInfo[assetDBName]);
@@ -415,6 +461,7 @@ class AssetDBManager extends EventEmitter {
             };
             // HACK 1/3 启动数据库时，不导入全部资源，先把预导入资源导入完成后进入等待状态
             hooks.afterPreImport = async () => {
+                triggerDeferredLazyUuidIndex(`preStat:${db.options.name}`);
                 await afterPreImport(db);
                 console.debug(`PreImport db ${db.options.name} success`);
                 resolve(handleInfo);
@@ -425,6 +472,8 @@ class AssetDBManager extends EventEmitter {
             hooks.afterStart = () => {
                 handleInfo.finish && handleInfo.finish();
             };
+            attachEarlyFbxPreconvertHooks(hooks, db);
+            attachLargeFbxPreconvertHooks(hooks, db);
             db.start({
                 hooks,
             }).catch((error) => {
@@ -465,21 +514,62 @@ class AssetDBManager extends EventEmitter {
         newConsole.trackMemoryStart(`asset-db:worker-startup-database[${db.options.name}]`);
         this.assetDBInfo[name].state = 'start';
 
-        const preImporterHandler = getPreImporterHandler(this.assetDBInfo[name].preImportExtList);
+        const preImporterHandler = getStartupPreImporterHandler(this.assetDBInfo[name].preImportExtList);
         if (preImporterHandler) {
             db.preImporterHandler = preImporterHandler;
+        } else {
+            (db as unknown as { preImporterHandler?: unknown }).preImporterHandler = undefined;
         }
+        const lptAdmissionBuffer = isPerfSwitchEnabled('addFilesLptAdmission')
+            ? new AddFilesLptAdmissionBuffer(
+                db.taskManager as unknown as AddTaskTarget,
+                (taskObj: unknown) => {
+                    const taskLike = taskObj as LptAdmissionTaskObject;
+                    const source = taskLike && typeof taskLike.source === 'string' ? taskLike.source : '';
+                    let size = 0;
+                    if (source) {
+                        try {
+                            size = statSync(source).size;
+                        } catch (err) {
+                            console.warn(`[add-files-lpt] statSync failed for ${source}, fallback size 0: ${(err as Error)?.message || String(err)}`);
+                        }
+                    }
+                    return computeAddFilesLptScore(taskLike, size, isPerfSwitchEnabled('lptCalibratedEstimate'));
+                },
+            )
+            : null;
         const hooks: Record<string, Function> = {
             afterScan,
         };
 
         hooks.afterPreImport = async () => {
+            triggerDeferredLazyUuidIndex(`preStat:${name}`);
             await afterPreImport(db);
+            notifyDbPreImportDoneForEarlyScriptPack(name);
+            if (lptAdmissionBuffer) {
+                lptAdmissionBuffer.install();
+            }
         };
+        if (lptAdmissionBuffer) {
+            hooks.afterGenerateMeta = () => {
+                const stats = lptAdmissionBuffer.flushAndRestore();
+                console.log(`[add-files-lpt] db=${name} sortedTasks=${stats.count} scoreMs=${stats.scoreMs} totalMs=${stats.totalMs} cal=${isPerfSwitchEnabled('lptCalibratedEstimate')}`);
+            };
+        }
         console.debug(`start asset-db(${name})...`);
-        await db.start({
-            hooks,
-        });
+        attachEarlyFbxPreconvertHooks(hooks, db);
+        attachLargeFbxPreconvertHooks(hooks, db);
+        startEarliestFbxPreconvertIfEnabled(db);
+        startSmallFbxPreconvertIfEnabled(db);
+        try {
+            await db.start({
+                hooks,
+            });
+        } finally {
+            if (lptAdmissionBuffer) {
+                lptAdmissionBuffer.restoreMethodOnly();
+            }
+        }
         this.assetDBInfo[name].state = 'startup';
         this.emit('db-started', db);
         newConsole.trackTimeEnd(`asset-db:worker-startup-database[${db.options.name}]`, { output: true });
@@ -820,7 +910,31 @@ const assetDBManager = new AssetDBManager();
 export default assetDBManager;
 (globalThis as any).assetDBManager = assetDBManager;
 
-function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
+export const DEFAULT_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY = 1024;
+let wideAdmissionLogged = false;
+
+export function getWideDistributedImportConcurrency(raw: string | undefined = process.env.COCOS_PERF_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY): number {
+    if (raw === undefined || raw.trim() === '') {
+        return DEFAULT_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY;
+    }
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isFinite(n) || n < 32) {
+        console.warn(`[wide-distributed-admission] invalid COCOS_PERF_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY='${raw}', fallback to ${DEFAULT_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY}`);
+        return DEFAULT_WIDE_DISTRIBUTED_IMPORT_CONCURRENCY;
+    }
+    return Math.min(4096, n);
+}
+
+export function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
+    const fastMode = isPerfSwitchEnabled('fastDistributedImport');
+    const wideMode = fastMode && isPerfSwitchEnabled('wideDistributedAdmission');
+    const importConcurrency = fastMode
+        ? (wideMode ? getWideDistributedImportConcurrency() : 256)
+        : (isPerfSwitchEnabled('distributedImport') ? 128 : (isPerfSwitchEnabled('highImportConcurrency') ? (isPerfSwitchEnabled('importConcurrency16') ? 16 : 12) : 5));
+    if (wideMode && !wideAdmissionLogged) {
+        wideAdmissionLogged = true;
+        console.log(`[wide-distributed-admission] ${JSON.stringify({ importConcurrency })}`);
+    }
     return {
         name: config.name,
         target: Utils.Path.normalize(config.target),
@@ -835,6 +949,7 @@ function patchAssetDBInfo(config: AssetDBRegisterInfo): IAssetDBInfo {
         visible: config.visible,
         state: 'none',
         preImportExtList: config.preImportExtList || [],
+        importConcurrency,
     };
 }
 
@@ -880,7 +995,22 @@ function getPreImporterHandler(preImportExtList?: string[]) {
     };
 }
 
+export function getStartupPreImporterHandler(preImportExtList?: string[]): ((file: string) => boolean) | undefined {
+    if (isPerfSwitchEnabled('unifyPreImportBatch')) {
+        return undefined;
+    }
+    return getPreImporterHandler(preImportExtList);
+}
+
 const afterScan = async function (files: string[]) {
+    schedulePluginScriptPrefetches([...files]);
+    if (isPerfSwitchEnabled('effectLinkChildPool') && isPerfSwitchEnabled('shaderPoolPrewarm')) {
+        try {
+            prewarmShaderTypeCheckPool();
+        } catch (err) {
+            console.warn(`[asset-db] prewarmShaderTypeCheckPool failed, continuing without prewarm: ${(err as Error)?.message || err}`);
+        }
+    }
     let dirIndex = 0;
     let chunkIndex = 0;
     let effectIndex = 0;
@@ -901,6 +1031,16 @@ const afterScan = async function (files: string[]) {
             effectIndex += 1;
         }
     }
+    if (isPerfSwitchEnabled('fbxImportFirst')) {
+        prioritizeFbxInSuffix(files, dirIndex + chunkIndex + effectIndex, (file) => {
+            try {
+                return statSync(file).size;
+            } catch (err) {
+                console.warn(`[asset-db] fbxImportFirst stat failed on ${file}, fallback size to 0: ${(err as Error)?.message || String(err)}`);
+                return 0;
+            }
+        });
+    }
 };
 
 async function afterPreImport(db: assetdb.AssetDB) {
@@ -910,7 +1050,153 @@ async function afterPreImport(db: assetdb.AssetDB) {
     db.taskManager.stop();
 }
 
+let earlyScriptPackPromise: Promise<void> | null = null;
+let earlyScriptPackStarted = false;
+let earlyScriptPackSettled = false;
+const earlyScriptPackSettledListeners: Array<() => void> = [];
+
+/**
+ * 订阅早期脚本预构建流程落定（成功或已 warn 的异常均已结束）；afterStartDB 仍会执行权威增量确认 syncScriptsToPacker(false)。
+ */
+export function onEarlyScriptPackSettled(cb: () => void): void {
+    if (earlyScriptPackSettled) {
+        queueMicrotask(cb);
+        return;
+    }
+    earlyScriptPackSettledListeners.push(cb);
+}
+const earlyPreImportDoneDbNames = new Set<string>();
+let earlyExpectedPreImportDbNames: readonly string[] = [];
+
+let stopIdleWindowScriptPackWatch: (() => void) | null = null;
+
+function stopIdleWatch() {
+    if (stopIdleWindowScriptPackWatch) {
+        stopIdleWindowScriptPackWatch();
+        stopIdleWindowScriptPackWatch = null;
+    }
+}
+
+function resetEarlyScriptPackTracking(assetDBNames: readonly string[]) {
+    stopIdleWatch();
+    earlyScriptPackPromise = null;
+    earlyScriptPackStarted = false;
+    // 只重置本轮运行状态，不清空外部订阅者列表：launcher 提前放行等订阅可能早于 assetDBManager.start() 注册；
+    // 已触发的订阅会在 settle 时通过 splice(0) 移除，不会跨轮重复回调。
+    earlyScriptPackSettled = false;
+    earlyPreImportDoneDbNames.clear();
+    earlyExpectedPreImportDbNames = assetDBNames.slice();
+}
+
+// Sync all script assets to packer-driver and run a script build.
+// Extracted so the early prebuild (forceBuild=true during initial deferral) and the final
+// afterStartDB confirmation (forceBuild=false) use the exact same query and change mapping.
+async function syncScriptsToPacker(forceBuild: boolean): Promise<void> {
+    const options: QueryAssetsOption = {
+        ccType: 'cc.Script',
+    };
+    const assetInfos = globalThis.assetQuery.queryAssetInfos(options, ['meta', 'url', 'file', 'importer', 'type']) as IAssetInfo[];
+    const changes: AssetChangeInfo[] = assetInfos.map(assetInfo => ({
+        type: AssetActionEnum.add,
+        uuid: assetInfo.uuid,
+        filePath: assetInfo.file,
+        importer: assetInfo.importer,
+        userData: assetInfo.meta?.userData || {},
+    }));
+    if (changes.length > 0) {
+        try {
+            await scripting.compileScripts(changes, forceBuild);
+        } catch (error) {
+            console.error(error);
+        }
+    } else {
+        // Flush any changes deferred during initial database startup even if no script assets matched the query.
+        await scripting.compileScripts(undefined, forceBuild);
+    }
+}
+
+function startEarlyScriptPackOnce(logTag: string) {
+    if (earlyScriptPackStarted) {
+        return;
+    }
+    earlyScriptPackStarted = true;
+    stopIdleWatch();
+    const startedAt = Date.now();
+    earlyScriptPackPromise = syncScriptsToPacker(true).then(() => {
+        console.log(`[${logTag}] prebuilt scripts during initial deferral window in ${Date.now() - startedAt}ms`);
+    }).catch((error) => {
+        // Log and continue: afterStartDB below still performs the authoritative syncScriptsToPacker(false).
+        console.warn(`[${logTag}] early prebuild failed, afterStartDB will run normal build: ${(error as Error)?.message || String(error)}`);
+    }).then(() => {
+        earlyScriptPackSettled = true;
+        for (const cb of earlyScriptPackSettledListeners.splice(0)) {
+            try {
+                cb();
+            } catch (err) {
+                console.warn(`[early-script-pack] settled listener failed: ${(err as Error)?.message || String(err)}`);
+            }
+        }
+    });
+}
+
+function maybeStartIdleWindowScriptPackWatch() {
+    if (!isPerfSwitchEnabled('idleWindowScriptPack') || earlyScriptPackStarted || stopIdleWindowScriptPackWatch) {
+        return;
+    }
+    if (isPerfSwitchEnabled('fastDistributedImport')) {
+        const { timer, settleMs } = scheduleScriptPrebuildSettle(() => {
+            stopIdleWindowScriptPackWatch = null;
+            if (earlyScriptPackStarted) {
+                return;
+            }
+            if (settleMs !== DEFAULT_SCRIPT_PREBUILD_SETTLE_MS) {
+                console.log(`[script-prebuild-fast-settle] fast settle active settleMs=${settleMs}`);
+            }
+            console.log(`[fast-distributed-script-prebuild] starting prebuild after ${settleMs}ms preImport settling inside worker execution window`);
+            startEarlyScriptPackOnce('fast-distributed-script-prebuild');
+        });
+        stopIdleWindowScriptPackWatch = () => clearTimeout(timer);
+        return;
+    }
+    stopIdleWindowScriptPackWatch = startIdleWindowScriptPackWatch({
+        isQueuesEmpty: () => {
+            if (earlyExpectedPreImportDbNames.length === 0) {
+                return false;
+            }
+            return earlyExpectedPreImportDbNames.every(dbName => {
+                const db = assetDBManager.assetDBMap[dbName];
+                return !!(db && db.assetProgressInfo && db.assetProgressInfo.wait === 0);
+            });
+        },
+        onTrigger: (streakMs) => {
+            stopIdleWindowScriptPackWatch = null;
+            console.log(`[idle-window-script-pack] import wait queues stayed empty for ${streakMs}ms after preImport, starting prebuild inside idle window`);
+            startEarlyScriptPackOnce('idle-window-script-pack');
+        },
+    });
+}
+
+function notifyDbPreImportDoneForEarlyScriptPack(name: string) {
+    earlyPreImportDoneDbNames.add(name);
+    if (earlyScriptPackStarted || earlyExpectedPreImportDbNames.length === 0 || !isPerfSwitchEnabled('scriptBuildDefer') || AssetDBManager.useCache) {
+        return;
+    }
+    const allDone = earlyExpectedPreImportDbNames.every(dbName => earlyPreImportDoneDbNames.has(dbName));
+    if (!allDone) {
+        return;
+    }
+    if (isPerfSwitchEnabled('earlyScriptPack')) {
+        startEarlyScriptPackOnce('early-script-pack');
+        return;
+    }
+    maybeStartIdleWindowScriptPackWatch();
+}
+
 async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
+    if (isPerfSwitchEnabled('fbxWasmConverter')) {
+        const { getFbxWasmStats } = await import('../asset-handler/assets/utils/fbx-converter');
+        console.log('[fbx-wasm-conv] ' + JSON.stringify(getFbxWasmStats()));
+    }
     await assetHandlerManager.compileEffect(true);
     // 启动数据库后，打开 effect 导入后的自动重新生成 effect.bin 开关
     await assetHandlerManager.startAutoGenEffectBin();
@@ -925,24 +1211,12 @@ async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
     //
     // This batch sync mirrors the Editor's fetchAll() behavior: query all cc.Script assets
     // and notify packer-driver. _prerequisiteAssetMods is a Set, so duplicates are harmless.
-    {
-        const options: QueryAssetsOption = {
-            ccType: 'cc.Script',
-        };
-        const assetInfos = globalThis.assetQuery.queryAssetInfos(options, ['meta', 'url', 'file', 'importer', 'type']) as IAssetInfo[];
-        const changes: AssetChangeInfo[] = assetInfos.map(assetInfo => ({
-            type: AssetActionEnum.add,
-            uuid: assetInfo.uuid,
-            filePath: assetInfo.file,
-            importer: assetInfo.importer,
-            userData: assetInfo.meta?.userData || {},
-        }));
-        if (changes.length > 0) {
-            try {
-                await scripting.compileScripts(changes);
-            } catch (error) {
-                console.error(error);
-            }
-        }
+    // When earlyScriptPack prebuild ran during preImport, await it first and then still run this
+    // sync once to cover any later incremental / non-.ts script changes via incremental cache.
+    stopIdleWatch();
+    if (earlyScriptPackPromise) {
+        await earlyScriptPackPromise;
+        earlyScriptPackPromise = null;
     }
+    await syncScriptsToPacker(false);
 }

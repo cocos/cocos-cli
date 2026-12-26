@@ -1,5 +1,6 @@
 import { fork } from 'child_process';
 import path from 'path';
+import { resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
 import type { Report } from 'gltf-validator';
 
 const enum ValidationSeverity {
@@ -18,7 +19,7 @@ interface ValidationWorkerResponse {
 
 function runValidatorInNodeProcess(gltfFilePath: string): Promise<Report> {
     return new Promise((resolve, reject) => {
-        const worker = fork(path.join(__dirname, 'validation-worker.js'), [], {
+        const worker = fork(resolveStandaloneScriptPath(path.join(__dirname, 'validation-worker.js')), [], {
             stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         });
         let settled = false;

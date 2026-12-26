@@ -5,6 +5,8 @@ import type { Request, Response, NextFunction } from 'express';
 import path, { isAbsolute, join, relative } from 'path';
 import { pathExists, stat, readFile } from 'fs-extra';
 import { GlobalPaths } from '../../../../global';
+import { isPerfSwitchEnabled } from '../../../base/perf-switches';
+import { resolvePreviewSplashMinTotalTimeMs } from './splash-guard';
 
 import { readFileSync } from 'fs';
 import {
@@ -157,6 +159,12 @@ export const scriptingRoutes = [
                 res.json({
                     projectPath: scripting.projectPath.replace(/\\/g, '/'),
                     enginePath: enginePath.replace(/\\/g, '/'),
+                    sceneEditorStubFix: isPerfSwitchEnabled('sceneEditorStubFix'),
+                    sceneEditorCceGlobalsFix: isPerfSwitchEnabled('sceneEditorCceGlobalsFix'),
+                    previewCustomPipelineFallback: isPerfSwitchEnabled('previewCustomPipelineFallback'),
+                    webPipelineGeometryRendererGuard: isPerfSwitchEnabled('webPipelineGeometryRendererGuard'),
+                    previewSplashLogoRestore: isPerfSwitchEnabled('previewSplashLogoRestore'),
+                    previewSplashTotalTime: resolvePreviewSplashMinTotalTimeMs(),
                 });
             } catch (err) {
                 next(err);
@@ -234,6 +242,54 @@ export const scriptingRoutes = [
                 } else {
                     res.status(404).send('File not found: ' + resolved);
                 }
+            } catch (err) {
+                next(err);
+            }
+        },
+    },
+{
+        url: '/engine/query-path',
+        async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
+            try {
+                const target = req.query.target as string;
+                if (!target || typeof target !== 'string') {
+                    return res.status(400).json({ error: 'Query parameter target is required' });
+                }
+                const { assetManager } = await import('../../../assets/index');
+                const filePath = await assetManager.queryPath(target);
+                if (!filePath) {
+                    console.warn(`[editor-stub] query-path not found: ${target}`);
+                    return res.status(404).json({ error: 'Asset path not found', target });
+                }
+                return res.status(200).json({ path: filePath });
+            } catch (err) {
+                next(err);
+            }
+        },
+    },
+{
+        url: '/engine/glob-sync',
+        async handler(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
+            try {
+                const pattern = req.query.pattern as string;
+                if (!pattern || typeof pattern !== 'string') {
+                    return res.status(400).json({ error: 'Query parameter pattern is required' });
+                }
+                const { Engine } = await import('../../../engine/index');
+                const info: any = Engine.getInfo();
+                const { default: scripting } = await import('../../../scripting/index');
+                const allowedRoots = [GlobalPaths.enginePath, info?.native?.path, info?.typescript?.path, scripting.projectPath]
+                    .filter((p): p is string => !!p)
+                    .map((p) => path.resolve(p));
+                const staticPrefix = pattern.split(/[*{\[]/)[0] || '';
+                const baseDir = staticPrefix.endsWith('/') || staticPrefix.endsWith(path.sep) ? staticPrefix : path.dirname(staticPrefix);
+                const resolvedBase = path.resolve(baseDir || path.sep);
+                const allowed = allowedRoots.some((root) => resolvedBase === root || resolvedBase.startsWith(root + path.sep));
+                if (!allowed) {
+                    return res.status(403).json({ error: 'Forbidden' });
+                }
+                const { globbySync } = await import('globby');
+                return res.status(200).json(globbySync(pattern, { absolute: true }));
             } catch (err) {
                 next(err);
             }
@@ -404,10 +460,18 @@ export const scriptingRoutes = [
                 const { configurationManager } = await import('../../../configuration/index');
                 const fse = await import('fs-extra');
                 const modules = await queryFreshEngineModules(Engine.getModules());
-                const customPipeline = modules.includes(CUSTOM_PIPELINE_MODULE);
+                const envCustomPipeline = process.env.COCOS_SCENE_ENABLE_CUSTOM_PIPELINE;
+                const customPipeline = envCustomPipeline === undefined || envCustomPipeline === ''
+                    ? modules.includes(CUSTOM_PIPELINE_MODULE)
+                    : !['0', 'false', 'off', 'no'].includes(envCustomPipeline.toLowerCase());
+                if (envCustomPipeline !== undefined && envCustomPipeline !== '') {
+                    console.log(`[game-config] COCOS_SCENE_ENABLE_CUSTOM_PIPELINE override applied: customPipeline=${customPipeline} (modules value=${modules.includes(CUSTOM_PIPELINE_MODULE)})`);
+                }
                 cfg.overrideSettings.rendering.customPipeline = customPipeline;
                 if (customPipeline) {
                     cfg.overrideSettings.rendering.effectSettingsPath = `${serverBaseUrl}/scripting/engine/effect-settings`;
+                } else {
+                    delete cfg.overrideSettings.rendering.effectSettingsPath;
                 }
                 const configPath = await configurationManager.getConfigPath();
                 if (await fse.pathExists(configPath)) {
@@ -700,6 +764,12 @@ export const scriptingRoutes = [
                 if (await pathExists(extraPath) && (await stat(extraPath)).isFile()) {
                     return res.sendFile(extraPath, { dotfiles: 'allow' });
                 }
+            }
+            try {
+                await facet.whenSystemJsReady();
+            } catch (err) {
+                console.error('[Preview Server] SystemJS bundle preparation failed:', err);
+                return next(err as Error);
             }
             const resourcePath = join(facet.systemJsHomeDir, relPath);
             if (await pathExists(resourcePath) && (await stat(resourcePath)).isFile()) {

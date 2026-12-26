@@ -13,6 +13,7 @@ export const title = 'i18n:builder.tasks.load_script';
 let executor: Executor | null = null;
 
 import { GlobalEnv } from '../base/global-env';
+import { isPerfSwitchEnabled } from '../base/perf-switches';
 
 const globalEnv = new GlobalEnv();
 
@@ -104,9 +105,27 @@ class ScriptManager {
      * 调用方需要捕获异常，无异常则编译成功
      * 编译脚本文件
      * @param assetChanges 资源变更列表，如果未提供，则编译上一次缓存的资源变更列表
+     * @param forceBuild 为 true 时忽略初始导入延迟窗口立即执行本次构建（供 earlyScriptPack 提前预构建）
      */
-    async compileScripts(assetChanges?: AssetChangeInfo[]): Promise<void> {
-        await PackerDriver.getInstance().build(assetChanges);
+    async compileScripts(assetChanges?: AssetChangeInfo[], forceBuild = false): Promise<void> {
+        await PackerDriver.getInstance().build(assetChanges, undefined, forceBuild);
+    }
+
+    /**
+     * 初始资源库导入期间只累计脚本变更并同步语言服务缓存，推迟 QuickPack 构建，
+     * 由 afterStartDB 的全量脚本同步一次性构建，避免逐脚本反复全图增量打包。
+     */
+    setInitialScriptBuildDeferral(enabled: boolean): void {
+        const active = enabled && isPerfSwitchEnabled('scriptBuildDefer');
+        PackerDriver.getInstance().setDeferBuilds(active);
+    }
+
+    startEarlyScriptPrecompile(): void {
+        PackerDriver.getInstance().startEarlyScriptPrecompile();
+    }
+
+    clearEarlyScriptPrecompile(): void {
+        PackerDriver.getInstance().clearEarlyScriptPrecompile();
     }
 
     /**

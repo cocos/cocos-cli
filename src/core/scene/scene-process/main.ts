@@ -6,6 +6,8 @@ import { join } from 'path';
 import { serviceManager } from './service/service-manager';
 import { installSceneEditorShim } from './editor-shim';
 import { initLocalI18n } from './i18n';
+import { runPrewarmGateWithPreload, waitForPrewarmGate } from '../common/prewarm-gate';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 
 async function startup() {
     // 监听进程退出事件
@@ -46,6 +48,20 @@ async function startup() {
         enableCustomPipeline: false,
         enableOffscreenRendering: true,
         editorMode: true,
+        beforeAssetsGate: process.env.COCOS_SCENE_PREWARM_GATE === '1'
+            ? () => runPrewarmGateWithPreload(
+                waitForPrewarmGate(process),
+                () => import('./service'),
+                isPerfSwitchEnabled('scenePrewarmPreloadServices'),
+            )
+            : undefined,
+        beforeGameRunGate: process.env.COCOS_SCENE_TWO_STAGE_GATE === '1'
+            ? () => {
+                const gatePromise = waitForPrewarmGate(process, 10000, 'scene-process:resume-game-run');
+                process.send?.('scene-process:game-run-gate-waiting');
+                return gatePromise;
+            }
+            : undefined,
         // Keep existing CLI component execution/setter behavior while enabling
         // editor-only probe generation and cubemap rendering inside the engine.
         previewMode: true,

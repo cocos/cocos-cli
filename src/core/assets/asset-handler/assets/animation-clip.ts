@@ -4,7 +4,7 @@ import { Asset } from '@cocos/asset-db';
 import { AnimationClip } from 'cc';
 import { readFile } from 'fs-extra';
 import { basename } from 'path';
-import { serializeForLibrary } from './utils/serialize-library';
+import { serializeForLibraryAsync } from './utils/serialize-library';
 import * as cc from 'cc';
 
 import { getDependUUIDList } from '../utils';
@@ -78,7 +78,7 @@ const AnimationHandler: AssetHandler = {
                 // Compute hash
                 void clip.hash;
 
-                const { extension, data } = serializeForLibrary(clip);
+                const { extension, data } = await serializeForLibraryAsync(clip);
 
                 await asset.saveToLibrary(extension, data as any);
 

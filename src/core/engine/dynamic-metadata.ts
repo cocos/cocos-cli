@@ -1,7 +1,6 @@
 import { readFileSync } from 'fs';
 import path from 'path';
 import lodash from 'lodash';
-import ts from 'typescript';
 import type { ICocosConfigurationPropertySchema } from '../configuration/script/metadata';
 import { objectSchema, translateMetadataText } from '../configuration/script/metadata';
 import type { IEngineConfig } from './@types/config';
@@ -46,7 +45,7 @@ interface IFlagDescriptor extends DisplayFields {
     default: FlagValue;
 }
 
-interface IMacroDescriptor {
+export interface IMacroDescriptor {
     key: string;
     descriptions: { en?: string; zh?: string };
     default: Primitive;
@@ -54,6 +53,34 @@ interface IMacroDescriptor {
 
 const ENGINE_RENDER_CONFIG_PATH = path.join('editor', 'engine-features', 'render-config.json');
 const ENGINE_MACRO_SOURCE_PATH = path.join('cocos', 'core', 'platform', 'macro.ts');
+
+let cachedTsModule: typeof import('typescript') | undefined;
+
+function getTypeScript(): typeof import('typescript') {
+    if (!cachedTsModule) {
+        cachedTsModule = require('typescript') as typeof import('typescript');
+    }
+    return cachedTsModule;
+}
+
+const computedMacroDescriptorsCache = new Map<string, IMacroDescriptor[]>();
+const precomputedMacroDescriptors = new Map<string, IMacroDescriptor[]>();
+
+function cloneMacroDescriptors(list: IMacroDescriptor[]): IMacroDescriptor[] {
+    return list.map(d => ({
+        key: d.key,
+        descriptions: { en: d.descriptions?.en, zh: d.descriptions?.zh },
+        default: d.default,
+    }));
+}
+
+export function setPrecomputedMacroDescriptors(engineRoot: string, descriptors: IMacroDescriptor[]): void {
+    precomputedMacroDescriptors.set(engineRoot, cloneMacroDescriptors(descriptors));
+}
+
+export function getOrCollectMacroDescriptors(engineRoot: string): IMacroDescriptor[] {
+    return collectMacroDescriptors(engineRoot);
+}
 
 export function getEngineRenderConfig(engineRoot: string): ModuleRenderConfig {
     const renderConfigPath = path.join(engineRoot, ENGINE_RENDER_CONFIG_PATH);
@@ -295,11 +322,22 @@ function buildMacroDefaults(macros: IMacroDescriptor[]): Record<string, Primitiv
 }
 
 function collectMacroDescriptors(engineRoot: string): IMacroDescriptor[] {
+    const pre = precomputedMacroDescriptors.get(engineRoot);
+    if (pre) return cloneMacroDescriptors(pre);
+    const hit = computedMacroDescriptorsCache.get(engineRoot);
+    if (hit) return cloneMacroDescriptors(hit);
+    const computed = collectMacroDescriptorsUncached(engineRoot);
+    computedMacroDescriptorsCache.set(engineRoot, computed);
+    return cloneMacroDescriptors(computed);
+}
+
+function collectMacroDescriptorsUncached(engineRoot: string): IMacroDescriptor[] {
+    const ts = getTypeScript();
     const macroPath = path.join(engineRoot, ENGINE_MACRO_SOURCE_PATH);
     const source = readUtf8File(macroPath);
     const sourceFile = ts.createSourceFile(macroPath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     const macroDefaults = collectMacroDefaultValues(sourceFile);
-    const macroInterface = sourceFile.statements.find((statement): statement is ts.InterfaceDeclaration => {
+    const macroInterface = sourceFile.statements.find((statement): statement is import('typescript').InterfaceDeclaration => {
         return ts.isInterfaceDeclaration(statement) && statement.name.text === 'Macro';
     });
 
@@ -333,7 +371,8 @@ function collectMacroDescriptors(engineRoot: string): IMacroDescriptor[] {
     return descriptors;
 }
 
-function collectMacroDefaultValues(sourceFile: ts.SourceFile): Map<string, Primitive> {
+function collectMacroDefaultValues(sourceFile: import('typescript').SourceFile): Map<string, Primitive> {
+    const ts = getTypeScript();
     const defaults = new Map<string, Primitive>();
 
     for (const statement of sourceFile.statements) {
@@ -369,7 +408,8 @@ function collectMacroDefaultValues(sourceFile: ts.SourceFile): Map<string, Primi
     return defaults;
 }
 
-function getPropertyNameText(name: ts.PropertyName): string | undefined {
+function getPropertyNameText(name: import('typescript').PropertyName): string | undefined {
+    const ts = getTypeScript();
     if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
         return name.text;
     }
@@ -377,7 +417,8 @@ function getPropertyNameText(name: ts.PropertyName): string | undefined {
     return undefined;
 }
 
-function evaluatePrimitiveExpression(expression: ts.Expression): Primitive | undefined {
+function evaluatePrimitiveExpression(expression: import('typescript').Expression): Primitive | undefined {
+    const ts = getTypeScript();
     if (ts.isParenthesizedExpression(expression)) {
         return evaluatePrimitiveExpression(expression.expression);
     }
@@ -416,11 +457,12 @@ function evaluatePrimitiveExpression(expression: ts.Expression): Primitive | und
     return undefined;
 }
 
-function extractJSDocTexts(node: ts.Node): {
+function extractJSDocTexts(node: import('typescript').Node): {
     zh?: string;
     en?: string;
     defaultTag?: string;
 } {
+    const ts = getTypeScript();
     const result: {
         zh?: string;
         en?: string;
@@ -446,7 +488,7 @@ function extractJSDocTexts(node: ts.Node): {
     return result;
 }
 
-function flattenTagComment(comment: ts.JSDocTag['comment']): string | undefined {
+function flattenTagComment(comment: import('typescript').JSDocTag['comment']): string | undefined {
     if (!comment) {
         return undefined;
     }

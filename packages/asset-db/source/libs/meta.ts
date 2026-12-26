@@ -1,10 +1,12 @@
 'use strict';
 
 import { existsSync, readFileSync } from 'fs-extra';
+import { promises as fsPromises } from 'fs';
 import { v1, v4 } from 'node-uuid';
 import { CustomConsole } from './console';
-import { fsDelete, fsExists, fsWriteFile, IAssetDeleteOptions, IAssetWriteFileOptions } from './filesystem';
+import { fsDelete, fsExists, fsExistsSyncStatPath, fsWriteFile, isFsExistsSyncStatEnabled, IAssetDeleteOptions, IAssetWriteFileOptions } from './filesystem';
 import { createPathRecord, isSamePath, replacePathRecordKey } from './path-identity';
+import { canUseVooyaNative, isVooyaMetaFsEnabled, readVooyaMetaUtf8WithFallback } from './vooya-batch';
 
 // Meta json 文件的格式
 export interface Meta {
@@ -27,6 +29,18 @@ export interface MetaInfo {
     json: Meta;
     backup: string;
     EOL: '\n' | '\r\n';
+}
+
+export const META_ASYNC_BATCH_READ_DEFAULT = true;
+const META_ASYNC_BATCH_READ_KEY = 'COCOS_PERF_META_ASYNC_BATCH_READ';
+const META_SWITCH_FALSY_VALUES = ['0', 'false', 'off', 'no'];
+
+export function isMetaAsyncBatchReadEnabled(): boolean {
+    const raw = process.env[META_ASYNC_BATCH_READ_KEY];
+    if (raw === undefined || raw === '') {
+        return META_ASYNC_BATCH_READ_DEFAULT;
+    }
+    return !META_SWITCH_FALSY_VALUES.includes(raw.trim().toLowerCase());
 }
 
 /**
@@ -67,6 +81,45 @@ export function copyMeta(target: Meta, origin: Meta) {
         }
     });
     target.userData = generateJSON(origin.userData || {});
+
+    target.displayName = origin.displayName || '';
+    target.id = origin.id || '';
+    target.name = origin.name || '';
+}
+
+export const JSON_WORK_DEDUP_DEFAULT = false;
+const JSON_WORK_DEDUP_KEY = 'COCOS_PERF_JSON_WORK_DEDUP';
+const JSON_WORK_DEDUP_FALSY = ['0', 'false', 'off', 'no'];
+
+export function isJsonWorkDedupEnabled(): boolean {
+    const raw = process.env[JSON_WORK_DEDUP_KEY];
+    if (raw === undefined || raw === '') {
+        return JSON_WORK_DEDUP_DEFAULT;
+    }
+    return !JSON_WORK_DEDUP_FALSY.includes(raw.trim().toLowerCase());
+}
+
+/**
+ * 与 copyMeta 字段赋值顺序、默认值和 subMetas 合并规则完全一致的私有 JSON 应用函数。
+ * 仅用于 origin 刚由 JSON.parse 产生且函数返回后不再被其他持有者引用的场景：
+ * 其 userData 与新建 subMetas[id] 子树所有权直接移交 target，省去 JSON.stringify/parse 往返深拷贝。
+ */
+function applyParsedMeta(target: Meta, origin: Meta): void {
+    target.ver = origin.ver || target.ver || '0.0.0';
+    target.importer = origin.importer || '*';
+    target.imported = origin.imported || false;
+    target.uuid = origin.uuid || v4();
+    target.files = origin.files || [];
+
+    target.subMetas = target.subMetas || {};
+    origin.subMetas && Object.keys(origin.subMetas).forEach((id: string) => {
+        if (!target.subMetas[id]) {
+            target.subMetas[id] = origin.subMetas[id];
+        } else {
+            applyParsedMeta(target.subMetas[id], origin.subMetas[id]);
+        }
+    });
+    target.userData = origin.userData || {};
 
     target.displayName = origin.displayName || '';
     target.id = origin.id || '';
@@ -162,7 +215,6 @@ export class MetaManager {
      * @param path
      */
     read(path: string) {
-        let metaInfo: MetaInfo;
         let string: string;
         try {
             string = readFileSync(path, 'utf8');
@@ -170,6 +222,83 @@ export class MetaManager {
             this.console.debug(`read meta file failed: ${path}`);
             return false;
         }
+        return this.applyContent(path, string);
+    }
+
+    /**
+     * 用线程池并发异步预读一批 .meta 并按输入顺序填充内存缓存。
+     * 读取失败的项不写缓存，留给后续 get() 走原同步回退（含缺失 meta 的默认生成与落盘），保证副作用顺序一致。
+     */
+    async prefetch(metaPaths: string[], concurrency = 16): Promise<{ readCount: number; failedCount: number }> {
+        if (!isMetaAsyncBatchReadEnabled() || metaPaths.length === 0) {
+            return { readCount: 0, failedCount: 0 };
+        }
+        const todo: string[] = [];
+        const seen = new Set<string>();
+        for (const p of metaPaths) {
+            if (!this.path2meta[p] && !seen.has(p)) {
+                seen.add(p);
+                todo.push(p);
+            }
+        }
+        if (todo.length === 0) {
+            return { readCount: 0, failedCount: 0 };
+        }
+
+        const strings: Array<string | null> = new Array(todo.length).fill(null);
+        const failedSamples: string[] = [];
+        let failedCount = 0;
+        let enoentCount = 0;
+        let cursor = 0;
+        const useVooyaRead = isVooyaMetaFsEnabled() && canUseVooyaNative();
+        const readMetaUtf8: (p: string) => Promise<string> = useVooyaRead
+            ? readVooyaMetaUtf8WithFallback
+            : ((p: string) => fsPromises.readFile(p, 'utf8'));
+        const workerCount = Math.max(1, Math.min(concurrency, todo.length));
+        const workers: Promise<void>[] = [];
+        for (let w = 0; w < workerCount; w++) {
+            workers.push((async () => {
+                while (true) {
+                    const i = cursor++;
+                    if (i >= todo.length) {
+                        return;
+                    }
+                    try {
+                        strings[i] = await readMetaUtf8(todo[i]);
+                    } catch (error) {
+                        failedCount++;
+                        const code = (error as NodeJS.ErrnoException)?.code;
+                        if (code === 'ENOENT') {
+                            enoentCount++;
+                        } else if (failedSamples.length < 3) {
+                            failedSamples.push(`${todo[i]} (${code || String(error)})`);
+                        }
+                    }
+                }
+            })());
+        }
+        await Promise.all(workers);
+
+        if (failedCount > 0) {
+            this.console.debug(`async meta prefetch skipped ${failedCount}/${todo.length} unreadable meta files (ENOENT=${enoentCount}), fallback to on-demand get`);
+            if (failedSamples.length > 0) {
+                this.console.warn(`async meta prefetch non-ENOENT read errors, fallback to on-demand get: ${failedSamples.join('; ')}`);
+            }
+        }
+
+        let readCount = 0;
+        for (let i = 0; i < todo.length; i++) {
+            const content = strings[i];
+            if (content !== null) {
+                this.applyContent(todo[i], content);
+                readCount++;
+            }
+        }
+        return { readCount, failedCount };
+    }
+
+    private applyContent(path: string, string: string) {
+        let metaInfo: MetaInfo;
         try {
 
             if (this.path2meta[path]) {
@@ -188,7 +317,11 @@ export class MetaManager {
             // if (metaInfo.json.uuid && metaInfo.json.uuid !== json.uuid) {
             // }
 
-            copyMeta(metaInfo.json, json);
+            if (isJsonWorkDedupEnabled()) {
+                applyParsedMeta(metaInfo.json, json);
+            } else {
+                copyMeta(metaInfo.json, json);
+            }
             metaInfo.EOL = string ? (/\r\n/.test(string) ? '\r\n' : '\n') : '\n';
 
             // 如果备份存在，读取后就需要删除了
@@ -221,7 +354,7 @@ export class MetaManager {
         delete item.json.name;
 
         const str = JSON.stringify(item.json);
-        if (str === item.backup && await fsExists(path)) {
+        if (str === item.backup && (isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(path) : await fsExists(path))) {
             return;
         }
 

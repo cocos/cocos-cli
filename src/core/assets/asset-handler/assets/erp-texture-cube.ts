@@ -1,6 +1,6 @@
 'use strict';
 
-import { queryAsset, VirtualAsset } from '@cocos/asset-db';
+import { queryAsset, VirtualAsset, noteFsDirEntryCacheCreated } from '@cocos/asset-db';
 import { applyTextureBaseAssetUserData } from './texture-base';
 import { equirectToCubemapFaces, nearestPowerOfTwo } from './utils/equirect-cubemap-faces';
 import * as cc from 'cc';
@@ -15,6 +15,8 @@ import { getDependUUIDList } from '../utils';
 import { AssetHandler } from '../../@types/protected';
 import { TextureCubeAssetUserData } from '../../@types/userDatas';
 import { makeDefaultTextureCubeAssetUserData } from './image/utils';
+import { isPerfSwitchEnabled } from '../../../base/perf-switches';
+import { encodeEquirectFacesParallel, prepareBakedFacesParallel } from './utils/cubemap-face-encode';
 import { GlobalPaths } from '../../../../global';
 import utils from '../../../base/utils';
 
@@ -139,6 +141,7 @@ export const ERPTextureCubeHandler: AssetHandler = {
                         }
 
                         ensureDirSync(asset.temp);
+                        noteFsDirEntryCacheCreated(asset.temp);
 
                         console.log(`Start to bake asset {asset[${asset.uuid}](${asset.uuid})}`);
 
@@ -162,22 +165,37 @@ export const ERPTextureCubeHandler: AssetHandler = {
 
                     const swapSpaceMip = asset.getSwapSpace<IFaceSwapSpace>();
 
-                    for (let i = 0; i < faces.length; i++) {
-                        // 6 个面的 atlas
-                        const fileName = `${outWithoutExtname}_${i}.png`;
-                        //拷贝mipmaps到project目录
-                        saveMipmaps(fileName, convolutionDir);
+                    if (isPerfSwitchEnabled('cubemapFaceParallel')) {
+                        const preparedFaces = await prepareBakedFacesParallel(outWithoutExtname, faces);
+                        for (let i = 0; i < faces.length; i++) {
+                            // 6 个面的 atlas
+                            const fileName = `${outWithoutExtname}_${i}.png`;
+                            //拷贝mipmaps到project目录
+                            saveMipmaps(fileName, convolutionDir);
+                            mipmapLayoutList[i] = getMipmapLayout(preparedFaces[i].width);
+                            const faceName = faces[i];
+                            swapSpaceMip[faceName] = preparedFaces[i].faceImageData;
+                            const faceAsset = await asset.createSubAsset(faceName, 'texture-cube-face');
+                            mipmapAtlas[faceName] = EditorExtends.serialize.asAsset(faceAsset.uuid, cc.ImageAsset);
+                        }
+                    } else {
+                        for (let i = 0; i < faces.length; i++) {
+                            // 6 个面的 atlas
+                            const fileName = `${outWithoutExtname}_${i}.png`;
+                            //拷贝mipmaps到project目录
+                            saveMipmaps(fileName, convolutionDir);
 
-                        const imageFace = sharp(fileName);
-                        const imageFaceMetadata = await imageFace.metadata();
-                        const width = imageFaceMetadata.width!;
-                        mipmapLayoutList[i] = getMipmapLayout(width);
+                            const imageFace = sharp(fileName);
+                            const imageFaceMetadata = await imageFace.metadata();
+                            const width = imageFaceMetadata.width!;
+                            mipmapLayoutList[i] = getMipmapLayout(width);
 
-                        const faceName = faces[i];
-                        const faceImageData = await imageFace.toFormat(sharp.format.png).toBuffer();
-                        swapSpaceMip[faceName] = faceImageData;
-                        const faceAsset = await asset.createSubAsset(faceName, 'texture-cube-face');
-                        mipmapAtlas[faceName] = EditorExtends.serialize.asAsset(faceAsset.uuid, cc.ImageAsset);
+                            const faceName = faces[i];
+                            const faceImageData = await imageFace.toFormat(sharp.format.png).toBuffer();
+                            swapSpaceMip[faceName] = faceImageData;
+                            const faceAsset = await asset.createSubAsset(faceName, 'texture-cube-face');
+                            mipmapAtlas[faceName] = EditorExtends.serialize.asAsset(faceAsset.uuid, cc.ImageAsset);
+                        }
                     }
 
                     const texture = new cc.TextureCube();
@@ -282,6 +300,9 @@ async function _getFacesInEquirectangularProjected(
     });
     if (faceArray.length !== 6) {
         throw new Error('Failed to resolve equirectangular projection image.');
+    }
+    if (isPerfSwitchEnabled('cubemapFaceParallel')) {
+        return await encodeEquirectFacesParallel(faceArray, faceSize, meta.format);
     }
     // const faces = await Promise.all(faceArray.map(getCanvasData));
     return {

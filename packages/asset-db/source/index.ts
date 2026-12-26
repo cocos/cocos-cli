@@ -92,6 +92,32 @@ export {
     setFileSystemProvider,
 };
 
+export {
+    fsExistsSyncStatPath,
+    fsWriteFile,
+    fsCreateDirectory,
+    fsDelete,
+    fsRename,
+    fsCopy,
+    FS_DIR_ENTRY_CACHE_DEFAULT,
+    isFsDirEntryCacheEnabled,
+    registerFsDirEntryCacheRoot,
+    noteFsDirEntryCacheCreated,
+    noteFsDirEntryCacheRemoved,
+    getFsDirEntryCacheStats,
+    resetFsDirEntryCacheForTest,
+} from './libs/filesystem';
+
+export {
+    VOOYA_META_FS_DEFAULT,
+    isVooyaMetaFsEnabled,
+    getVooyaNative,
+    canUseVooyaNative,
+    readVooyaMetaUtf8WithFallback,
+    listMetaFilesFastGlob,
+    listMetaFilesVooya,
+} from './libs/vooya-batch';
+
 let version = '';
 try {
     version = require('./package.json').version;
@@ -110,3 +136,6 @@ if (!global.AssetDB) {
 } else {
     module.exports = global.AssetDB;
 }
+
+export { setDistributedImportExecHandler } from './libs/task';
+export type { DistributedImportExecHandler } from './libs/task';

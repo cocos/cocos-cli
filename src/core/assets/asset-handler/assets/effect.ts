@@ -14,7 +14,9 @@ import {
 } from 'cc/editor/custom-pipeline';
 import { existsSync, readFileSync, readdirSync, writeFileSync, ensureDir, readJSON, writeFile } from 'fs-extra';
 import { basename, dirname, extname, join, relative, resolve } from 'path';
-import { buildEffect, options, addChunk } from '../../effect-compiler';
+import { buildEffect, buildEffectWithLinkPool, options, addChunk } from '../../effect-compiler';
+import { runSyncInIsolatedTurn } from '../../effect-compiler/effect-build-turn-gate';
+import { isPerfSwitchEnabled } from '../../../base/perf-switches';
 
 import { getDependUUIDList, openCode } from '../utils';
 import zlib from 'zlib';
@@ -106,6 +108,9 @@ export const EffectHandler: AssetHandler = {
         'build-effect': {
             async operator(name: string, effectContent: string) {
                 try {
+                    if (isPerfSwitchEnabled('effectLinkChildPool')) {
+                        return await buildEffectWithLinkPool(name, effectContent);
+                    }
                     return buildEffect(name, effectContent);
                 } catch (e) {
                     console.error(e);
@@ -160,13 +165,33 @@ export default EffectHandler;
  */
 async function generateEffectAsset(asset: IAsset, assetSourceFile: string, effectSourceFile: string) {
     const target = asset._assetDB.options.target;
-    closure.root = join(target, 'chunks');
-    closure.dir = dirname(assetSourceFile);
-    const path = relative(join(target, 'effects'), closure.dir).replace(/\\/g, '/');
+    const chunksRoot = join(target, 'chunks');
+    const sourceDir = dirname(assetSourceFile);
+    const path = relative(join(target, 'effects'), sourceDir).replace(/\\/g, '/');
     const name = path + (path.length ? '/' : '') + basename(effectSourceFile, extname(effectSourceFile));
 
     const content = readFileSync(effectSourceFile, { encoding: 'utf-8' });
-    const effect = buildEffect(name, content);
+    let effect: ReturnType<typeof buildEffect>;
+    if (isPerfSwitchEnabled('effectBuildTurnYield')) {
+        const prepareSync = () => {
+            closure.root = chunksRoot;
+            closure.dir = sourceDir;
+        };
+        if (isPerfSwitchEnabled('effectLinkChildPool')) {
+            effect = await buildEffectWithLinkPool(name, content, { prepareSync, runSyncInTurn: runSyncInIsolatedTurn });
+        } else {
+            effect = await runSyncInIsolatedTurn(() => {
+                prepareSync();
+                return buildEffect(name, content);
+            });
+        }
+    } else {
+        closure.root = chunksRoot;
+        closure.dir = sourceDir;
+        effect = isPerfSwitchEnabled('effectLinkChildPool')
+            ? await buildEffectWithLinkPool(name, content)
+            : buildEffect(name, content);
+    }
 
     // 记录 effect 的头文件依赖
     forEach((db: AssetDB) => {
@@ -229,30 +254,49 @@ function _rebuildDescriptorHierarchy(effectArray: Asset[]) {
     return effects;
 }
 
-async function buildCustomLayout(currEffectArray: Asset[], lgData: LayoutGraphData) {
+export async function buildCustomLayout(currEffectArray: Asset[], lgData: LayoutGraphData) {
     // 收集所有 Descriptor 的 Visibility 信息
     const visg = new VisibilityGraph();
-    for (const effectAsset of currEffectArray) {
-        const libraryFile = effectAsset.library + '.json';
-        const json = await readJSON(libraryFile);
-        // @ts-ignore TS2339
-        const effect = cc.deserialize(json) as EffectAsset;
-        // 合并所有 effect 的 visibility 信息
-        visg.mergeEffect(effect);
-    }
+    let lgInfo: LayoutGraphInfo;
+    if (isPerfSwitchEnabled('effectLayoutReuse')) {
+        // mergeEffect 与 addEffect 对传入 effect 均只读：第一遍反序列化后的实例直接留给第二遍 addEffect 复用，
+        // 省掉第二遍 readJSON + JSON.parse + cc.deserialize。保持先全部 mergeEffect、再构造 LayoutGraphInfo、最后按序 addEffect 的原顺序。
+        const deserializedEffects: EffectAsset[] = [];
+        for (const effectAsset of currEffectArray) {
+            const libraryFile = effectAsset.library + '.json';
+            const json = await readJSON(libraryFile);
+            // @ts-ignore TS2339
+            const effect = cc.deserialize(json) as EffectAsset;
+            visg.mergeEffect(effect);
+            deserializedEffects.push(effect);
+        }
+        lgInfo = new LayoutGraphInfo(visg);
+        for (const effect of deserializedEffects) {
+            lgInfo.addEffect(effect);
+        }
+    } else {
+        for (const effectAsset of currEffectArray) {
+            const libraryFile = effectAsset.library + '.json';
+            const json = await readJSON(libraryFile);
+            // @ts-ignore TS2339
+            const effect = cc.deserialize(json) as EffectAsset;
+            // 合并所有 effect 的 visibility 信息
+            visg.mergeEffect(effect);
+        }
 
-    const lgInfo = new LayoutGraphInfo(visg);
-    for (const effectAsset of currEffectArray) {
-        // 导入后的 effectAsset json，引擎类型序列化后的数据
-        const libraryFile = effectAsset.library + '.json';
+        lgInfo = new LayoutGraphInfo(visg);
+        for (const effectAsset of currEffectArray) {
+            // 导入后的 effectAsset json，引擎类型序列化后的数据
+            const libraryFile = effectAsset.library + '.json';
 
-        const json = await readJSON(libraryFile);
+            const json = await readJSON(libraryFile);
 
-        // @ts-ignore TS2339
-        const effect = cc.deserialize(json) as EffectAsset;
+            // @ts-ignore TS2339
+            const effect = cc.deserialize(json) as EffectAsset;
 
-        // 添加 effect
-        lgInfo.addEffect(effect);
+            // 添加 effect
+            lgInfo.addEffect(effect);
+        }
     }
     if (lgInfo.build()) {
         console.error('build failed');

@@ -27,7 +27,21 @@ function normalizeAbsolutePath(value: string): string {
  * Generate a stable identity key for an absolute filesystem path.
  * Non-path values such as UUIDs and db:// URLs are returned unchanged.
  */
-export function toPathKey(value: string): string {
+const pathKeyMemo = new Map<string, string>();
+const PATH_KEY_MEMO_MAX = 50000;
+
+let cachedPathKeyMemoEnabled: boolean | undefined;
+export function refreshPathKeyMemoEnvCache(): void {
+    cachedPathKeyMemoEnabled = undefined;
+}
+function isPathKeyMemoEnabled(): boolean {
+    if (cachedPathKeyMemoEnabled !== undefined) return cachedPathKeyMemoEnabled;
+    const raw = process.env['COCOS_PERF_PATH_KEY_MEMO'];
+    cachedPathKeyMemoEnabled = (raw === undefined || raw === '') ? true : !['0', 'false', 'off', 'no'].includes(raw.trim().toLowerCase());
+    return cachedPathKeyMemoEnabled;
+}
+
+function computePathKey(value: string): string {
     if (!isAbsolute(value)) {
         return value;
     }
@@ -39,6 +53,22 @@ export function toPathKey(value: string): string {
 
     // Keep the same Unicode exceptions used by Creator/TypeScript filename keys.
     return toWindowsPathSegmentKey(normalized);
+}
+
+export function toPathKey(value: string): string {
+    if (!isPathKeyMemoEnabled()) {
+        return computePathKey(value);
+    }
+    const cached = pathKeyMemo.get(value);
+    if (cached !== undefined) {
+        return cached;
+    }
+    const key = computePathKey(value);
+    if (pathKeyMemo.size >= PATH_KEY_MEMO_MAX) {
+        pathKeyMemo.clear();
+    }
+    pathKeyMemo.set(value, key);
+    return key;
 }
 
 /**

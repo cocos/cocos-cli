@@ -1,0 +1,57 @@
+diff --git a/node_modules/@cocos/creator-programming-quick-pack/lib/quick-pack.js b/node_modules/@cocos/creator-programming-quick-pack/lib/quick-pack.js
+index 66b3b3b..1936373 100644
+--- a/node_modules/@cocos/creator-programming-quick-pack/lib/quick-pack.js
++++ b/node_modules/@cocos/creator-programming-quick-pack/lib/quick-pack.js
+@@ -66,8 +66,8 @@ class QuickPack {
+                 const assemblyRecordPathTemp = this._middleware.assemblyRecordPath + '.tmp';
+                 await Promise.all([
+                     this._chunkWriter.persistToTempFiles(),
+-                    (0, fs_utils_1.outputJson)(mainRecordPathTemp, serializedMainRecord, { encoding: 'utf8', spaces: 2 }),
+-                    (0, fs_utils_1.outputJson)(assemblyRecordPathTemp, serializedAssemblyRecord, { encoding: 'utf8', spaces: 2 })
++                    (0, fs_utils_1.outputJson)(mainRecordPathTemp, serializedMainRecord, { encoding: 'utf8' }),
++                    (0, fs_utils_1.outputJson)(assemblyRecordPathTemp, serializedAssemblyRecord, { encoding: 'utf8' })
+                 ]);
+                 // Do renaming
+                 this._chunkWriter.renameTempFiles();
+@@ -379,12 +379,20 @@ class QuickPack {
+         let specifiers;
+         let type;
+         try {
+-            const mod = this._modLo.load(url);
+-            type = mod.type;
+-            ({
+-                source: jsSource,
+-                moduleSpecifiers: specifiers,
+-            } = mod.systemjs(resolver));
++            const precompiled = this._precompiledModuleCache ? this._precompiledModuleCache.get(url.href) : undefined;
++            if (precompiled !== undefined) {
++                jsSource = precompiled.source;
++                specifiers = precompiled.moduleSpecifiers;
++                type = precompiled.type;
++            }
++            else {
++                const mod = this._modLo.load(url);
++                type = mod.type;
++                ({
++                    source: jsSource,
++                    moduleSpecifiers: specifiers,
++                } = mod.systemjs(resolver));
++            }
+             this._logger.debug(`transform url: '${url.href}' costs: ${(performance.now() - prevTime).toFixed(2)} ms`);
+         }
+         catch (err) {
+diff --git a/node_modules/@cocos/creator-programming-quick-pack/lib/utils/chunk-io/writer.js b/node_modules/@cocos/creator-programming-quick-pack/lib/utils/chunk-io/writer.js
+index b1a7dac..2675dab 100644
+--- a/node_modules/@cocos/creator-programming-quick-pack/lib/utils/chunk-io/writer.js
++++ b/node_modules/@cocos/creator-programming-quick-pack/lib/utils/chunk-io/writer.js
+@@ -124,8 +124,8 @@ class ChunkWriter extends base_1.ChunkIOBase {
+     async _writeMapsToTempFiles() {
+         const { importMap, resolutionDetailMap: resolutionDetailMap, } = this._buildMaps(this._importMapPath, this._resolutionDetailMapPath);
+         return Promise.all([
+-            (0, fs_utils_1.outputJson)(this._importMapPathTemp, importMap, { spaces: 2, encoding: 'utf8', }),
+-            (0, fs_utils_1.outputJson)(this._resolutionDetailMapPathTemp, resolutionDetailMap, { spaces: 2, encoding: 'utf8', })
++            (0, fs_utils_1.outputJson)(this._importMapPathTemp, importMap, { encoding: 'utf8', }),
++            (0, fs_utils_1.outputJson)(this._resolutionDetailMapPathTemp, resolutionDetailMap, { encoding: 'utf8', })
+         ]);
+     }
+     _buildMaps(importMapFilePath, resolutionDetailMapFilePath) {

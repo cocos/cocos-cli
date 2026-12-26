@@ -1,3 +1,4 @@
+import { refreshPerfSwitchCache } from '../../base/perf-switches';
 import EventEmitter from 'events';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -7,6 +8,8 @@ import { ModLo } from '@cocos/creator-programming-mod-lo/lib/mod-lo';
 import { ModuleNotFoundError } from '@cocos/creator-programming-mod-lo/lib/resolver/resolve-error';
 import { DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import type AssetDBManager from '../manager/asset-db';
+import { patchAssetDBInfo } from '../manager/asset-db';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 
 const mockCreate = jest.fn();
 const mockUpdateDatabases = jest.fn();
@@ -18,6 +21,7 @@ jest.mock('fs-extra', () => ({
     existsSync: (...args: unknown[]) => mockExistsSync(...args),
 }));
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     AssetActionEnum: { add: 0 },
     create: (...args: unknown[]) => mockCreate(...args),
 }));
@@ -43,7 +47,13 @@ jest.mock('../../base/utils', () => ({
 jest.mock('../asset-config', () => ({ __esModule: true, default: { data: { globList: [] } } }));
 jest.mock('../../scripting', () => ({
     __esModule: true,
-    default: { updateDatabases: (...args: unknown[]) => mockUpdateDatabases(...args) },
+    default: {
+        updateDatabases: (...args: unknown[]) => mockUpdateDatabases(...args),
+        setInitialScriptBuildDeferral: jest.fn(),
+        startEarlyScriptPrecompile: jest.fn(),
+        clearEarlyScriptPrecompile: jest.fn(),
+        compileScripts: jest.fn(),
+    },
 }));
 jest.mock('../utils', () => ({}));
 
@@ -80,6 +90,9 @@ describe('AssetDB startup scripting domains', () => {
     });
 
     beforeEach(() => {
+        process.env.COCOS_PERF_DISTRIBUTED_IMPORT = '0';
+        process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = '0';
+        refreshPerfSwitchCache();
         jest.spyOn(console, 'debug').mockImplementation(() => {});
         jest.spyOn(console, 'error').mockImplementation(() => {});
         jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -165,6 +178,7 @@ describe('AssetDB startup scripting domains', () => {
         jest.clearAllMocks();
     });
 
+    afterEach(() => { delete process.env.COCOS_PERF_DISTRIBUTED_IMPORT; delete process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT; refreshPerfSwitchCache(); });
     afterAll(() => {
         expect(dirname(fixture)).toBe(realpathSync(tmpdir()));
         expect(basename(fixture)).toMatch(/^asset-db-startup-/);
@@ -461,5 +475,111 @@ describe('AssetDB startup scripting domains', () => {
         await manager.start();
         expect(() => resolver.resolve('../i18n/DoesNotExist', pathToFileURL(join(roots.assets, 'Entry.ts'))))
             .toThrow(ModuleNotFoundError);
+    });
+
+    describe('parallel initial DB startup switch', () => {
+        function runWithSwitch(enabled: boolean) {
+            process.env.COCOS_PERF_PARALLEL_DB_STARTUP = enabled ? '1' : '0';
+            refreshPerfSwitchCache();
+            expect(isPerfSwitchEnabled('parallelDbStartup')).toBe(enabled);
+            const proto = Object.getPrototypeOf(manager);
+            const inst: any = Object.create(proto);
+            inst.assetDBInfo = { a: { name: 'a' }, b: { name: 'b' }, c: { name: 'c' } };
+            const starts: string[] = [];
+            const finishes: string[] = [];
+            const readyEvents: string[] = [];
+            const gates = { a: [] as Array<() => void>, b: [] as Array<() => void>, c: [] as Array<() => void> };
+            inst.emit = (ev: string, info: { name: string }) => { if (ev === 'assets:db-ready') readyEvents.push(info.name); };
+            inst._startDB = jest.fn(async (name: string) => {
+                starts.push(name);
+                await new Promise<void>(resolve => gates[name as 'a'].push(resolve));
+                finishes.push(name);
+            });
+            const p = (inst as any)._startDirectly(['a', 'b', 'c']);
+            return { p, starts, finishes, readyEvents, gates };
+        }
+
+        afterEach(() => { delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP; delete process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY; });
+        refreshPerfSwitchCache();
+
+        it('sets importConcurrency from highImportConcurrency and importConcurrency16 switches', () => {
+            const savedHigh = process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY;
+            const savedIc16 = process.env.COCOS_PERF_IMPORT_CONCURRENCY_16;
+            const savedFastDist = process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT;
+            process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = '0';
+            const info = { name: 'x', target: '/tmp/x', temp: '/tmp/x-temp', library: '/tmp/x-lib', readonly: false, visible: true };
+            try {
+                process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '1';
+                process.env.COCOS_PERF_IMPORT_CONCURRENCY_16 = '0';
+                refreshPerfSwitchCache();
+                expect(patchAssetDBInfo(info).importConcurrency).toBe(12);
+
+                process.env.COCOS_PERF_IMPORT_CONCURRENCY_16 = '1';
+                refreshPerfSwitchCache();
+                expect(patchAssetDBInfo(info).importConcurrency).toBe(16);
+
+                process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = '0';
+                process.env.COCOS_PERF_IMPORT_CONCURRENCY_16 = '1';
+                refreshPerfSwitchCache();
+                expect(patchAssetDBInfo(info).importConcurrency).toBe(5);
+
+                delete process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY;
+                delete process.env.COCOS_PERF_IMPORT_CONCURRENCY_16;
+                refreshPerfSwitchCache();
+                expect(isPerfSwitchEnabled('importConcurrency16')).toBe(true);
+
+                process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = '1';
+                refreshPerfSwitchCache();
+                expect(patchAssetDBInfo(info).importConcurrency).toBe(256);
+                process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = '0';
+                refreshPerfSwitchCache();
+            } finally {
+                if (savedHigh === undefined) delete process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY;
+                else process.env.COCOS_PERF_HIGH_IMPORT_CONCURRENCY = savedHigh;
+                if (savedIc16 === undefined) delete process.env.COCOS_PERF_IMPORT_CONCURRENCY_16;
+                else process.env.COCOS_PERF_IMPORT_CONCURRENCY_16 = savedIc16;
+                if (savedFastDist === undefined) delete process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT;
+                else process.env.COCOS_PERF_FAST_DISTRIBUTED_IMPORT = savedFastDist;
+                refreshPerfSwitchCache();
+            }
+        });
+
+        it('defaults to on in central governance (re-verified in Wave 46)', () => {
+            delete process.env.COCOS_PERF_PARALLEL_DB_STARTUP;
+            refreshPerfSwitchCache();
+            expect(isPerfSwitchEnabled('parallelDbStartup')).toBe(true);
+        });
+
+        it('starts databases sequentially when switch is off', async () => {
+            const { p, starts, gates, readyEvents } = runWithSwitch(false);
+            await Promise.resolve();
+            expect(starts).toEqual(['a']);
+            gates.a.shift()!();
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(starts).toEqual(['a', 'b']);
+            gates.b.shift()!();
+            await Promise.resolve();
+            await Promise.resolve();
+            gates.c.shift()!();
+            await p;
+            expect(readyEvents).toEqual(['a', 'b', 'c']);
+        });
+
+        it('starts all databases concurrently when switch is on and emits ready per DB', async () => {
+            const { p, starts, gates, readyEvents } = runWithSwitch(true);
+            await Promise.resolve();
+            expect(starts).toEqual(['a', 'b', 'c']);
+            gates.c.shift()!();
+            await Promise.resolve();
+            await Promise.resolve();
+            gates.a.shift()!();
+            await Promise.resolve();
+            await Promise.resolve();
+            gates.b.shift()!();
+            await p;
+            expect([...readyEvents].sort()).toEqual(['a', 'b', 'c']);
+            expect(readyEvents[0]).toBe('c');
+        });
     });
 });

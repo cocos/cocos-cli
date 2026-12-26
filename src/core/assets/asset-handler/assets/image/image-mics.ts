@@ -9,11 +9,32 @@ import PSD from 'psd.js';
 import Sharp from 'sharp';
 import { GlobalPaths } from '../../../../../global';
 import utils from '../../../../base/utils';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
+import { installWasmPngFilter } from '../utils/wasm-png-filter';
+import { noteFsDirEntryCacheCreated } from '@cocos/asset-db';
+
+installWasmPngFilter();
 
 export async function convertTGA(data: Buffer): Promise<{ extName: string; data: Buffer }> {
-    const tga = new TGA();
+    const tga = new TGA() as unknown as {
+        load(buf: Buffer): void;
+        header: { width: number; height: number };
+        getImageData(out: { width: number; height: number; data: Uint8ClampedArray }): { width: number; height: number; data: Uint8ClampedArray };
+    };
     tga.load(data);
-    const imageData = tga.getImageData();
+    const width = tga.header.width;
+    const height = tga.header.height;
+    const imageData = tga.getImageData({ width, height, data: new Uint8ClampedArray(width * height * 4) });
+    if (isPerfSwitchEnabled('sharpTgaEncode')) {
+        try {
+            const pngData = await Sharp(Buffer.from(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength), {
+                raw: { width, height, channels: 4 },
+            }).png({ compressionLevel: 1, adaptiveFiltering: false }).toBuffer();
+            return { extName: '.png', data: pngData };
+        } catch (err) {
+            console.warn(`[sharp-tga] sharp PNG encode failed, falling back to pngjs: ${(err as Error)?.message || err}`);
+        }
+    }
     const png = new PNG({ width: imageData.width, height: imageData.height });
     png.data = Buffer.from(imageData.data);
     return await savePNGObject(png);
@@ -23,6 +44,7 @@ export async function convertImageToHDR(file: string, uuid: string, temp: string
     // const output = join(temp, uuid + '.hdr');
     const output = join(temp, uuid + '.hdr');
     ensureDirSync(dirname(output));
+    noteFsDirEntryCacheCreated(temp);
 
     // https://github.com/ImageMagick/ImageMagick
     let convertTool = join(GlobalPaths.staticDir, 'tools/mali_darwin/convert');
@@ -93,13 +115,15 @@ export async function convertHDROrEXR(extName: string, source: string, uuid: str
     console.debug(`Start to convert asset {asset[${uuid}](${uuid})}`);
     const dist = join(temp, uuid);
     ensureDirSync(temp);
+    noteFsDirEntryCacheCreated(temp);
     if (extName === '.hdr') {
         return await convertWithCmft(source, dist);
     } else if (extName === '.exr') {
         // 先尝试使用 cmft
         try {
             return await convertWithCmft(source, dist, '_withexr');
-        } catch (ignored) {
+        } catch (err) {
+            console.warn(`[image-mics] cmft direct EXR conversion failed, falling back to HDR conversion first: ${(err as Error)?.message || err}`);
             // 如果使用 cmft 直接转失败，则先转 hdr 再使用 cmft 处理
             const res = await convertImageToHDR(source, uuid, temp);
             return await convertWithCmft(res.source, dist);
@@ -112,6 +136,7 @@ export async function convertHDR(source: string, uuid: string, temp: string) {
     console.debug(`Start to convert asset {asset[${uuid}](${uuid})}`);
     const dist = join(temp, uuid);
     ensureDirSync(temp);
+    noteFsDirEntryCacheCreated(temp);
     return await convertWithCmft(source, dist);
 }
 

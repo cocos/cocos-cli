@@ -26,7 +26,13 @@ export interface IEffectInfo {
     dependencies: string[];
 }
 
+export interface IBuildEffectSyncHooks {
+    prepareSync?: () => void;
+    runSyncInTurn?: <T>(task: () => T) => Promise<T>;
+}
+
 export function buildEffect(name: string, content: string): IEffectInfo;
+export function buildEffectWithLinkPool(name: string, content: string, syncHooks?: IBuildEffectSyncHooks): Promise<IEffectInfo>;
 
 export interface IEffectStripOptions {
     glsl1: boolean;

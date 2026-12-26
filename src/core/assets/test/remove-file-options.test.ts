@@ -3,6 +3,7 @@ export {};
 const mockRemoveAssetSource = jest.fn();
 
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     Asset: class {},
     VirtualAsset: class {},
     queryUUID: jest.fn(),
