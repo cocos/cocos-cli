@@ -48,10 +48,10 @@ describe('vooyaMetaFs batch .meta optimization (Wave 119)', () => {
         return full;
     }
 
-    it('switch defaults to false and falsy env values disable it', () => {
+    it('switch defaults to true after Wave 119 default-on commit and falsy env values disable it', () => {
         expect(PERF_SWITCH_DEFINITIONS.vooyaMetaFs.key).toBe('COCOS_PERF_VOOYA_META_FS');
-        expect(PERF_SWITCH_DEFINITIONS.vooyaMetaFs.defaultEnabled).toBe(false);
-        expect(VOOYA_META_FS_DEFAULT).toBe(false);
+        expect(PERF_SWITCH_DEFINITIONS.vooyaMetaFs.defaultEnabled).toBe(true);
+        expect(VOOYA_META_FS_DEFAULT).toBe(true);
 
         for (const v of ['0', 'false', 'off', 'no', 'NO']) {
             process.env[ENV_KEY] = v;

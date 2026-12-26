@@ -10,12 +10,17 @@ import {
 
 describe('lazyUuidIndexBoundedConcurrency switch and bounded index builder', () => {
     const envKey = 'COCOS_PERF_LAZY_UUID_INDEX_BOUNDED_CONCURRENCY';
+    const vooyaEnvKey = 'COCOS_PERF_VOOYA_META_FS';
     let savedEnv: string | undefined;
+    let savedVooyaEnv: string | undefined;
     let tmpDir: string;
 
     beforeEach(() => {
         savedEnv = process.env[envKey];
+        savedVooyaEnv = process.env[vooyaEnvKey];
         delete process.env[envKey];
+        // 本套件通过 mock fs.promises.readFile 验证 Node 路径并发度，固定关闭正交的 vooya 原生读取开关
+        process.env[vooyaEnvKey] = '0';
         refreshPerfSwitchCache();
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w113-lazy-bounded-'));
     });
@@ -23,6 +28,8 @@ describe('lazyUuidIndexBoundedConcurrency switch and bounded index builder', () 
     afterEach(() => {
         if (savedEnv === undefined) delete process.env[envKey];
         else process.env[envKey] = savedEnv;
+        if (savedVooyaEnv === undefined) delete process.env[vooyaEnvKey];
+        else process.env[vooyaEnvKey] = savedVooyaEnv;
         refreshPerfSwitchCache();
         jest.restoreAllMocks();
         try {

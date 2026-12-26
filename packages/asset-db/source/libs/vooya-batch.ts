@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 const { createRequire } = require('module') as { createRequire: (filename: string) => NodeRequire };
 
-export const VOOYA_META_FS_DEFAULT = false;
+export const VOOYA_META_FS_DEFAULT = true;
 const VOOYA_META_FS_KEY = 'COCOS_PERF_VOOYA_META_FS';
 const VOOYA_FALSY = ['0', 'false', 'off', 'no'];
 const VOOYA_NODE_BASENAME = 'vooya-fs.win32-x64-msvc.node';
