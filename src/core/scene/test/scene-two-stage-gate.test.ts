@@ -264,11 +264,15 @@ describe('sceneTwoStageGate switch and two-stage scene prewarm orchestration', (
         expect(packOrder).toContain('scene');
     });
 
-    it('stageOneScriptsLongWait defaults to false and honors falsy/truthy values with cache refresh', () => {
+    it('stageOneScriptsLongWait defaults to true after Wave 115 default-on commit and honors falsy/truthy values with cache refresh', () => {
+        expect(isPerfSwitchEnabled('stageOneScriptsLongWait')).toBe(true);
+        expect(require('../../launcher').getStageOneScriptsBudgetMs()).toBe(20000);
+        process.env[longWaitKey] = '0';
+        expect(isPerfSwitchEnabled('stageOneScriptsLongWait')).toBe(true);
+        refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('stageOneScriptsLongWait')).toBe(false);
         expect(require('../../launcher').getStageOneScriptsBudgetMs()).toBe(8000);
         process.env[longWaitKey] = '1';
-        expect(isPerfSwitchEnabled('stageOneScriptsLongWait')).toBe(false);
         refreshPerfSwitchCache();
         expect(isPerfSwitchEnabled('stageOneScriptsLongWait')).toBe(true);
         expect(require('../../launcher').getStageOneScriptsBudgetMs()).toBe(20000);
