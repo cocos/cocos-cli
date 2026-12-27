@@ -17,9 +17,10 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  * COCOS_TOKEN_URL naming it: a sign-in with the registered client id below, and the service's refusal of
  * an authorization request without a challenge and of a token request whose verifier is missing or wrong.
  *
- * 待确认 / TO CONFIRM: the default service address and the endpoint paths below come from the examples of
- * the service's protocol. No production deployment answers under them yet. Until one does, `cocos auth`
- * needs COCOS_AUTH_URL, and COCOS_TOKEN_URL where the token endpoint is on another host.
+ * The SUD login page is https://auth.sud.tech; FAT is https://fat-auth.sud.tech and DEV is
+ * https://dev-auth.sud.tech. Those pages are not the OAuth endpoints: authorization is under
+ * /api/open/oauth2/authorize, and FAT / DEV exchange the token on the CLI host. COCOS_AUTH_URL may
+ * name the login page or that OAuth prefix. COCOS_TOKEN_URL overrides the token host.
  *
  * A service that publishes its metadata (RFC 8414) is taken at its word instead of the paths below: its
  * endpoints and its issuer, which the callback is then checked against (RFC 9207).
@@ -58,6 +59,49 @@ export const TOKEN_EXCHANGE_TIMEOUT_MS = 30_000;
 export const OAUTH_ENDPOINTS = {
     auth: 'https://auth.sud.tech',
 };
+
+/** The SUD OAuth endpoints sit under this prefix of the login-page host. */
+const SUD_OAUTH_PREFIX = '/api/open/oauth2';
+
+/**
+ * Token bases for the SUD login hosts whose token endpoint is on another host.
+ * Production's token host is not published, so that login host keeps the token under its own prefix.
+ */
+const SUD_TOKEN_BASE: Record<string, string> = {
+    'https://fat-auth.sud.tech': 'https://fat-openpaas-cli.s00.tech/api/open/oauth2',
+    'https://dev-auth.sud.tech': 'https://dev-openpaas-cli.s00.tech/api/open/oauth2',
+};
+
+const SUD_LOGIN_ORIGINS = new Set([
+    OAUTH_ENDPOINTS.auth,
+    'https://fat-auth.sud.tech',
+    'https://dev-auth.sud.tech',
+]);
+
+/**
+ * The OAuth bases of a SUD login-page address, or of that address already written with the OAuth prefix.
+ * Any other path is left as the caller wrote it.
+ */
+export function sudOauthBases(issuer: string): { authorizationBase: string; tokenBase: string } | undefined {
+    let url: URL;
+    try {
+        url = new URL(trimSlash(issuer));
+    } catch {
+        return undefined;
+    }
+    if (!SUD_LOGIN_ORIGINS.has(url.origin)) {
+        return undefined;
+    }
+    const path = trimSlash(url.pathname);
+    if (path && path !== SUD_OAUTH_PREFIX) {
+        return undefined;
+    }
+    const authorizationBase = `${url.origin}${SUD_OAUTH_PREFIX}`;
+    return {
+        authorizationBase,
+        tokenBase: SUD_TOKEN_BASE[url.origin] ?? authorizationBase,
+    };
+}
 
 /**
  * The issuer identifier of the service: the authorization address as it is configured. What the service
@@ -108,7 +152,15 @@ export async function resolveEndpoints(
     if (!metadata) {
         // No metadata, or none that could be read this time. The service is still the one configured,
         // so a callback that names another issuer is refused; one that names none is how such a service answers.
-        return { authorizationEndpoint: `${trimSlash(issuer)}${OAUTH_PATHS.authorize}`, tokenEndpoint, issuer, issuerRequired: false };
+        const sud = sudOauthBases(issuer);
+        const authorizationEndpoint = sud
+            ? `${sud.authorizationBase}${OAUTH_PATHS.authorize}`
+            : `${trimSlash(issuer)}${OAUTH_PATHS.authorize}`;
+        // COCOS_TOKEN_URL is the user's word. Without it a SUD login host uses the documented token host.
+        const resolvedToken = (env.COCOS_TOKEN_URL?.trim() || !sud)
+            ? tokenEndpoint
+            : `${sud.tokenBase}${OAUTH_PATHS.token}`;
+        return { authorizationEndpoint, tokenEndpoint: resolvedToken, issuer, issuerRequired: false };
     }
     return {
         authorizationEndpoint: metadata.authorizationEndpoint,

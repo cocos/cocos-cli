@@ -19,6 +19,7 @@ import {
     resolveIssuer,
     resolveTokenUrl,
     sessionClientId,
+    sudOauthBases,
     startLogin,
     windowsBrowserLaunch,
     writeSession,
@@ -326,7 +327,7 @@ describe('oauth login', () => {
                 timeoutMs: 5000,
                 log: (line) => lines.push(line),
                 fetchImpl: withoutMetadata(async (input, init) => {
-                    expect(String(input)).toBe(`${OAUTH_ENDPOINTS.auth}/token`);
+                    expect(String(input)).toBe(`${OAUTH_ENDPOINTS.auth}/api/open/oauth2/token`);
                     expect(init?.method).toBe('POST');
                     expect(init?.redirect).toBe('error');
                     expect(new Headers(init?.headers).get('content-type')).toBe('application/x-www-form-urlencoded');
@@ -645,6 +646,47 @@ describe('oauth login with a service that publishes metadata', () => {
             authorizationEndpoint: 'https://auth.example.test/authorize',
             issuer: 'https://auth.example.test',
         });
+    });
+
+    it('opens the SUD OAuth path when the address is the login page', async () => {
+        const none = withoutMetadata(async () => {
+            throw new Error('only metadata is asked for here');
+        });
+        expect(sudOauthBases('https://fat-auth.sud.tech')).toEqual({
+            authorizationBase: 'https://fat-auth.sud.tech/api/open/oauth2',
+            tokenBase: 'https://fat-openpaas-cli.s00.tech/api/open/oauth2',
+        });
+        expect(await resolveEndpoints({ COCOS_AUTH_URL: 'https://fat-auth.sud.tech' } as NodeJS.ProcessEnv, none)).toEqual({
+            authorizationEndpoint: 'https://fat-auth.sud.tech/api/open/oauth2/authorize',
+            tokenEndpoint: 'https://fat-openpaas-cli.s00.tech/api/open/oauth2/token',
+            issuer: 'https://fat-auth.sud.tech',
+            issuerRequired: false,
+        });
+        expect(await resolveEndpoints({ COCOS_AUTH_URL: 'https://fat-auth.sud.tech/api/open/oauth2/' } as NodeJS.ProcessEnv, none)).toEqual({
+            authorizationEndpoint: 'https://fat-auth.sud.tech/api/open/oauth2/authorize',
+            tokenEndpoint: 'https://fat-openpaas-cli.s00.tech/api/open/oauth2/token',
+            issuer: 'https://fat-auth.sud.tech/api/open/oauth2/',
+            issuerRequired: false,
+        });
+        expect(await resolveEndpoints({
+            COCOS_AUTH_URL: 'https://fat-auth.sud.tech',
+            COCOS_TOKEN_URL: 'https://token.example.test/oauth',
+        } as NodeJS.ProcessEnv, none)).toMatchObject({
+            authorizationEndpoint: 'https://fat-auth.sud.tech/api/open/oauth2/authorize',
+            tokenEndpoint: 'https://token.example.test/oauth/token',
+        });
+        expect(await resolveEndpoints({ COCOS_AUTH_URL: 'https://dev-auth.sud.tech' } as NodeJS.ProcessEnv, none)).toMatchObject({
+            authorizationEndpoint: 'https://dev-auth.sud.tech/api/open/oauth2/authorize',
+            tokenEndpoint: 'https://dev-openpaas-cli.s00.tech/api/open/oauth2/token',
+        });
+        expect(await resolveEndpoints({} as NodeJS.ProcessEnv, none)).toEqual({
+            authorizationEndpoint: 'https://auth.sud.tech/api/open/oauth2/authorize',
+            tokenEndpoint: 'https://auth.sud.tech/api/open/oauth2/token',
+            issuer: 'https://auth.sud.tech',
+            issuerRequired: false,
+        });
+        expect(sudOauthBases('https://auth.example.test')).toBeUndefined();
+        expect(sudOauthBases('https://fat-auth.sud.tech/oauth')).toBeUndefined();
     });
 
     it('checks both addresses before it asks the network for anything', async () => {
