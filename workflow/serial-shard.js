@@ -2,6 +2,7 @@
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const durations = require('./serial-durations.json');
+const isolated = new Set(require('./ci-isolated-tests.json'));
 
 const root = path.resolve(__dirname, '..');
 const DEFAULT_SECONDS = 2;
@@ -40,9 +41,10 @@ function assignSerialShards(files, total) {
     }));
 }
 
-function serialShardFiles(shard, files = listSerialTests()) {
+function serialShardFiles(shard, files = listSerialTests(), excludeIsolated = false) {
     const { index, total } = parseShard(shard);
-    return assignSerialShards(files, total)[index - 1].files;
+    const pool = excludeIsolated ? files.filter(file => !isolated.has(file)) : files;
+    return assignSerialShards(pool, total)[index - 1].files;
 }
 
 if (require.main === module) {
@@ -55,4 +57,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { assignSerialShards, listSerialTests, parseShard, serialShardFiles, weight };
+module.exports = { assignSerialShards, isolated, listSerialTests, parseShard, serialShardFiles, weight };

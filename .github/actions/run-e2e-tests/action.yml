@@ -10,6 +10,10 @@ inputs:
     description: '是否以 debug 模式运行 E2E 测试（使用 npm run test:e2e:debug）'
     required: false
     default: 'false'
+  jest-args:
+    description: 'Extra Jest arguments forwarded to the E2E runner'
+    required: false
+    default: ''
 
 outputs:
   report_exists:
@@ -39,7 +43,7 @@ runs:
           npm run test:e2e:debug
         else
           echo "Running E2E tests in normal mode..."
-          npm run test:e2e
+          npm run test:e2e -- ${{ inputs.jest-args }}
         fi
     
     - name: Archive E2E logs

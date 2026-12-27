@@ -17,6 +17,9 @@ inputs:
   build-profile:
     description: full prepares engine compile, CLI, and tools; dts prepares engine declarations and TypeScript outputs only
     default: 'full'
+  test-engine-selection:
+    description: Run engine selection checks after setup
+    default: 'true'
 
 runs:
   using: 'composite'
@@ -45,15 +48,42 @@ runs:
         path: static/tools
         key: tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.MINIMAL_DOWNLOAD_TOOLS || 'false' }}-${{ hashFiles('workflow/download-tools.js') }}
 
+    - name: Restore CLI dependencies
+      id: cli-deps-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: node_modules
+        key: cli-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.npm-config.outputs.node }}-${{ hashFiles('package-lock.json') }}
+
+    - name: Check restored CLI dependencies
+      id: cli-deps-ready
+      if: steps.cli-deps-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if node workflow/cli-deps-ready.js; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Cached CLI dependencies need a reinstall."
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Install node-gyp
       shell: bash
       run: npm i -g node-gyp
 
     - name: Install dependencies
+      if: steps.cli-deps-ready.outputs.ready != 'true'
       shell: bash
       env:
         COCOS_SKIP_POSTINSTALL_PREPARE: 'true'
       run: npm ci
+
+    - name: Save CLI dependencies
+      if: steps.cli-deps-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: node_modules
+        key: ${{ steps.cli-deps-cache.outputs.cache-primary-key }}
 
     - name: Save npm downloads
       if: steps.npm-cache.outputs.cache-hit != 'true'
@@ -123,9 +153,34 @@ runs:
         path: packages/engine
         key: ${{ steps.engine-source-cache.outputs.cache-primary-key }}
 
+    - name: Restore CLI build outputs
+      id: cli-build-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          dist
+          packages/asset-db/dist
+          packages/engine-compiler/dist
+          src/core/builder/platforms/*/dist
+        key: cli-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.npm-config.outputs.node }}-${{ inputs.build-profile }}-${{ hashFiles('src/**', 'tsconfig.json', 'package.json', 'package-lock.json', 'workflow/**', 'packages/asset-db/**', 'packages/engine-compiler/**') }}
+
+    - name: Check restored CLI build outputs
+      id: cli-build-ready
+      if: steps.cli-build-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if node workflow/cli-build-ready.js; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Cached CLI build outputs need a rebuild."
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Build TypeScript declarations for DTS checks
       if: inputs.prepare-engine-source == 'true' && inputs.build-profile == 'dts'
       shell: bash
+      env:
+        COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
       run: |
         npm run build:asset-db
         node workflow/prepare-dts.js
@@ -170,6 +225,7 @@ runs:
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+        COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
       run: npm run setup:dev -- --force
 
     - name: Prepare engine and CLI without generating DTS
@@ -177,6 +233,7 @@ runs:
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+        COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
       run: npm run setup:dev -- --force --skip-dts
 
     - name: Prepare CLI with precompiled engine
@@ -184,6 +241,7 @@ runs:
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+        COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
       run: |
         # The CLI also ships the compiler itself. Only skip its two QuickCompiler invocations.
         node node_modules/typescript/bin/tsc -p packages/engine-compiler
@@ -195,11 +253,23 @@ runs:
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+        COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
       run: |
         # The CLI also ships the compiler itself. Only skip its two QuickCompiler invocations.
         node node_modules/typescript/bin/tsc -p packages/engine-compiler
         node .github/actions/setup-env/restore-engine-adapters.cjs
         npm run setup:cli -- --force --skip-dts
+
+    - name: Save CLI build outputs
+      if: steps.cli-build-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          dist
+          packages/asset-db/dist
+          packages/engine-compiler/dist
+          src/core/builder/platforms/*/dist
+        key: ${{ steps.cli-build-cache.outputs.cache-primary-key }}
 
     - name: Save engine compilation
       if: steps.engine-inputs.outputs.revision != '' && steps.engine-cache.outputs.cache-hit != 'true'
@@ -221,7 +291,7 @@ runs:
       run: npm run build:asset-db
 
     - name: Test engine selection
-      if: inputs.build-profile != 'dts'
+      if: inputs.build-profile != 'dts' && inputs.test-engine-selection == 'true'
       shell: bash
       run: |
         npm run test:engine-selection

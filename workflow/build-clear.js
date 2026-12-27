@@ -1,3 +1,6 @@
 const fse = require('fs-extra');
 const path = require('path');
-(async () => await fse.emptyDir(path.join(__dirname, '..', 'dist')))();
+(async () => {
+    if (process.env.COCOS_KEEP_DIST === 'true') return;
+    await fse.emptyDir(path.join(__dirname, '..', 'dist'));
+})();

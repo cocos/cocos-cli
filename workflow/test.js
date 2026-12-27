@@ -33,8 +33,10 @@ function parseSerialShard(args) {
 
 function createPlan(rawArgs) {
     const serialOnly = rawArgs.includes('--serial-only');
-    const withoutSerialOnly = rawArgs.filter(arg => arg !== '--serial-only');
+    const excludeIsolated = rawArgs.includes('--exclude-isolated');
+    const withoutSerialOnly = rawArgs.filter(arg => arg !== '--serial-only' && arg !== '--exclude-isolated');
     const { args, shard } = parseSerialShard(withoutSerialOnly);
+    if (excludeIsolated && !shard) throw new Error('--exclude-isolated requires --serial-shard.');
     if (args.some(arg => /^(--config|--projects|--selectProjects|--ignoreProjects|--filter|--testMatch|--testRegex|--rootDir|-c)(=|$)/.test(arg))) {
         throw new Error('Custom Jest configurations/projects/filters require a direct Jest invocation (npx jest).');
     }
@@ -44,7 +46,7 @@ function createPlan(rawArgs) {
         return [{ name: 'all (serial)', args: [...withoutWorkers(args), '--config', 'jest.config.ts', '--runInBand'] }];
     }
     const serialArgs = [...withoutWorkers(args), '--config', 'jest.serial.config.ts', '--runInBand', '--passWithNoTests'];
-    const serial = { name: shard ? `serial ${shard}` : 'serial', args: serialArgs, shard };
+    const serial = { name: shard ? `serial ${shard}` : 'serial', args: serialArgs, shard, excludeIsolated };
     if (serialOnly) return [serial];
     return [
         { name: 'parallel', args: [...args, '--config', 'jest.parallel.config.ts', '--passWithNoTests'] },
@@ -78,7 +80,7 @@ function run(args, spawn = spawnSync) {
     for (const group of plan) {
         console.log(`[unit] ${group.name}`);
         const startedAt = Date.now();
-        const jestArgs = group.shard ? [...group.args, ...serialShardFiles(group.shard)] : group.args;
+        const jestArgs = group.shard ? [...group.args, ...serialShardFiles(group.shard, undefined, group.excludeIsolated)] : group.args;
         const result = spawn(process.execPath, [require.resolve('jest/bin/jest'), ...jestArgs], {
             cwd: root,
             stdio: 'inherit',

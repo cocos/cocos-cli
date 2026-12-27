@@ -147,11 +147,11 @@ test('CI restores downloads before installation and caches tools after successfu
     const preparesEngineSource = "inputs.prepare-engine-source == 'true'";
     assert.equal(action.inputs['prepare-engine-source'].default, 'true');
     assert.equal(steps[build].env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
-    assert.equal(steps[install].if, undefined);
+    assert.equal(steps[install].if, "steps.cli-deps-ready.outputs.ready != 'true'");
     assert.equal(steps[build].if, `${preparesEngineSource} && inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts == 'true'`);
-    for (const id of ['npm-cache', 'tools-cache']) {
+    for (const id of ['npm-cache', 'tools-cache', 'cli-deps-cache']) {
         const restore = steps.findIndex(step => step.id === id);
-        const save = steps.findIndex(step => step.uses === 'actions/cache/save@v4' && step.with.key.includes(id));
+        const save = steps.findIndex(step => step.uses === 'actions/cache/save@v4' && step.with.key.includes(id === 'cli-deps-cache' ? 'cli-deps-cache' : id));
         assert.ok(restore >= 0 && restore < install);
         assert.ok(save > (id === 'tools-cache' ? build : install));
         assert.equal(steps[save].with.path, steps[restore].with.path);
@@ -244,8 +244,8 @@ test('engine source cache restores before fetch and saves after dependency insta
 
 test('PR Test splits serial unit files across three shards', () => {
     const workflow = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/workflows/pr-test.yml'), 'utf8'));
-    const first = workflow.jobs['pr-test'].steps.find(step => step.run === 'npm run test:quiet -- --serial-shard=1/3');
-    const rest = workflow.jobs['pr-test-serial'].steps.find(step => step.run === 'npm run test:quiet -- --serial-only --serial-shard=${{ matrix.shard }}/3');
+    const first = workflow.jobs['pr-test'].steps.find(step => step.run === 'npm run test:quiet -- --serial-shard=1/3 --exclude-isolated');
+    const rest = workflow.jobs['pr-test-serial'].steps.find(step => step.run === 'npm run test:quiet -- --serial-only --serial-shard=${{ matrix.shard }}/3 --exclude-isolated');
     assert.ok(first);
     assert.ok(rest);
     assert.deepEqual(workflow.jobs['pr-test-serial'].strategy.matrix.os, ['windows-2022', 'macos-latest']);
@@ -264,6 +264,12 @@ test('PR Test splits serial unit files across three shards', () => {
     assert.equal(e2e.steps.find(step => step.uses === './.github/actions/setup-env').with['run-workflow-tests'], 'false');
     assert.ok(e2e.steps.some(step => step.name === 'Run E2E tests'));
     assert.ok(e2e.steps.some(step => step.name === 'Check E2E coverage'));
+    assert.equal(e2e.steps.find(step => step.name === 'Run E2E tests').with['jest-args'], '--testPathIgnorePatterns=builder.e2e');
+    const builder = workflow.jobs['pr-test-e2e-builder'];
+    assert.equal(builder.steps.find(step => step.name === 'Run E2E tests').with['jest-args'], '--testPathPattern=builder.e2e');
+    assert.ok(workflow.jobs['pr-test-agent-install'].steps.some(step => step.run?.includes('tests/agent-install-contracts.test.ts')));
+    assert.ok(workflow.jobs['pr-test-checks'].steps.some(step => step.run === 'npm run test:cli-components' || step.run?.includes('npm run test:cli-components')));
+    assert.equal(workflow.jobs['pr-test'].steps.some(step => step.run?.includes('test:cli-components')), false);
 });
 
 test('PR checks skip documentation-only changes without dropping DTS verification', () => {

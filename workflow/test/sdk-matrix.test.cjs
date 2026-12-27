@@ -391,6 +391,7 @@ test('PR tests prepare once per platform and run unit beside E2E', () => {
     assert.equal(e2e.steps.filter(step => step.name === 'Setup environment').length, 1);
     assert(e2e.steps.some(step => step.name === 'Run E2E tests'));
     assert(e2e.steps.some(step => step.name === 'Check E2E coverage'));
+    assert(workflow.jobs['pr-test-e2e-builder'].steps.some(step => step.name === 'Run E2E tests'));
 });
 
 test('source shard enables prepared SDK caching without skipping full verification', () => {

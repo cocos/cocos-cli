@@ -18,14 +18,17 @@ assert.equal(new Set(parallelFiles).size, parallelFiles.length, 'Duplicate allow
 assert.deepEqual(new Set(parallel), new Set(parallelFiles.map(file => path.resolve(root, file))), 'Stale/undiscoverable allowlist entries');
 assert.equal(parallel.filter(file => serial.includes(file)).length, 0, 'Test groups overlap');
 assert.deepEqual(new Set([...parallel, ...serial]), new Set(all), 'Test groups must cover the original suite');
-const { assignSerialShards } = require('./serial-shard');
+const { assignSerialShards, isolated } = require('./serial-shard');
 const serialRelative = serial.map(file => path.relative(root, file).split(path.sep).join('/'));
-const shards = assignSerialShards(serialRelative, 3);
+for (const file of isolated) {
+    assert.ok(serialRelative.includes(file), `Isolated test is missing from the serial suite: ${file}`);
+}
+const shards = assignSerialShards(serialRelative.filter(file => !isolated.has(file)), 3);
 for (let index = 0; index < shards.length; index++) {
     for (let other = index + 1; other < shards.length; other++) {
         assert.equal(shards[index].files.filter(file => shards[other].files.includes(file)).length, 0, 'Serial shards overlap');
     }
 }
-assert.deepEqual(new Set(shards.flatMap(shard => shard.files)), new Set(serialRelative), 'Serial shards must cover the serial suite');
+assert.deepEqual(new Set(shards.flatMap(shard => shard.files)), new Set(serialRelative.filter(file => !isolated.has(file))), 'Serial shards must cover the serial suite');
 console.log(`Test groups verified: ${all.length} total = ${parallel.length} parallel + ${serial.length} serial`);
 console.log(`Serial shards verified: ${shards.map(shard => shard.files.length).join('+')} files, ${shards.map(shard => shard.seconds + 's').join('/')} estimated`);
