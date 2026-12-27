@@ -141,7 +141,7 @@ jobs:
 
       - name: Run unit tests
         id: unit-tests
-        run: npm run test:quiet
+        run: npm run test:quiet -- --serial-shard=1/2
 
       - name: Save Jest cache
         if: steps.jest-cache.outputs.cache-hit != 'true'
@@ -168,3 +168,53 @@ jobs:
         uses: ./.github/actions/check-e2e-coverage
         with:
           report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
+
+  pr-test-serial:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-latest]
+
+    runs-on: ${{matrix.os}}
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup environment
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Restore Jest cache
+        id: jest-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/jest
+          key: jest-v1-${{ runner.os }}-${{ runner.arch }}-node22.17.0-${{ hashFiles('package-lock.json', 'repo.json', 'jest*.ts', 'tsconfig*.json') }}-${{ github.sha }}
+          restore-keys: |
+            jest-v1-${{ runner.os }}-${{ runner.arch }}-node22.17.0-${{ hashFiles('package-lock.json', 'repo.json', 'jest*.ts', 'tsconfig*.json') }}-
+      - name: Run serial unit tests
+        run: npm run test:quiet -- --serial-only --serial-shard=2/2
+      - name: Save Jest cache
+        if: steps.jest-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/jest
+          key: ${{ steps.jest-cache.outputs.cache-primary-key }}

@@ -36,6 +36,8 @@ jobs:
         uses: ./.github/actions/setup-env
         with:
           cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          generate-dts: 'false'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
 

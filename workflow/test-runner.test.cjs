@@ -72,6 +72,21 @@ test('coverage, JSON, watch and handle diagnostics keep one complete run', () =>
     }
 });
 
+test('serial shards keep the parallel group on the first job and isolate the second shard', () => {
+    const first = createPlan(['--silent', '--serial-shard=1/2']);
+    assert.equal(first.length, 2);
+    assert.ok(first[0].args.includes('jest.parallel.config.ts'));
+    assert.ok(first[1].args.includes('--shard=1/2'));
+    assert.ok(!first[0].args.includes('--shard=1/2'));
+    const second = createPlan(['--silent', '--serial-only', '--serial-shard=2/2']);
+    assert.equal(second.length, 1);
+    assert.equal(second[0].name, 'serial 2/2');
+    assert.ok(second[0].args.includes('jest.serial.config.ts'));
+    assert.ok(second[0].args.includes('--shard=2/2'));
+    assert.throws(() => createPlan(['--serial-shard=3/2']), /Serial shard/);
+    assert.throws(() => createPlan(['--coverage', '--serial-shard=1/2']), /Serial shards cannot be combined/);
+});
+
 test('rejects options that could replace the partition', () => {
     for (const flag of ['--config=custom.js', '-c', '--projects', '--filter=custom.js', '--testMatch=**/*.ts', '--testRegex=test', '--rootDir=elsewhere']) {
         assert.throws(() => createPlan([flag]), /direct Jest invocation/);

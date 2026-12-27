@@ -11,17 +11,44 @@ function withoutWorkers(args) {
     });
 }
 
-function createPlan(args) {
+function takeFlag(args, name) {
+    const prefix = `${name}=`;
+    const index = args.findIndex(arg => arg === name || arg.startsWith(prefix));
+    if (index < 0) return { args, value: undefined };
+    const value = args[index] === name ? args[index + 1] : args[index].slice(prefix.length);
+    const next = args.filter((_, i) => i !== index && !(args[index] === name && i === index + 1));
+    return { args: next, value };
+}
+
+function parseSerialShard(args) {
+    const taken = takeFlag(args, '--serial-shard');
+    if (taken.value === undefined) return { args: taken.args, shard: undefined };
+    const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(taken.value);
+    if (!match || Number(match[1]) > Number(match[2])) {
+        throw new Error('Serial shard must look like 1/2.');
+    }
+    return { args: taken.args, shard: `${match[1]}/${match[2]}` };
+}
+
+function createPlan(rawArgs) {
+    const serialOnly = rawArgs.includes('--serial-only');
+    const withoutSerialOnly = rawArgs.filter(arg => arg !== '--serial-only');
+    const { args, shard } = parseSerialShard(withoutSerialOnly);
     if (args.some(arg => /^(--config|--projects|--selectProjects|--ignoreProjects|--filter|--testMatch|--testRegex|--rootDir|-c)(=|$)/.test(arg))) {
         throw new Error('Custom Jest configurations/projects/filters require a direct Jest invocation (npx jest).');
     }
     // A single run preserves interactive watch behavior and combined coverage/JSON reports.
     if (args.some(arg => /^(--watch|--watchAll|--coverage|--collectCoverage|--json|--outputFile|--detectOpenHandles)(=|$)/.test(arg))) {
+        if (serialOnly || shard) throw new Error('Serial shards cannot be combined with watch, coverage, JSON or handle diagnostics.');
         return [{ name: 'all (serial)', args: [...withoutWorkers(args), '--config', 'jest.config.ts', '--runInBand'] }];
     }
+    const serialArgs = [...withoutWorkers(args), '--config', 'jest.serial.config.ts', '--runInBand', '--passWithNoTests'];
+    if (shard) serialArgs.push(`--shard=${shard}`);
+    const serial = { name: shard ? `serial ${shard}` : 'serial', args: serialArgs };
+    if (serialOnly) return [serial];
     return [
         { name: 'parallel', args: [...args, '--config', 'jest.parallel.config.ts', '--passWithNoTests'] },
-        { name: 'serial', args: [...withoutWorkers(args), '--config', 'jest.serial.config.ts', '--runInBand', '--passWithNoTests'] },
+        serial,
     ];
 }
 
@@ -34,7 +61,7 @@ function run(args, spawn = spawnSync) {
         /^--(testPathPattern|runTestsByPath|findRelatedTests|onlyChanged|changedSince|lastCommit)(=|$)/.test(arg));
     if (plan.length === 2 && hasPathSelection && !args.includes('--passWithNoTests')) {
         const discovery = spawn(process.execPath, [
-            require.resolve('jest/bin/jest'), ...withoutWorkers(args),
+            require.resolve('jest/bin/jest'), ...withoutWorkers(args.filter(arg => arg !== '--serial-only' && !arg.startsWith('--serial-shard'))),
             '--config', 'jest.config.ts', '--listTests', '--json', '--runInBand',
         ], { cwd: root, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024, shell: false });
         if (discovery.error) throw discovery.error;

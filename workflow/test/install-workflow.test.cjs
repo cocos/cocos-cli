@@ -225,6 +225,9 @@ test('CLI setup uses a prepared custom engine without compiling or installing it
     assert.deepEqual(calls[0][1].slice(1), ['--engine-path', engine]);
     assert.equal(calls[0][2].shell, false);
     assert.deepEqual(calls[1].slice(0, 2), ['npm', ['run', 'build']]);
+    const skipped = [];
+    await setupDev({ root, compileEngine: false, skipDts: true, minimalTools: true, run: async (...args) => skipped.push(args) });
+    assert.deepEqual(skipped[1].slice(0, 2), ['npm', ['run', 'build:cli']]);
     assert.equal(calls[1][2].env.COCOS_BUILD_ENGINE_PATH, engine);
     assert.ok(calls[2][1].includes('--minimal'));
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'config.local.json'))).project, 'preserve-me');

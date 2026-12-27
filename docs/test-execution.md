@@ -7,6 +7,8 @@
 1. parallel：`maxWorkers: 2`，关闭 `detectOpenHandles`，不加载项目清理钩子。
 2. serial：等待 parallel 进程退出后，以 `--runInBand` 执行其余测试。
 
+PR Test 把串行文件拆成两片：主任务跑 `--serial-shard=1/2`，`pr-test-serial` 只跑 `--serial-only --serial-shard=2/2`。本地默认仍一次跑完全部串行文件。
+
 普通 `test/it` 在同一文件内仍顺序执行。第一组测试失败后继续执行第二组，最终返回失败；进程启动失败或被中断则停止。
 
 并行文件列在 `workflow/parallel-tests.json`，新文件默认串行。加入白名单前，需要确认测试及其依赖不修改共享项目、引擎缓存、输出目录或服务状态。
@@ -25,6 +27,8 @@
 ```sh
 npm test
 npm run test:quiet
+npm run test:quiet -- --serial-shard=1/2
+npm run test:quiet -- --serial-only --serial-shard=2/2
 npm run test:parallel
 npm run test:serial
 npm run test:groups

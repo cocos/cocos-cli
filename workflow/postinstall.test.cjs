@@ -110,9 +110,22 @@ test('shared CI setup prepares the SDK explicitly after installing dependencies'
     assert.ok(steps.indexOf(installs[0]) < steps.indexOf(checks) && steps.indexOf(checks) < steps.indexOf(sequential));
     assert.ok(steps.indexOf(sequential) < engine && engine < prepare);
     assert.equal(checks.env.FETCH_IN_PARALLEL, "${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' }}");
+    assert.equal(checks.env.RUN_WORKFLOW_TESTS, '${{ inputs.run-workflow-tests }}');
+    assert.equal(action.inputs['run-workflow-tests'].default, 'true');
+    assert.equal(action.inputs['generate-dts'].default, 'true');
     assert.equal(sequential.if, "inputs.prepare-engine-source == 'true' && github.event_name != 'pull_request'");
-    assert.match(checks.run, /npm run update:repos &[\s\S]*test:install-workflow[\s\S]*wait "\$fetch_pid"/);
+    assert.match(checks.run, /npm run update:repos &[\s\S]*RUN_WORKFLOW_TESTS[\s\S]*test:install-workflow[\s\S]*wait "\$fetch_pid"/);
     assert.ok(!steps.some(step => step.run === 'npm run build'));
+});
+
+test('Check DTS skips workflow suites already covered by PR Test and generates declarations once', () => {
+    const workflow = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/workflows/check-dts.yml'), 'utf8'));
+    const setup = workflow.jobs['check-dts'].steps.find(step => step.uses === './.github/actions/setup-env');
+    assert.equal(setup.with['run-workflow-tests'], 'false');
+    assert.equal(setup.with['generate-dts'], 'false');
+    assert.equal(setup.with['cache-engine-compile'], 'true');
+    const generate = workflow.jobs['check-dts'].steps.filter(step => step.run === 'npm run generate:dts:ci');
+    assert.equal(generate.length, 1);
 });
 
 test('DTS publishing reuses the installation from shared setup', () => {
@@ -133,7 +146,7 @@ test('CI restores downloads before installation and caches tools after successfu
     assert.equal(action.inputs['prepare-engine-source'].default, 'true');
     assert.equal(steps[build].env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
     assert.equal(steps[install].if, undefined);
-    assert.equal(steps[build].if, `${preparesEngineSource} && steps.engine-ready.outputs.ready != 'true'`);
+    assert.equal(steps[build].if, `${preparesEngineSource} && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts == 'true'`);
     for (const id of ['npm-cache', 'tools-cache']) {
         const restore = steps.findIndex(step => step.id === id);
         const save = steps.findIndex(step => step.uses === 'actions/cache/save@v4' && step.with.key.includes(id));
@@ -177,8 +190,10 @@ test('quick compilation cache is exact, validated and never skips the CLI build'
     const inputs = steps.find(step => step.id === 'engine-inputs');
     const restore = steps.find(step => step.id === 'engine-cache');
     const ready = steps.find(step => step.id === 'engine-ready');
-    const hit = steps.find(step => step.run?.includes('npm run setup:cli -- --force'));
+    const hit = steps.find(step => step.run?.includes('npm run setup:cli -- --force') && !step.run.includes('--skip-dts'));
     const save = steps.find(step => step.with?.key?.includes('engine-cache.outputs.cache-primary-key'));
+    const skipDts = steps.find(step => step.run === 'npm run setup:dev -- --force --skip-dts');
+    const skipDtsCli = steps.find(step => step.run?.includes('npm run setup:cli -- --force --skip-dts'));
     assert.equal(inputs.if, "inputs.prepare-engine-source == 'true' && inputs.cache-engine-compile == 'true'");
     assert.match(inputs.run, /packages\/engine rev-parse HEAD/);
     assert.match(inputs.run, /native\/external rev-parse HEAD/);
@@ -188,13 +203,46 @@ test('quick compilation cache is exact, validated and never skips the CLI build'
         assert.ok(restore.with.key.includes(input), input);
     }
     assert.equal(ready.if, "steps.engine-cache.outputs.cache-hit == 'true'");
-    assert.equal(hit.if, "steps.engine-ready.outputs.ready == 'true'");
+    assert.equal(hit.if, "steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts == 'true'");
+    assert.equal(skipDts.if, "inputs.prepare-engine-source == 'true' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts != 'true'");
+    assert.equal(skipDtsCli.if, "steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts != 'true'");
     assert.equal(hit.env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
-    assert.match(hit.run, /tsc -p packages\/engine-compiler[\s\S]+restore-engine-adapters\.cjs[\s\S]+npm run setup:cli/);
+    assert.match(hit.run, /tsc -p packages\/engine-compiler[\s\S]+restore-engine-adapters\.cjs[\s\S]+npm run setup:cli -- --force/);
     assert.equal(save.with.path, restore.with.path);
     const order = [steps.find(step => step.run === 'npm run install:engine'), inputs, restore, ready,
         steps.find(step => step.run === 'npm run setup:dev -- --force'), hit, save].map(step => steps.indexOf(step));
     assert.ok(order.every((index, i) => index >= 0 && (!i || index > order[i - 1])));
+});
+
+test('engine source cache restores before fetch and saves after dependency installation', () => {
+    const action = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/actions/setup-env/action.yml'), 'utf8'));
+    const steps = action.runs.steps;
+    const restore = steps.find(step => step.id === 'engine-source-cache');
+    const fetch = steps.find(step => step.run?.includes('npm run update:repos'));
+    const install = steps.find(step => step.run === 'npm run install:engine');
+    const save = steps.find(step => step.with?.key?.includes('engine-source-cache.outputs.cache-primary-key'));
+    assert.equal(restore.if, "inputs.prepare-engine-source == 'true'");
+    assert.equal(restore.with.path, 'packages/engine');
+    assert.equal(restore.with['restore-keys'], undefined);
+    for (const input of ['runner.os', 'runner.arch', 'outputs.node', 'repo.json', 'workflow/update-repo.js', 'workflow/install-engine.js']) {
+        assert.ok(restore.with.key.includes(input), input);
+    }
+    assert.equal(save.with.path, restore.with.path);
+    assert.equal(save.if, "inputs.prepare-engine-source == 'true' && steps.engine-source-cache.outputs.cache-hit != 'true'");
+    const order = [restore, fetch, install, save].map(step => steps.indexOf(step));
+    assert.ok(order.every((index, i) => index >= 0 && (!i || index > order[i - 1])));
+});
+
+test('PR Test splits serial unit files across two jobs', () => {
+    const workflow = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/workflows/pr-test.yml'), 'utf8'));
+    const first = workflow.jobs['pr-test'].steps.find(step => step.run === 'npm run test:quiet -- --serial-shard=1/2');
+    const second = workflow.jobs['pr-test-serial'].steps.find(step => step.run === 'npm run test:quiet -- --serial-only --serial-shard=2/2');
+    assert.ok(first);
+    assert.ok(second);
+    assert.deepEqual(workflow.jobs['pr-test-serial'].strategy.matrix.os, ['windows-2022', 'macos-latest']);
+    assert.equal(workflow.jobs['pr-test-serial'].needs, 'check-changes');
+    const setup = workflow.jobs['pr-test-serial'].steps.find(step => step.uses === './.github/actions/setup-env');
+    assert.equal(setup.with['run-workflow-tests'], 'false');
 });
 
 test('a warm dev-cli cache must restore the runtime adapters before the CLI can use it', async t => {

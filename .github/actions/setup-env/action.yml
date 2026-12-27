@@ -8,6 +8,12 @@ inputs:
   cache-engine-compile:
     description: Reuse Editor and Web quick compilation outputs for PR checks
     default: 'false'
+  run-workflow-tests:
+    description: Run SDK workflow suites during setup
+    default: 'true'
+  generate-dts:
+    description: Generate public DTS during the CLI build
+    default: 'true'
 
 runs:
   using: 'composite'
@@ -52,10 +58,19 @@ runs:
         path: ${{ steps.npm-config.outputs.path }}
         key: ${{ steps.npm-cache.outputs.cache-primary-key }}
 
+    - name: Restore engine source
+      id: engine-source-cache
+      if: inputs.prepare-engine-source == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: packages/engine
+        key: engine-source-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.npm-config.outputs.node }}-${{ hashFiles('repo.json', 'workflow/update-repo.js', 'workflow/install-engine.js') }}
+
     - name: Test SDK workflows and fetch PR engine source
       shell: bash
       env:
         FETCH_IN_PARALLEL: ${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' }}
+        RUN_WORKFLOW_TESTS: ${{ inputs.run-workflow-tests }}
       run: |
         # These suites use isolated fixtures. Do not install engine dependencies until both finish.
         if [[ "$FETCH_IN_PARALLEL" == true ]]; then
@@ -63,11 +78,13 @@ runs:
           fetch_pid=$!
         fi
         tests=0
-        npm run test:install-workflow &&
-          npm run test:pack-sdk &&
-          npm run test:engine-compatibility &&
-          npm run test:pack-boundaries &&
-          npm run test:engine-parts || tests=$?
+        if [[ "$RUN_WORKFLOW_TESTS" == true ]]; then
+          npm run test:install-workflow &&
+            npm run test:pack-sdk &&
+            npm run test:engine-compatibility &&
+            npm run test:pack-boundaries &&
+            npm run test:engine-parts || tests=$?
+        fi
         if [[ "$FETCH_IN_PARALLEL" == true ]]; then
           wait "$fetch_pid" || exit $?
         fi
@@ -82,6 +99,13 @@ runs:
       if: inputs.prepare-engine-source == 'true'
       shell: bash
       run: npm run install:engine
+
+    - name: Save engine source
+      if: inputs.prepare-engine-source == 'true' && steps.engine-source-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: packages/engine
+        key: ${{ steps.engine-source-cache.outputs.cache-primary-key }}
 
     - name: Resolve engine compilation inputs
       id: engine-inputs
@@ -118,14 +142,21 @@ runs:
         echo "ready=true" >> "$GITHUB_OUTPUT"
 
     - name: Prepare engine and CLI explicitly
-      if: inputs.prepare-engine-source == 'true' && steps.engine-ready.outputs.ready != 'true'
+      if: inputs.prepare-engine-source == 'true' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts == 'true'
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
       run: npm run setup:dev -- --force
 
+    - name: Prepare engine and CLI without generating DTS
+      if: inputs.prepare-engine-source == 'true' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts != 'true'
+      shell: bash
+      env:
+        COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+      run: npm run setup:dev -- --force --skip-dts
+
     - name: Prepare CLI with precompiled engine
-      if: steps.engine-ready.outputs.ready == 'true'
+      if: steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts == 'true'
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
@@ -134,6 +165,17 @@ runs:
         node node_modules/typescript/bin/tsc -p packages/engine-compiler
         node .github/actions/setup-env/restore-engine-adapters.cjs
         npm run setup:cli -- --force
+
+    - name: Prepare CLI with precompiled engine without generating DTS
+      if: steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts != 'true'
+      shell: bash
+      env:
+        COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+      run: |
+        # The CLI also ships the compiler itself. Only skip its two QuickCompiler invocations.
+        node node_modules/typescript/bin/tsc -p packages/engine-compiler
+        node .github/actions/setup-env/restore-engine-adapters.cjs
+        npm run setup:cli -- --force --skip-dts
 
     - name: Save engine compilation
       if: steps.engine-inputs.outputs.revision != '' && steps.engine-cache.outputs.cache-hit != 'true'
