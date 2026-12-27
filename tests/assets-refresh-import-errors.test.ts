@@ -140,12 +140,19 @@ describe('assets-refresh with a temporary AssetDB', () => {
         expect(compile).toHaveBeenCalledTimes(calls);
 
         const previous = Object.getOwnPropertyDescriptor(globalThis, 'EditorExtends');
+        const ccMod = await import('cc') as Record<string, unknown>;
+        const prevEffectAsset = Object.getOwnPropertyDescriptor(ccMod, 'EffectAsset');
         Object.defineProperty(globalThis, 'EditorExtends', { configurable: true, value: { serialize: JSON.stringify } });
+        if (typeof ccMod.EffectAsset !== 'function') {
+            Object.defineProperty(ccMod, 'EffectAsset', { configurable: true, writable: true, value: class {} });
+        }
         try {
             write('bad.effect', 'repaired');
             expect(await api.refresh(url)).toStrictEqual(clean);
             expect(asset.invalid).toBe(false);
         } finally {
+            if (prevEffectAsset) Object.defineProperty(ccMod, 'EffectAsset', prevEffectAsset);
+            else Reflect.deleteProperty(ccMod, 'EffectAsset');
             if (previous) Object.defineProperty(globalThis, 'EditorExtends', previous);
             else Reflect.deleteProperty(globalThis, 'EditorExtends');
         }
