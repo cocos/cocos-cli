@@ -7,7 +7,7 @@
 1. parallel：`maxWorkers: 2`，关闭 `detectOpenHandles`，不加载项目清理钩子。
 2. serial：等待 parallel 进程退出后，以 `--runInBand` 执行其余测试。
 
-PR Test 把串行文件拆成两片：主任务跑 `--serial-shard=1/2`，`pr-test-serial` 只跑 `--serial-only --serial-shard=2/2`。本地默认仍一次跑完全部串行文件。
+PR Test 把串行文件拆成两片：主任务跑 `--serial-shard=1/2`，`pr-test-serial` 只跑 `--serial-only --serial-shard=2/2`。分片按 `workflow/serial-durations.json` 里的耗时装箱，避免慢文件挤在同一片。本地默认仍一次跑完全部串行文件。
 
 普通 `test/it` 在同一文件内仍顺序执行。第一组测试失败后继续执行第二组，最终返回失败；进程启动失败或被中断则停止。
 

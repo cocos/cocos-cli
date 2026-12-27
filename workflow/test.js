@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
+const { serialShardFiles } = require('./serial-shard');
 
 const root = path.resolve(__dirname, '..');
 
@@ -43,8 +44,7 @@ function createPlan(rawArgs) {
         return [{ name: 'all (serial)', args: [...withoutWorkers(args), '--config', 'jest.config.ts', '--runInBand'] }];
     }
     const serialArgs = [...withoutWorkers(args), '--config', 'jest.serial.config.ts', '--runInBand', '--passWithNoTests'];
-    if (shard) serialArgs.push(`--shard=${shard}`);
-    const serial = { name: shard ? `serial ${shard}` : 'serial', args: serialArgs };
+    const serial = { name: shard ? `serial ${shard}` : 'serial', args: serialArgs, shard };
     if (serialOnly) return [serial];
     return [
         { name: 'parallel', args: [...args, '--config', 'jest.parallel.config.ts', '--passWithNoTests'] },
@@ -78,7 +78,8 @@ function run(args, spawn = spawnSync) {
     for (const group of plan) {
         console.log(`[unit] ${group.name}`);
         const startedAt = Date.now();
-        const result = spawn(process.execPath, [require.resolve('jest/bin/jest'), ...group.args], {
+        const jestArgs = group.shard ? [...group.args, ...serialShardFiles(group.shard)] : group.args;
+        const result = spawn(process.execPath, [require.resolve('jest/bin/jest'), ...jestArgs], {
             cwd: root,
             stdio: 'inherit',
             shell: false,

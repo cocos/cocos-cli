@@ -76,13 +76,13 @@ test('serial shards keep the parallel group on the first job and isolate the sec
     const first = createPlan(['--silent', '--serial-shard=1/2']);
     assert.equal(first.length, 2);
     assert.ok(first[0].args.includes('jest.parallel.config.ts'));
-    assert.ok(first[1].args.includes('--shard=1/2'));
-    assert.ok(!first[0].args.includes('--shard=1/2'));
+    assert.equal(first[1].shard, '1/2');
+    assert.ok(!first[0].shard);
     const second = createPlan(['--silent', '--serial-only', '--serial-shard=2/2']);
     assert.equal(second.length, 1);
     assert.equal(second[0].name, 'serial 2/2');
     assert.ok(second[0].args.includes('jest.serial.config.ts'));
-    assert.ok(second[0].args.includes('--shard=2/2'));
+    assert.equal(second[0].shard, '2/2');
     assert.throws(() => createPlan(['--serial-shard=3/2']), /Serial shard/);
     assert.throws(() => createPlan(['--coverage', '--serial-shard=1/2']), /Serial shards cannot be combined/);
 });
