@@ -41,27 +41,7 @@ jobs:
             exit 0
           fi
 
-          BASE_REF="origin/${{ github.base_ref }}"
-          CHANGED_FILES=$(git diff --name-only "$BASE_REF"...HEAD)
-
-          # 仅 dts/snapshot 相关文件变更时跳过 pr-test
-          DTS_ONLY=true
-          while IFS= read -r file; do
-            case "$file" in
-              .github/workflows/check-dts.yml|\
-              .github/workflows/publish-dts.yml|\
-              packages/cocos-cli-types/*|\
-              packages/cocos-cli-types/**/*) ;;
-              *) DTS_ONLY=false; break ;;
-            esac
-          done <<< "$CHANGED_FILES"
-
-          if [ "$DTS_ONLY" = "true" ]; then
-            echo "Only dts-related files changed, skipping pr-test."
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-          fi
+          git diff --name-only "origin/${{ github.base_ref }}"...HEAD | node workflow/ci-pr-changes.js --job pr-test
 
   pr-test:
     needs: check-changes
@@ -104,6 +84,7 @@ jobs:
         uses: ./.github/actions/setup-env
         with:
           cache-engine-compile: 'true'
+          generate-dts: 'false'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
 
@@ -121,7 +102,7 @@ jobs:
 
       - name: Verify test scheduling
         run: |
-          node --test workflow/test-runner.test.cjs workflow/postinstall.test.cjs
+          node --test workflow/test-runner.test.cjs workflow/postinstall.test.cjs workflow/ci-pr-changes.test.cjs
           npm run test:groups
 
       - name: Verify editor hook entries
@@ -155,20 +136,6 @@ jobs:
         if: runner.os == 'Windows' && contains(github.event.pull_request.title || github.event.issue.title, 'asset-db')
         run: npm run test:asset-db
 
-      - name: Run E2E tests
-        id: e2e-tests
-        uses: ./.github/actions/run-e2e-tests
-        with:
-          report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
-          # 如果是评论触发且包含 "rerun pr test:debug"，则以 debug 模式运行 E2E
-          debug: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, 'rerun pr test:debug') }}
-      
-      - name: Check E2E coverage
-        id: coverage
-        uses: ./.github/actions/check-e2e-coverage
-        with:
-          report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
-
   pr-test-serial:
     needs: check-changes
     if: needs.check-changes.outputs.should_run == 'true'
@@ -200,6 +167,7 @@ jobs:
         with:
           cache-engine-compile: 'true'
           run-workflow-tests: 'false'
+          generate-dts: 'false'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
       - name: Restore Jest cache
@@ -218,3 +186,55 @@ jobs:
         with:
           path: .cache/jest
           key: ${{ steps.jest-cache.outputs.cache-primary-key }}
+
+  pr-test-e2e:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-latest]
+
+    runs-on: ${{matrix.os}}
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup configuration
+        id: setup-config
+        uses: ./.github/actions/setup-config
+        with:
+          feishu-webhook-url: ${{ secrets.FEISHU_WEBHOOK_URL }}
+      - name: Setup environment
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          generate-dts: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Run E2E tests
+        id: e2e-tests
+        uses: ./.github/actions/run-e2e-tests
+        with:
+          report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
+          # 如果是评论触发且包含 "rerun pr test:debug"，则以 debug 模式运行 E2E
+          debug: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, 'rerun pr test:debug') }}
+      - name: Check E2E coverage
+        id: coverage
+        uses: ./.github/actions/check-e2e-coverage
+        with:
+          report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}

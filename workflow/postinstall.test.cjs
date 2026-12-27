@@ -243,6 +243,26 @@ test('PR Test splits serial unit files across two jobs', () => {
     assert.equal(workflow.jobs['pr-test-serial'].needs, 'check-changes');
     const setup = workflow.jobs['pr-test-serial'].steps.find(step => step.uses === './.github/actions/setup-env');
     assert.equal(setup.with['run-workflow-tests'], 'false');
+    assert.equal(setup.with['generate-dts'], 'false');
+    const mainSetup = workflow.jobs['pr-test'].steps.find(step => step.uses === './.github/actions/setup-env');
+    assert.equal(mainSetup.with['generate-dts'], 'false');
+    assert.equal(workflow.jobs['pr-test'].steps.some(step => step.name === 'Run E2E tests'), false);
+    const e2e = workflow.jobs['pr-test-e2e'];
+    assert.equal(e2e.needs, 'check-changes');
+    assert.deepEqual(e2e.strategy.matrix.os, ['windows-2022', 'macos-latest']);
+    assert.equal(e2e.steps.find(step => step.uses === './.github/actions/setup-env').with['generate-dts'], 'false');
+    assert.equal(e2e.steps.find(step => step.uses === './.github/actions/setup-env').with['run-workflow-tests'], 'false');
+    assert.ok(e2e.steps.some(step => step.name === 'Run E2E tests'));
+    assert.ok(e2e.steps.some(step => step.name === 'Check E2E coverage'));
+});
+
+test('PR checks skip documentation-only changes without dropping DTS verification', () => {
+    const pr = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/workflows/pr-test.yml'), 'utf8'));
+    const dts = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/workflows/check-dts.yml'), 'utf8'));
+    assert.match(pr.jobs['check-changes'].steps.find(step => step.id === 'filter').run, /ci-pr-changes\.js --job pr-test/);
+    assert.match(dts.jobs['check-changes'].steps.find(step => step.id === 'filter').run, /ci-pr-changes\.js --job check-dts/);
+    assert.equal(dts.jobs['check-dts'].needs, 'check-changes');
+    assert.match(dts.jobs['check-dts'].if, /needs\.check-changes\.outputs\.should_run == 'true'/);
 });
 
 test('a warm dev-cli cache must restore the runtime adapters before the CLI can use it', async t => {

@@ -7,7 +7,7 @@
 1. parallel：`maxWorkers: 2`，关闭 `detectOpenHandles`，不加载项目清理钩子。
 2. serial：等待 parallel 进程退出后，以 `--runInBand` 执行其余测试。
 
-PR Test 把串行文件拆成两片：主任务跑 `--serial-shard=1/2`，`pr-test-serial` 只跑 `--serial-only --serial-shard=2/2`。分片按 `workflow/serial-durations.json` 里的耗时装箱，避免慢文件挤在同一片。本地默认仍一次跑完全部串行文件。
+PR Test 把串行文件拆成两片：主任务跑 `--serial-shard=1/2`，`pr-test-serial` 只跑 `--serial-only --serial-shard=2/2`。分片按 `workflow/serial-durations.json` 里的耗时装箱，避免慢文件挤在同一片。E2E 在 `pr-test-e2e` 里单独跑，和单测分片并行。本地默认仍一次跑完全部串行文件。
 
 普通 `test/it` 在同一文件内仍顺序执行。第一组测试失败后继续执行第二组，最终返回失败；进程启动失败或被中断则停止。
 
@@ -63,7 +63,9 @@ E2E 仍以单 worker 执行。共享服务中的当前场景和资源状态不�
 
 共享 setup 缓存 npm 下载目录和 `static/tools`，安装与构建步骤仍每次执行。npm 缓存按系统、架构、Node 版本、根 lockfile 和 `repo.json` 区分；依赖变化时可以复用同平台的已下载包。工具缓存按系统、架构、minimal 模式和下载脚本内容精确匹配，不回退到旧版本工具。
 
-CI 工具下载失败会终止安装，缓存仅在安装成功后保存，并在测试开始前完成保存。引擎源码、编译产物、`node_modules` 和测试项目不缓存。首次运行填充缓存，后续命中时才可评估收益；比较环境准备总耗时时需包含缓存恢复与保存的时间。
+CI 工具下载失败会终止安装，缓存仅在安装成功后保存，并在测试开始前完成保存。PR 检查会缓存引擎源码；编译产物仍按 Editor/Web 快速编译缓存复用。`node_modules` 和测试项目不缓存。首次运行填充缓存，后续命中时才可评估收益；比较环境准备总耗时时需包含缓存恢复与保存的时间。
+
+PR Test 的环境准备不再生成公开 DTS，声明文件只由 Check DTS 生成和核对。仅文档变更时，`workflow/ci-pr-changes.js` 会跳过 PR Test 和 Check DTS；`static/` 下的运行时说明仍会跑全量检查。仅 DTS 文件变更时仍跳过 PR Test，Check DTS 继续运行。
 
 ## 耗时对比
 
