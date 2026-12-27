@@ -66,7 +66,7 @@ E2E 仍以单 worker 执行。共享服务中的当前场景和资源状态不�
 
 CI 工具下载失败会终止安装，缓存仅在安装成功后保存，并在测试开始前完成保存。PR 检查会缓存引擎源码和引擎依赖；命中后用 `workflow/engine-source-ready.js` 核对 tag 与 `node_modules`，一致则跳过重新 fetch 和 `install:engine`。编译产物仍按 Editor/Web 快速编译缓存复用。CLI 的 `node_modules` 和测试项目不缓存。首次运行填充缓存，后续命中时才可评估收益；比较环境准备总耗时时需包含缓存恢复与保存的时间。
 
-PR Test 的环境准备不再生成公开 DTS，声明文件只由 Check DTS 生成和核对。仅文档变更时，`workflow/ci-pr-changes.js` 会跳过 PR Test 和 Check DTS；`static/` 下的运行时说明仍会跑全量检查。仅 DTS 文件变更时仍跳过 PR Test，Check DTS 继续运行。
+PR Test 的环境准备不再生成公开 DTS，声明文件只由 Check DTS 生成和核对。Check DTS 使用 `build-profile: dts`：安装引擎声明并编译 TypeScript，跳过引擎快速编译、工具下载和引擎选择测试。仅文档变更时，`workflow/ci-pr-changes.js` 会跳过 PR Test 和 Check DTS；`static/` 下的运行时说明仍会跑全量检查。仅 DTS 文件变更时仍跳过 PR Test，Check DTS 继续运行。
 
 ## 耗时对比
 

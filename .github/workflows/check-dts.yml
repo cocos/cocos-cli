@@ -52,9 +52,9 @@ jobs:
       - name: Setup environment
         uses: ./.github/actions/setup-env
         with:
-          cache-engine-compile: 'true'
           run-workflow-tests: 'false'
           generate-dts: 'false'
+          build-profile: 'dts'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
 

@@ -14,6 +14,9 @@ inputs:
   generate-dts:
     description: Generate public DTS during the CLI build
     default: 'true'
+  build-profile:
+    description: full prepares engine compile, CLI, and tools; dts prepares engine declarations and TypeScript outputs only
+    default: 'full'
 
 runs:
   using: 'composite'
@@ -36,6 +39,7 @@ runs:
 
     - name: Restore platform tools
       id: tools-cache
+      if: inputs.build-profile != 'dts'
       uses: actions/cache/restore@v4
       with:
         path: static/tools
@@ -119,9 +123,17 @@ runs:
         path: packages/engine
         key: ${{ steps.engine-source-cache.outputs.cache-primary-key }}
 
+    - name: Build TypeScript declarations for DTS checks
+      if: inputs.prepare-engine-source == 'true' && inputs.build-profile == 'dts'
+      shell: bash
+      run: |
+        npm run build:asset-db
+        node workflow/prepare-dts.js
+        npx tsc -b
+
     - name: Resolve engine compilation inputs
       id: engine-inputs
-      if: inputs.prepare-engine-source == 'true' && inputs.cache-engine-compile == 'true'
+      if: inputs.prepare-engine-source == 'true' && inputs.cache-engine-compile == 'true' && inputs.build-profile != 'dts'
       shell: bash
       run: |
         # Tags can move. Use both resolved commits and the lockfile after engine installation.
@@ -154,21 +166,21 @@ runs:
         echo "ready=true" >> "$GITHUB_OUTPUT"
 
     - name: Prepare engine and CLI explicitly
-      if: inputs.prepare-engine-source == 'true' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts == 'true'
+      if: inputs.prepare-engine-source == 'true' && inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts == 'true'
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
       run: npm run setup:dev -- --force
 
     - name: Prepare engine and CLI without generating DTS
-      if: inputs.prepare-engine-source == 'true' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts != 'true'
+      if: inputs.prepare-engine-source == 'true' && inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts != 'true'
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
       run: npm run setup:dev -- --force --skip-dts
 
     - name: Prepare CLI with precompiled engine
-      if: steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts == 'true'
+      if: inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts == 'true'
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
@@ -179,7 +191,7 @@ runs:
         npm run setup:cli -- --force
 
     - name: Prepare CLI with precompiled engine without generating DTS
-      if: steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts != 'true'
+      if: inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts != 'true'
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
@@ -197,7 +209,7 @@ runs:
         key: ${{ steps.engine-cache.outputs.cache-primary-key }}
 
     - name: Save platform tools
-      if: inputs.prepare-engine-source == 'true' && steps.tools-cache.outputs.cache-hit != 'true'
+      if: inputs.prepare-engine-source == 'true' && inputs.build-profile != 'dts' && steps.tools-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: static/tools
@@ -209,6 +221,7 @@ runs:
       run: npm run build:asset-db
 
     - name: Test engine selection
+      if: inputs.build-profile != 'dts'
       shell: bash
       run: |
         npm run test:engine-selection

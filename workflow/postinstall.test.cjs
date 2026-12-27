@@ -124,7 +124,8 @@ test('Check DTS skips workflow suites already covered by PR Test and generates d
     const setup = workflow.jobs['check-dts'].steps.find(step => step.uses === './.github/actions/setup-env');
     assert.equal(setup.with['run-workflow-tests'], 'false');
     assert.equal(setup.with['generate-dts'], 'false');
-    assert.equal(setup.with['cache-engine-compile'], 'true');
+    assert.equal(setup.with['build-profile'], 'dts');
+    assert.equal(setup.with['cache-engine-compile'], undefined);
     const generate = workflow.jobs['check-dts'].steps.filter(step => step.run === 'npm run generate:dts:ci');
     assert.equal(generate.length, 1);
 });
@@ -147,7 +148,7 @@ test('CI restores downloads before installation and caches tools after successfu
     assert.equal(action.inputs['prepare-engine-source'].default, 'true');
     assert.equal(steps[build].env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
     assert.equal(steps[install].if, undefined);
-    assert.equal(steps[build].if, `${preparesEngineSource} && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts == 'true'`);
+    assert.equal(steps[build].if, `${preparesEngineSource} && inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts == 'true'`);
     for (const id of ['npm-cache', 'tools-cache']) {
         const restore = steps.findIndex(step => step.id === id);
         const save = steps.findIndex(step => step.uses === 'actions/cache/save@v4' && step.with.key.includes(id));
@@ -155,7 +156,8 @@ test('CI restores downloads before installation and caches tools after successfu
         assert.ok(save > (id === 'tools-cache' ? build : install));
         assert.equal(steps[save].with.path, steps[restore].with.path);
         const cacheMiss = `steps.${id}.outputs.cache-hit != 'true'`;
-        assert.equal(steps[save].if, id === 'tools-cache' ? `${preparesEngineSource} && ${cacheMiss}` : cacheMiss);
+        assert.equal(steps[save].if, id === 'tools-cache' ? `${preparesEngineSource} && inputs.build-profile != 'dts' && ${cacheMiss}` : cacheMiss);
+        if (id === 'tools-cache') assert.equal(steps[restore].if, "inputs.build-profile != 'dts'");
     }
     const toolsCache = steps.find(step => step.id === 'tools-cache');
     assert.equal(toolsCache.with['restore-keys'], undefined);
@@ -171,7 +173,7 @@ test('only PR checks opt in to compiled engine reuse and supersede obsolete chec
             .filter(step => step.uses === './.github/actions/setup-env');
         assert.ok(setups.length, file);
         const pr = file === 'pr-test' || file === 'check-dts';
-        for (const step of setups) assert.equal(step.with?.['cache-engine-compile'] === 'true', pr, file);
+        for (const step of setups) assert.equal(step.with?.['cache-engine-compile'] === 'true', file === 'pr-test', file);
         if (!pr) continue;
         assert.equal(workflow.concurrency['cancel-in-progress'], true);
         assert.ok(workflow.concurrency.group.startsWith(file + '-'));
@@ -195,7 +197,7 @@ test('quick compilation cache is exact, validated and never skips the CLI build'
     const save = steps.find(step => step.with?.key?.includes('engine-cache.outputs.cache-primary-key'));
     const skipDts = steps.find(step => step.run === 'npm run setup:dev -- --force --skip-dts');
     const skipDtsCli = steps.find(step => step.run?.includes('npm run setup:cli -- --force --skip-dts'));
-    assert.equal(inputs.if, "inputs.prepare-engine-source == 'true' && inputs.cache-engine-compile == 'true'");
+    assert.equal(inputs.if, "inputs.prepare-engine-source == 'true' && inputs.cache-engine-compile == 'true' && inputs.build-profile != 'dts'");
     assert.match(inputs.run, /packages\/engine rev-parse HEAD/);
     assert.match(inputs.run, /native\/external rev-parse HEAD/);
     assert.equal(restore.with['restore-keys'], undefined);
@@ -204,9 +206,11 @@ test('quick compilation cache is exact, validated and never skips the CLI build'
         assert.ok(restore.with.key.includes(input), input);
     }
     assert.equal(ready.if, "steps.engine-cache.outputs.cache-hit == 'true'");
-    assert.equal(hit.if, "steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts == 'true'");
-    assert.equal(skipDts.if, "inputs.prepare-engine-source == 'true' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts != 'true'");
-    assert.equal(skipDtsCli.if, "steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts != 'true'");
+    assert.equal(hit.if, "inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts == 'true'");
+    assert.equal(skipDts.if, "inputs.prepare-engine-source == 'true' && inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts != 'true'");
+    assert.equal(skipDtsCli.if, "inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts != 'true'");
+    const dtsBuild = steps.find(step => step.run?.includes('npx tsc -b') && step.run?.includes('workflow/prepare-dts.js'));
+    assert.equal(dtsBuild.if, "inputs.prepare-engine-source == 'true' && inputs.build-profile == 'dts'");
     assert.equal(hit.env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
     assert.match(hit.run, /tsc -p packages\/engine-compiler[\s\S]+restore-engine-adapters\.cjs[\s\S]+npm run setup:cli -- --force/);
     assert.equal(save.with.path, restore.with.path);
