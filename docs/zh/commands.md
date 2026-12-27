@@ -147,6 +147,8 @@ cocos engine install browser-engine
 
 下载源通过环境变量 `COCOS_ENGINE_REGISTRY` 或 `config.local.json` 的 `engineRegistry` 配置。
 
+没有人指定引擎目录、默认引擎也还没装时：已经配置了下载源，`engine list` 退出 0，并说明第一次打开工程时会下载引擎。它自己不下载。没有下载源，或者点名的引擎路径不存在时，`engine list` 仍然失败。
+
 ### `cocos component`
 
 查看或提前下载 CLI 组件。只在用 npm 安装命令入口的方式下有用：这种方式下 npm 只装命令清单，其余代码分成组件，第一次执行某个命令时自动下载它需要的组件。平时不需要执行这个命令，给使用时不能联网的机器提前装好用。从源码目录或整包 CLI SDK 运行时，CLI 本来就是完整的，这个命令只会提示不需要下载。

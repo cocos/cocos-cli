@@ -213,18 +213,27 @@ test('engine list treats a CLI with no default engine yet as pending, and still 
     for (const file of ['package.json', 'tsconfig.json', 'engine-compatibility.json', 'engine-parts.json', 'repo.json']) {
         fs.copyFileSync(path.join(cli, file), path.join(isolated, file));
     }
-    fs.symlinkSync(path.join(cli, 'node_modules'), path.join(isolated, 'node_modules'));
-    const pendingList = invoke(isolated, ['engine', 'list', '--json'], { ...process.env, COCOS_ENGINE_STORE: process.env.COCOS_ENGINE_STORE });
+    fs.symlinkSync(path.join(cli, 'node_modules'), path.join(isolated, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    const pendingEnv = { ...process.env, COCOS_ENGINE_STORE: process.env.COCOS_ENGINE_STORE, COCOS_ENGINE_REGISTRY: 'https://example.invalid/engines' };
+    const pendingList = invoke(isolated, ['engine', 'list', '--json'], pendingEnv);
     assert.equal(pendingList.status, 0, pendingList.stderr);
     const pendingReport = JSON.parse(pendingList.stdout);
     assert.equal(pendingReport.engine, null);
     assert.equal(pendingReport.enginePending, true);
     assert.deepEqual(pendingReport.errors, []);
-    const pendingDoctor = invoke(isolated, ['doctor', '--json'], { ...process.env, COCOS_ENGINE_STORE: process.env.COCOS_ENGINE_STORE });
+    const pendingDoctor = invoke(isolated, ['doctor', '--json'], pendingEnv);
     assert.equal(pendingDoctor.status, 1, pendingDoctor.stderr);
     assert.equal(JSON.parse(pendingDoctor.stdout).ok, false);
+    const noRegistryEnv = { ...process.env, COCOS_ENGINE_STORE: process.env.COCOS_ENGINE_STORE };
+    delete noRegistryEnv.COCOS_ENGINE_REGISTRY;
+    const noRegistryList = invoke(isolated, ['engine', 'list', '--json'], noRegistryEnv);
+    assert.equal(noRegistryList.status, 1, noRegistryList.stderr);
+    const noRegistryReport = JSON.parse(noRegistryList.stdout);
+    assert.equal(noRegistryReport.engine, null);
+    assert.equal(noRegistryReport.enginePending, true);
+    assert.match(noRegistryReport.errors[0], /Cannot use Engine SDK/);
     const isolatedMissing = invoke(isolated, ['engine', 'list', '--json', '--engine-path', path.join(isolated, 'missing-engine')],
-        { ...process.env, COCOS_ENGINE_STORE: process.env.COCOS_ENGINE_STORE });
+        pendingEnv);
     assert.equal(isolatedMissing.status, 1, isolatedMissing.stderr);
     assert.equal(JSON.parse(isolatedMissing.stdout).enginePending, false);
     assert.equal(fs.readdirSync(process.env.COCOS_ENGINE_STORE).length, 0);

@@ -147,6 +147,8 @@ cocos engine install browser-engine
 
 The registry is set with the `COCOS_ENGINE_REGISTRY` environment variable or `engineRegistry` in `config.local.json`.
 
+If no engine directory was named and the default engine is not installed yet, `engine list` exits 0 when a registry is configured and says the engine is downloaded when a project is first opened. It does not download the engine. Without a registry, or when a named engine path is missing, `engine list` still fails.
+
 ### `cocos component`
 
 Show or pre-download CLI components. It only matters when the command entry was installed from npm: in that setup npm installs just the list of commands, the rest of the code is split into components, and the first run of a command downloads the components it needs. Normally there is no need to run this command; use it to prepare a machine that will be offline later. When the CLI runs from a source checkout or a full CLI SDK it is already complete, and the command only reports that nothing needs to be downloaded.
