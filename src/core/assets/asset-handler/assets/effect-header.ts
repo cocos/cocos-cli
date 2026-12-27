@@ -1,3 +1,4 @@
+import { recordCurrentImportError } from '../../manager/import-error-collector';
 import { Asset } from '@cocos/asset-db';
 import { AssetHandler } from '../../@types/protected';
 import { readFileSync, readdirSync, statSync } from 'fs-extra';
@@ -72,6 +73,7 @@ export const EffectHeaderHandler: AssetHandler = {
 
                 return true;
             } catch (err) {
+                recordCurrentImportError(err);
                 console.error(err);
                 return false;
             }

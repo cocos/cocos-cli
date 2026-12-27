@@ -1,5 +1,6 @@
 'use strict';
 
+import { recordCurrentImportError } from '../../manager/import-error-collector';
 import { Asset } from '@cocos/asset-db';
 import { AnimationClip } from 'cc';
 import { readFile } from 'fs-extra';
@@ -85,6 +86,7 @@ const AnimationHandler: AssetHandler = {
                 const depends = getDependUUIDList(fileContent);
                 asset.setData('depends', depends);
             } catch (error) {
+                recordCurrentImportError(error);
                 console.error(error);
                 return false;
             }

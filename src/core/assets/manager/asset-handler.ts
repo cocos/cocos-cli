@@ -17,6 +17,12 @@ import eol from 'eol';
 import { translateCreateMenuInfo, userTemplateMenu } from '../create-menu';
 import { createAssetPropertySchemaMap } from '../property-schema';
 import type { AssetPropertySchemaMap } from '../@types/public';
+import {
+    formatImportErrorMessage,
+    notifyAssetImportOutcome,
+    runWithImportAttempt,
+    unresolvedReferenceMessage,
+} from './import-error-collector';
 
 interface HandlerInfo extends AssetHandlerInfo {
     pkgName: string;
@@ -43,9 +49,33 @@ export class CustomImporter extends AssetDBImporter {
         this.extnames = extensions;
 
         this.import = async (asset: IAsset) => {
-            await assetHandlerManager.runImporterHook(asset, 'before');
-            const res = await ImportAsset.call(assetHandler, asset);
-            await assetHandlerManager.runImporterHook(asset, 'after');
+            const attempt = await runWithImportAttempt(async () => {
+                await assetHandlerManager.runImporterHook(asset, 'before');
+                return ImportAsset.call(assetHandler, asset);
+            });
+            const { recordedErrors } = attempt;
+            if ('thrown' in attempt) {
+                notifyAssetImportOutcome(asset, name, recordedErrors.length ? recordedErrors : [formatImportErrorMessage(attempt.thrown)]);
+                throw attempt.thrown;
+            }
+
+            const res = attempt.result;
+            const failures = res === false ? recordedErrors : [];
+            if (res === false && !failures.length && asset instanceof Asset && !(name === 'gltf' && asset.userData?.dumpMaterials)) {
+                failures.push(`Importer "${name}" failed for ${asset.url || asset.source}`);
+            }
+            try {
+                await assetHandlerManager.runImporterHook(asset, 'after');
+            } catch (error) {
+                notifyAssetImportOutcome(asset, name, [...failures, formatImportErrorMessage(error)]);
+                throw error;
+            }
+            if (res === false) {
+                notifyAssetImportOutcome(asset, name, failures);
+            } else {
+                const unresolved = unresolvedReferenceMessage(asset);
+                notifyAssetImportOutcome(asset, name, unresolved ? [unresolved] : null);
+            }
             return res;
         };
     }

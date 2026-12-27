@@ -1,5 +1,6 @@
 'use strict';
 
+import { recordCurrentImportError } from '../../manager/import-error-collector';
 import { Asset, queryAsset, queryPath, VirtualAsset } from '@cocos/asset-db';
 import { outputJSON, outputJSONSync, readJSON, readJSONSync, writeJSONSync } from 'fs-extra';
 import { upgradeProperties } from './utils/material-upgrader';
@@ -71,6 +72,7 @@ export const MaterialHandler: AssetHandler = {
 
                 return true;
             } catch (err) {
+                recordCurrentImportError(err);
                 console.error(err);
                 return false;
             }

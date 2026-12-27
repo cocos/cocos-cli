@@ -5,6 +5,7 @@ import * as fse from 'fs-extra';
 
 import { dragonBones, Texture2D } from 'cc';
 import { i18nTranslate, getDependUUIDList } from '../../utils';
+import { recordCurrentImportError } from '../../../manager/import-error-collector';
 import { AssetHandler } from '../../../@types/protected';
 
 function basenameNoExt(p: string): string {
@@ -47,10 +48,9 @@ export const DragonBonesAtlasHandler: AssetHandler = {
                 asset._assetDB.taskManager.resume(asset.task);
             }
             if (!texAsset || !texAsset.imported) {
-                console.warn(
-                    i18nTranslate('importer.dragonbones_atlas.texture_not_imported', { texture: imgPath }) +
-                    ` {asset(${asset.uuid})}`,
-                );
+                const message = i18nTranslate('importer.dragonbones_atlas.texture_not_imported', { texture: imgPath });
+                recordCurrentImportError(message);
+                console.warn(`${message} {asset(${asset.uuid})}`);
                 return false;
             } else if (!fs.existsSync(imgPath)) {
                 throw new Error(

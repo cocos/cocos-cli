@@ -1,5 +1,6 @@
  
 
+import { recordCurrentImportError } from '../../manager/import-error-collector';
 import { Asset, AssetDB, forEach } from '@cocos/asset-db';
 import { AssetHandler, IAsset } from '../../@types/protected';
 import { EffectAsset } from 'cc';
@@ -144,6 +145,7 @@ export const EffectHandler: AssetHandler = {
                 }
                 return true;
             } catch (err) {
+                recordCurrentImportError(err);
                 console.error(err);
                 return false;
             }

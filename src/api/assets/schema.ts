@@ -239,7 +239,18 @@ export const SchemaSerializedAssetResult = z.object({
 export const SchemaMaterialEffectsResult = z.record(z.string(), SchemaMaterialEffectInfo).describe('Available material effects keyed by effect UUID');
 export const SchemaMaterialEffectResult = z.array(SchemaMaterialTechniqueDump).describe('Material effect technique dump list');
 export const SchemaMaterialResult = SchemaMaterialDump.describe('Material dump result');
-export const SchemaRefreshDirResult = z.null().describe('Refresh asset directory result'); // 刷新资源目录结果
+export const SchemaRefreshImportError = z.object({
+    url: z.string().describe('Asset db:// URL (or path) that failed to import'),
+    uuid: z.string().optional().describe('Asset UUID when assigned'),
+    importer: z.string().describe('Importer handler name (for example effect, material, scene, typescript)'),
+    message: z.string().describe('Import or compilation error message'),
+    preexisting: z.boolean().optional().describe('True when the asset was already invalid before this refresh and not re-imported'),
+}).describe('Asset import error encountered during refresh');
+
+export const SchemaRefreshDirResult = z.object({
+    importErrors: z.array(SchemaRefreshImportError).describe('Assets that reported import or reference errors during or remaining after this refresh'),
+    truncated: z.boolean().optional().describe('True when more import errors occurred than returned in importErrors'),
+}).nullable().describe('Refresh asset directory result');
 export const SchemaUUIDResult = z.string().nullable().describe('Unique identifier UUID of the asset'); // 资源的唯一标识符 UUID
 export const SchemaPathResult = z.string().nullable().describe('File system path of the asset'); // 资源的文件系统路径
 export const SchemaUrlResult = z.string().nullable().describe('Database URL address of the asset'); // 资源的数据库 URL 地址

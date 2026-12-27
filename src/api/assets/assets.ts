@@ -123,6 +123,7 @@ import {
     queryAnimationMask as queryAnimationMaskCore,
     saveAnimationMask as saveAnimationMaskCore,
 } from '../../core/assets/animation-mask';
+import { refreshAssetWithReport } from '../../core/assets/manager/import-error-collector';
 
 export class AssetsApi {
 
@@ -166,7 +167,16 @@ export class AssetsApi {
         };
 
         try {
-            await assetManager.refreshAsset(dir);
+            const report = await refreshAssetWithReport(dir);
+            if (report.importErrors.length) {
+                ret.data = {
+                    importErrors: report.importErrors,
+                    ...(report.truncated ? { truncated: true } : {}),
+                };
+                const summary = report.importErrors.slice(0, 3).map(({ url, importer, message }) =>
+                    `${url} (${importer}): ${message.split(/\r?\n/, 1)[0].slice(0, 500)}`).join('; ');
+                ret.reason = `Refresh completed with ${report.totalErrors} import error(s): ${summary}`.slice(0, 2000);
+            }
         } catch (e) {
             ret.code = getCommonErrorStatus(e);
             console.error('refresh dir fail:', e);
