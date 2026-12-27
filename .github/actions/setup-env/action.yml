@@ -66,10 +66,22 @@ runs:
         path: packages/engine
         key: engine-source-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.npm-config.outputs.node }}-${{ hashFiles('repo.json', 'workflow/update-repo.js', 'workflow/install-engine.js') }}
 
+    - name: Check restored engine source
+      id: engine-source-ready
+      if: steps.engine-source-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if node workflow/engine-source-ready.js; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Cached engine source needs a refresh."
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Test SDK workflows and fetch PR engine source
       shell: bash
       env:
-        FETCH_IN_PARALLEL: ${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' }}
+        FETCH_IN_PARALLEL: ${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' && steps.engine-source-ready.outputs.ready != 'true' }}
         RUN_WORKFLOW_TESTS: ${{ inputs.run-workflow-tests }}
       run: |
         # These suites use isolated fixtures. Do not install engine dependencies until both finish.
@@ -91,12 +103,12 @@ runs:
         exit "$tests"
 
     - name: Fetch engine source explicitly
-      if: inputs.prepare-engine-source == 'true' && github.event_name != 'pull_request'
+      if: inputs.prepare-engine-source == 'true' && github.event_name != 'pull_request' && steps.engine-source-ready.outputs.ready != 'true'
       shell: bash
       run: npm run update:repos
 
     - name: Install engine source dependencies explicitly
-      if: inputs.prepare-engine-source == 'true'
+      if: inputs.prepare-engine-source == 'true' && steps.engine-source-ready.outputs.ready != 'true'
       shell: bash
       run: npm run install:engine
 

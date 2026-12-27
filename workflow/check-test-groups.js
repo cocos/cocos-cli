@@ -20,8 +20,12 @@ assert.equal(parallel.filter(file => serial.includes(file)).length, 0, 'Test gro
 assert.deepEqual(new Set([...parallel, ...serial]), new Set(all), 'Test groups must cover the original suite');
 const { assignSerialShards } = require('./serial-shard');
 const serialRelative = serial.map(file => path.relative(root, file).split(path.sep).join('/'));
-const shards = assignSerialShards(serialRelative, 2);
-assert.equal(shards[0].files.filter(file => shards[1].files.includes(file)).length, 0, 'Serial shards overlap');
+const shards = assignSerialShards(serialRelative, 3);
+for (let index = 0; index < shards.length; index++) {
+    for (let other = index + 1; other < shards.length; other++) {
+        assert.equal(shards[index].files.filter(file => shards[other].files.includes(file)).length, 0, 'Serial shards overlap');
+    }
+}
 assert.deepEqual(new Set(shards.flatMap(shard => shard.files)), new Set(serialRelative), 'Serial shards must cover the serial suite');
 console.log(`Test groups verified: ${all.length} total = ${parallel.length} parallel + ${serial.length} serial`);
-console.log(`Serial shards verified: ${shards[0].files.length}+${shards[1].files.length} files, ${shards[0].seconds}s/${shards[1].seconds}s estimated`);
+console.log(`Serial shards verified: ${shards.map(shard => shard.files.length).join('+')} files, ${shards.map(shard => shard.seconds + 's').join('/')} estimated`);

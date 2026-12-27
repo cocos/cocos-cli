@@ -109,11 +109,12 @@ test('shared CI setup prepares the SDK explicitly after installing dependencies'
     const engine = steps.findIndex(step => step.run === 'npm run install:engine');
     assert.ok(steps.indexOf(installs[0]) < steps.indexOf(checks) && steps.indexOf(checks) < steps.indexOf(sequential));
     assert.ok(steps.indexOf(sequential) < engine && engine < prepare);
-    assert.equal(checks.env.FETCH_IN_PARALLEL, "${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' }}");
+    assert.equal(checks.env.FETCH_IN_PARALLEL, "${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' && steps.engine-source-ready.outputs.ready != 'true' }}");
     assert.equal(checks.env.RUN_WORKFLOW_TESTS, '${{ inputs.run-workflow-tests }}');
     assert.equal(action.inputs['run-workflow-tests'].default, 'true');
     assert.equal(action.inputs['generate-dts'].default, 'true');
-    assert.equal(sequential.if, "inputs.prepare-engine-source == 'true' && github.event_name != 'pull_request'");
+    assert.equal(sequential.if, "inputs.prepare-engine-source == 'true' && github.event_name != 'pull_request' && steps.engine-source-ready.outputs.ready != 'true'");
+    assert.equal(steps[engine].if, "inputs.prepare-engine-source == 'true' && steps.engine-source-ready.outputs.ready != 'true'");
     assert.match(checks.run, /npm run update:repos &[\s\S]*RUN_WORKFLOW_TESTS[\s\S]*test:install-workflow[\s\S]*wait "\$fetch_pid"/);
     assert.ok(!steps.some(step => step.run === 'npm run build'));
 });
@@ -218,6 +219,7 @@ test('engine source cache restores before fetch and saves after dependency insta
     const action = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/actions/setup-env/action.yml'), 'utf8'));
     const steps = action.runs.steps;
     const restore = steps.find(step => step.id === 'engine-source-cache');
+    const ready = steps.find(step => step.id === 'engine-source-ready');
     const fetch = steps.find(step => step.run?.includes('npm run update:repos'));
     const install = steps.find(step => step.run === 'npm run install:engine');
     const save = steps.find(step => step.with?.key?.includes('engine-source-cache.outputs.cache-primary-key'));
@@ -227,19 +229,23 @@ test('engine source cache restores before fetch and saves after dependency insta
     for (const input of ['runner.os', 'runner.arch', 'outputs.node', 'repo.json', 'workflow/update-repo.js', 'workflow/install-engine.js']) {
         assert.ok(restore.with.key.includes(input), input);
     }
+    assert.equal(ready.if, "steps.engine-source-cache.outputs.cache-hit == 'true'");
+    assert.match(ready.run, /engine-source-ready\.js/);
+    assert.equal(install.if, "inputs.prepare-engine-source == 'true' && steps.engine-source-ready.outputs.ready != 'true'");
     assert.equal(save.with.path, restore.with.path);
     assert.equal(save.if, "inputs.prepare-engine-source == 'true' && steps.engine-source-cache.outputs.cache-hit != 'true'");
-    const order = [restore, fetch, install, save].map(step => steps.indexOf(step));
+    const order = [restore, ready, fetch, install, save].map(step => steps.indexOf(step));
     assert.ok(order.every((index, i) => index >= 0 && (!i || index > order[i - 1])));
 });
 
-test('PR Test splits serial unit files across two jobs', () => {
+test('PR Test splits serial unit files across three shards', () => {
     const workflow = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/workflows/pr-test.yml'), 'utf8'));
-    const first = workflow.jobs['pr-test'].steps.find(step => step.run === 'npm run test:quiet -- --serial-shard=1/2');
-    const second = workflow.jobs['pr-test-serial'].steps.find(step => step.run === 'npm run test:quiet -- --serial-only --serial-shard=2/2');
+    const first = workflow.jobs['pr-test'].steps.find(step => step.run === 'npm run test:quiet -- --serial-shard=1/3');
+    const rest = workflow.jobs['pr-test-serial'].steps.find(step => step.run === 'npm run test:quiet -- --serial-only --serial-shard=${{ matrix.shard }}/3');
     assert.ok(first);
-    assert.ok(second);
+    assert.ok(rest);
     assert.deepEqual(workflow.jobs['pr-test-serial'].strategy.matrix.os, ['windows-2022', 'macos-latest']);
+    assert.deepEqual(workflow.jobs['pr-test-serial'].strategy.matrix.shard, [2, 3]);
     assert.equal(workflow.jobs['pr-test-serial'].needs, 'check-changes');
     const setup = workflow.jobs['pr-test-serial'].steps.find(step => step.uses === './.github/actions/setup-env');
     assert.equal(setup.with['run-workflow-tests'], 'false');
