@@ -1,7 +1,8 @@
 jest.mock('../src/api/decorator/decorator.js', () => jest.requireActual('../src/api/decorator/decorator'), { virtual: true });
-jest.mock('cc', () => ({ EffectAsset: class {} }));
-jest.mock('cc/editor/custom-pipeline', () => ({}));
-jest.mock('cc/editor/serialization', () => ({}));
+jest.mock('cc', () => ({ __esModule: true, EffectAsset: class {} }), { virtual: true });
+jest.mock('../packages/cc-module/index.js', () => ({ __esModule: true, EffectAsset: class {} }));
+jest.mock('cc/editor/custom-pipeline', () => ({}), { virtual: true });
+jest.mock('cc/editor/serialization', () => ({}), { virtual: true });
 jest.mock('../src/core/assets/effect-compiler', () => ({
     options: {}, buildEffect: jest.fn(), addChunk: jest.fn(),
 }));
