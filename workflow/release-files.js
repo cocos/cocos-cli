@@ -17,6 +17,13 @@ const legacySceneRuntimeFiles = [
     'static/web/scene-bundle.js.map',
 ];
 const platformsDir = 'packages/platforms';
+// These builders extract their ZIP in place and may leave a previous game's files beside it.
+const quickGameCaches = new Set(['quickgame-toolkit', 'huawei-rpk-tools', 'honor-pack-tools']);
+function isQuickGameCache(file) {
+    const match = /^packages\/platforms\/[^/]+\/tools\/([^/]+)(?:\/|$)/i.exec(file);
+    return Boolean(match && quickGameCaches.has(match[1].toLowerCase()));
+}
+
 const platformRuntimeDirs = ['dist', 'static', 'i18n', 'tools', 'webgame'];
 const platformPatterns = [...platformRuntimeDirs.map(dir => `${dir}/**`), 'loader/**', 'node_modules/**', 'package.json', 'package.nls*.json', 'README*', 'LICENSE*', 'NOTICE*']
     .map(pattern => `${platformsDir}/*/${pattern}`);
@@ -30,6 +37,7 @@ function platformRuntimePath(file, { includeDependencies = false, includeDirecto
     const [, , , area, ...children] = file.split('/');
     if (!area) return true;
     if (area === 'node_modules') return includeDependencies;
+    if (area === 'tools' && isQuickGameCache(file)) return false;
     if (area === 'loader') {
         const relative = children.join('/');
         if (includeDirectories && (!relative || relative === target)) return true;
@@ -46,6 +54,8 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     ignore = [...ignore, ...privateFiles, '**/__MACOSX/**', '**/.DS_Store',
         // Match the ZIP exclusions before hashing the tool payload.
         'static/tools/**/*.DS_Store', 'static/tools/**/*.Thumbs.db'];
+    // Prune large unpacked node_modules trees before globbing the platform sources.
+    for (const name of quickGameCaches) ignore.push(platformsDir + '/*/tools/' + name + '/**');
     const tools = getToolsForPlatform(platform);
     // Globs with a literal prefix start inside that directory, even with link traversal disabled.
     const inputDirs = ['static', toolsDir, 'packages', ...tools.map(tool => toolsDir + '/' + tool.dist)];
@@ -222,5 +232,5 @@ async function installPlatformDependencies(root, platforms) {
     }
 }
 
-module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
+module.exports = { isQuickGameCache, filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
     refreshSignedToolDigests, removeForeignDependencyTools, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };

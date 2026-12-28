@@ -30,7 +30,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
-const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
+const { isQuickGameCache, platformRuntimePath, platformRuntimeContent } = require('./release-files');
 const { foreignHostTool, hostToolArchive } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
@@ -310,6 +310,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
             if (name === '.bin' || isExcludedName(name)) return;
+            if (relative.startsWith('/tools/') && isQuickGameCache(PLATFORMS_DIR + '/' + entry + relative)) return;
             const real = await fsp.realpath(source).catch(error => {
                 // Local plugins may contain dangling links. Every staged release file is required.
                 if (platformLockSha256 || error.code !== 'ENOENT') throw error;

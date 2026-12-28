@@ -508,14 +508,21 @@ test('quick-game tools come from plugins, even with a legacy CLI cache', async t
     const obsolete = ['quickgame-toolkit', 'huawei-rpk-tools', 'xiaomi-pack-tools'];
     const archives = ['oppo/tools/quickgame-toolkit.zip', 'huawei/tools/huawei-rpk-tools.zip', 'honor/tools/honor-pack-tools.zip']
         .map(file => 'packages/platforms/' + file);
-    for (const file of archives) write(root, file);
+    for (const file of archives) {
+        write(root, file);
+        const cache = file.slice(0, -4);
+        write(root, cache + '/dist/old-game.rpk');
+        write(root, cache + '/node_modules/pkg/index.js');
+        write(root, cache + '-extra/keep.txt');
+    }
+    const siblings = archives.map(file => file.slice(0, -4) + '-extra/keep.txt');
     for (const name of obsolete) write(root, 'static/tools/' + name + '/node_modules/old/index.js');
     const manifest = Object.fromEntries(obsolete.map(name => [name, { url: 'old' }]));
     write(root, toolManifestPath, manifest);
     for (const platform of ['win32', 'darwin', 'linux']) {
         assert.ok(!getToolsForPlatform(platform).some(tool => obsolete.includes(tool.dist)));
         const release = await collectReleaseFiles(root, [], platform);
-        assert.deepEqual(release.files.sort(), [toolManifestPath, ...archives].sort());
+        assert.deepEqual(release.files.sort(), [toolManifestPath, ...archives, ...siblings].sort());
         assert.deepEqual(release.toolManifest, {});
     }
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);

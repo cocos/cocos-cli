@@ -7,6 +7,7 @@ const { join, resolve } = require('node:path');
 const { assertEncryptedModules } = require('./platform-npm-record.cjs');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { foreignHostTool, hostToolArchive } = require('./host-tools');
+const { isQuickGameCache } = require('./release-files');
 
 const cliRoot = resolve(__dirname, '..');
 
@@ -64,7 +65,7 @@ async function prepareReleaseFiles(options) {
     for (const file of prepared.files) {
         if (!file.path.startsWith('packages/platforms/')) continue;
         const source = file.source || join(options.root, file.path);
-        if (foreignHostTool(file.path, process.platform, source, file.content)) {
+        if (isQuickGameCache(file.path) || foreignHostTool(file.path, process.platform, source, file.content)) {
             excluded.add(file);
             continue;
         }

@@ -24,6 +24,19 @@ async function fixture(t) {
     return { root, files: [{ path: 'dist/index.js' }], target: 'release' };
 }
 
+test('release inputs omit extracted partner tools and retain other runtime files', async t => {
+    const input = await fixture(t);
+    const tools = 'packages/platforms/honor@partner/tools/';
+    const zip = { path: tools + 'honor-pack-tools.zip', content: Buffer.from('archive') };
+    const keep = { path: tools + 'helper.js' };
+    const cache = { path: tools + 'honor-pack-tools/dist/old-game.rpk' };
+    input.files = [zip, cache, keep];
+    for (const dryRun of [true, false]) {
+        const { files } = await prepareReleaseFiles({ ...input, dryRun });
+        assert.deepEqual(files, [zip, keep]);
+    }
+});
+
 test('SDK downloads alone do not enable platform npm downloads', async t => {
     const input = await fixture(t);
     process.env.COCOS_RELEASE_EXTENSION_DIR = input.root;

@@ -200,6 +200,8 @@ test('a plugin with a bundled adb ZIP produces a host component and keeps a port
     const platforms = temporary(t);
     const JSZip = require('jszip');
     const file = 'honor/tools/honor-pack-tools.zip';
+    const cached = file.slice(0, -4) + '/dist/old-game.rpk';
+    write(platforms, cached, 'private');
     const prefix = 'node_modules/adb-driver/bin/';
     write(platforms, 'honor/package.json', { name: 'honor', contributes: { builder: { platform: 'honor' } } });
     write(platforms, file);
@@ -219,6 +221,7 @@ test('a plugin with a bundled adb ZIP produces a host component and keeps a port
     const archive = index.components['platform-honor'].artifacts[host].file;
     const dest = temporary(t);
     await tar.extract({ file: path.join(output, archive), cwd: dest });
+    assert.ok(!fs.existsSync(path.join(dest, 'packages/platforms', cached)));
     const shipped = await JSZip.loadAsync(fs.readFileSync(path.join(dest, 'packages/platforms', file)));
     assert.equal(Boolean(shipped.file(prefix + 'mac/adb')), process.platform === 'darwin');
     assert.equal(Boolean(shipped.file(prefix + 'window/adb.exe')), process.platform === 'win32');

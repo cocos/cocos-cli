@@ -130,6 +130,8 @@ test('SDK packages the filtered platform ZIP and records the digest of the emitt
     const prefix = 'static/tools/' + tool.dist;
     const base = 'node_modules/adb-driver/bin/';
     const file = 'packages/platforms/honor/tools/honor-pack-tools.zip';
+    const cached = file.slice(0, -4) + '/dist/old-game.rpk';
+    write(options.source, cached, 'private');
     const zip = new JSZip();
     for (const name of ['mac/adb', 'window/adb.exe']) {
         zip.file(base + name, name);
@@ -142,6 +144,7 @@ test('SDK packages the filtered platform ZIP and records the digest of the emitt
     const record = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(options.source, prefix)) };
     write(options.source, 'static/tools/manifest.json', { [tool.dist]: record });
     await packSdk(options);
+    assert.ok(!fs.existsSync(path.join(options.output, cached)));
     const shipped = fs.readFileSync(path.join(options.output, file));
     const deployed = await JSZip.loadAsync(shipped);
     assert.equal(Boolean(deployed.file(base + 'mac/adb')), process.platform === 'darwin');
