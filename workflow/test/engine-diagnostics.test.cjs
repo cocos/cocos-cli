@@ -175,8 +175,9 @@ test('engine list treats a CLI with no default engine yet as pending, and still 
         if (previousRegistry === undefined) delete process.env.COCOS_ENGINE_REGISTRY; else process.env.COCOS_ENGINE_REGISTRY = previousRegistry;
     });
     delete process.env.COCOS_ENGINE_REGISTRY;
-    process.env.COCOS_ENGINE_STORE = fs.mkdtempSync(path.join(os.tmpdir(), 'engine store '));
-    t.after(() => fs.rmSync(process.env.COCOS_ENGINE_STORE, { recursive: true, force: true }));
+    const store = fs.mkdtempSync(path.join(os.tmpdir(), 'engine store '));
+    process.env.COCOS_ENGINE_STORE = store;
+    t.after(() => fs.rmSync(store, { recursive: true, force: true }));
     fs.rmSync(engine, { recursive: true });
     fs.unlinkSync(path.join(root, 'config.local.json'));
     fs.writeFileSync(path.join(root, 'engine-parts.json'), fs.readFileSync(path.join(cli, 'engine-parts.json')));

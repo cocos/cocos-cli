@@ -437,10 +437,6 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
 
     const components = {};
     const hostComponents = new Set();
-    for (const file of plan.filteredTools) {
-        const owner = owners.get(packageRootOf(file));
-        if (owner) hostComponents.add(owner);
-    }
     for (const [name, component] of Object.entries(catalog.components)) {
         if (holdsTools(component)) hostComponents.add(name);
         components[name] = { title: component.title, deps: graph.deps[name], packs: component.packs, files: [], packages: [] };
@@ -458,6 +454,14 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
         if (catalog.components[companion]) throw new Error(`Component "${companion}" has the name of the third-party dependencies of "${name}"`);
         components[companion] = { title: `Third-party dependencies of ${name}`, deps: [], packs: [], files: packaged, packages: component.packages, dependenciesOf: name };
         Object.assign(component, { deps: [...component.deps, companion].sort(), files: component.files.filter(file => !isPackaged(file)), packages: [] });
+    }
+    // A Windows fallback filtered out on Mac still belongs to the package that ships it.
+    // After third-party files move into <component>-deps, that companion is the host-specific archive.
+    for (const file of plan.filteredTools || []) {
+        const owner = owners.get(packageRootOf(file));
+        if (!owner) continue;
+        const companion = `${owner}${DEPS_SUFFIX}`;
+        hostComponents.add(components[companion] ? companion : owner);
     }
     const platformMap = { ...catalog.platforms };
     /** 合作方 → 只给它的平台 → 组件 */

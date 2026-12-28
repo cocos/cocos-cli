@@ -289,10 +289,12 @@ test('a filtered executable in a shared CLI dependency keeps its owning componen
     write(root, 'node_modules/shared/node_modules/v-unzip/package.json', { name: 'v-unzip', version: '1.1.0' });
     write(root, unzip);
     const mac = await publish('darwin');
-    assert.deepEqual(Object.keys(artifacts('a')), ['darwin-' + process.arch]);
+    // Third-party packages, including this shared executable, ship in the companion component.
+    assert.deepEqual(Object.keys(artifacts('a-deps')), ['darwin-' + process.arch]);
+    assert.ok(artifacts('a').any);
     const win = await publish('win32');
     assert.equal(win.revision, mac.revision);
-    assert.ok((await entries(path.join(output, artifacts('a')['win32-' + process.arch].file))).includes(unzip));
+    assert.ok((await entries(path.join(output, artifacts('a-deps')['win32-' + process.arch].file))).includes(unzip));
 });
 
 test('republishing a plugin isolates old any archives and their installed receipts', async t => {
