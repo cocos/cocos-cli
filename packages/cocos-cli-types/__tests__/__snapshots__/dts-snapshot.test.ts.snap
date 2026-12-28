@@ -1458,6 +1458,8 @@ export declare interface IAssetWriteFileOptions extends IAssetOperationOptionsBa
     overwrite?: boolean;
 }
 export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -1507,6 +1509,12 @@ export declare interface IFbxSetting {
     preferLocalTimeSpan?: boolean;
     smartMaterialEnabled?: boolean;
     matchMeshNames?: boolean;
+}
+export declare interface IFilePresentation {
+    editPresentation?: 'filepath';
+    editPresentationOptions?: {
+        protocols: ('project' | 'file')[];
+    };
 }
 declare interface IImagePixelExtractionOptions {
     rect: {
@@ -4582,6 +4590,8 @@ export declare interface IBuilder {
     break(reason: string): void;
 }
 export declare type IBuilderConfigItem = IConfigItem & {
+    editPresentation?: ICocosConfigurationPropertySchema['editPresentation'];
+    editPresentationOptions?: ICocosConfigurationPropertySchema['editPresentationOptions'];
     experiment?: boolean;
     hidden?: boolean;
     verifyRules?: string[];
@@ -4998,6 +5008,8 @@ export declare interface ICMakeConfig {
     USE_SERVER_MODE: string;
 }
 export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -5247,6 +5259,12 @@ export declare interface IFbxSetting {
     preferLocalTimeSpan?: boolean;
     smartMaterialEnabled?: boolean;
     matchMeshNames?: boolean;
+}
+export declare interface IFilePresentation {
+    editPresentation?: 'filepath';
+    editPresentationOptions?: {
+        protocols: ('project' | 'file')[];
+    };
 }
 export declare type IFlags = Record<string, boolean | number>;
 export declare interface IGroup {
@@ -10852,6 +10870,8 @@ export declare interface ICocosConfigurationNode {
     properties: Record<string, ICocosConfigurationPropertySchema>;
 }
 export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -10900,6 +10920,12 @@ declare interface IConfigurationRegistry {
     register<T extends IBaseConfiguration_2>(moduleName: string, instance: T, registration: IConfigurationRegistration): Promise<T>;
     unregister(moduleName: string): Promise<void>;
     getMetadata(): Promise<ICocosConfigurationNode_2[]>;
+}
+export declare interface IFilePresentation {
+    editPresentation?: 'filepath';
+    editPresentationOptions?: {
+        protocols: ('project' | 'file')[];
+    };
 }
 declare interface IMigrationTarget {
     sourceScope: CocosCreatorConfigScope;
@@ -12906,6 +12932,8 @@ export declare interface ICocosConfigurationNode {
     properties: Record<string, ICocosConfigurationPropertySchema>;
 }
 export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -13036,6 +13064,12 @@ export declare interface IFeatureItem extends BaseItem {
     flags: { [k: string]: Pick<BaseItem, 'default' | 'label' | 'description'> & { 'ui-type': 'checkbox' | 'select' } }
     isNativeModule?: boolean;
     cmakeConfig?: string;
+}
+export declare interface IFilePresentation {
+    editPresentation?: 'filepath';
+    editPresentationOptions?: {
+        protocols: ('project' | 'file')[];
+    };
 }
 export declare type IFlags = Record<string, boolean | number>;
 export declare type IFlags_2 = Record<string, boolean | number>;

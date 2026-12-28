@@ -72,6 +72,7 @@ function extractFilePickerPath(value: unknown): string {
     if (Array.isArray(value)) return extractFilePickerPath(value[0]);
     if (typeof value === 'object') {
         const item = value as { fsPath?: unknown; path?: unknown; value?: unknown; uri?: { fsPath?: unknown; path?: unknown } };
+        if (typeof item.value === 'string' && item.value.startsWith('project://')) return item.value;
         return extractFilePickerPath(item.fsPath || item.path || item.value || item.uri?.fsPath || item.uri?.path);
     }
     return '';

@@ -1,7 +1,7 @@
 const fs = require('fs-extra');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { readGitCommit } = require('./utils');
+const { publishArchive, readGitCommit } = require('./utils');
 const { sdkArchiveUrl, cliIconUrl } = require('./sdk-archive-url');
 
 async function hashReleaseZip(zipFile) {
@@ -50,4 +50,16 @@ async function writeReleaseInfo(releaseDir, { type, enginePath, receipt, zipSha2
     }, { spaces: 2 });
 }
 
-module.exports = { hashReleaseZip, writeReleaseInfo };
+// Keep the final receipt absent until FTP succeeds and the JSON is complete.
+async function publishNpmReceipt(file, data) {
+    const staging = await fs.mkdtemp(path.join(path.dirname(file), '.npm-receipt-'));
+    try {
+        const staged = path.join(staging, 'receipt.json');
+        await fs.writeJson(staged, data, { spaces: 2, flag: 'wx', mode: 0o600 });
+        await publishArchive(staged, file);
+    } finally {
+        await fs.remove(staging);
+    }
+}
+
+module.exports = { hashReleaseZip, writeReleaseInfo, publishNpmReceipt };

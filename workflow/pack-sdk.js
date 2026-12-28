@@ -11,17 +11,13 @@ const semver = require('semver');
 const { assertSdkComplete, resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
-const { foreignHostTool } = require('./host-tools');
+const { foreignHostTool, assertQuickGameUnzip, requiredQuickGameTool } = require('./host-tools');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
-const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent,
-    installPlatformDependencies, legacySceneRuntimeFiles } = require('./release-files');
+const { filterToolManifest, localQuickGameTools, isPlatformCache, isPlatformPath, platformRuntimePath, platformRuntimeContent,
+    installPlatformDependencies, isTypeScriptPackage, isTypeScriptEditorFile, typeScriptRuntimeManifest, legacySceneRuntimeFiles } = require('./release-files');
 const { ToolDownloader, getToolsForPlatform, isKnownToolUrl } = require('./download-tools');
-// Snapshots and PinK extras omit nested node_modules. These standalone npm
-// tools cannot run without them. Keep the full installations for release.js
-// and the independently packaged platform ZIPs, never cache a partial copy.
-const standaloneNpmTools = new Set(['xiaomi-pack-tools', 'quickgame-toolkit', 'huawei-rpk-tools']);
-const snapshotTools = getToolsForPlatform().filter(tool => !standaloneNpmTools.has(tool.dist));
+const snapshotTools = getToolsForPlatform();
 const hostToolDirs = new Set(snapshotTools.map(tool => tool.dist));
 const CLI_TYPES = ['packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts'];
 // Windows MAX_PATH (260) minus typical install root + "resources/toolchain/cli/" (~95 chars) leaves ~160 chars for CLI-relative paths.
@@ -37,7 +33,7 @@ const REQUIRED = {
     engine: ['cc.config.json', 'cocos/core/platform/macro.ts', 'editor/engine-features/render-config.json', ...ENGINE_COMPILER_OUTPUTS, 'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts'],
 };
 const slash = value => value.split(path.sep).join('/');
-const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8'));
+const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
 function inside(parent, child) {
     const relative = path.relative(parent, child);
     return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
@@ -108,17 +104,11 @@ function isExcludedName(name) {
     return ['.git', '.github', '.idea', '.vscode', '.omc', '.DS_Store'].includes(name) || isPrivateConfigName(name);
 }
 
-function excluded(relative, kind, dependency, packageName) {
+function excluded(relative, kind, dependency) {
     const parts = relative.split('/');
     if (parts.some(part => part === 'node_modules' || isExcludedName(part))) return true;
     if (kind === 'engine' && ['.gitignore', '.gitmodules'].includes(parts.at(-1))) return true;
-    if (dependency) {
-        if (kind === 'cli') {
-            if (packageName === 'typescript' && (relative === 'loc/lcl' || relative.startsWith('loc/lcl/'))) return true;
-            if (/\.(?:[cm]?js|d\.[cm]?ts|css)\.map$/i.test(relative)) return true;
-        }
-        return false;
-    }
+    if (dependency) return kind === 'cli' && /\.(?:[cm]?js|d\.[cm]?ts|css)\.map$/i.test(relative);
     if (kind === 'cli' && (parts.includes('__MACOSX') || legacySceneRuntimeFiles.includes(relative))) return true;
     if (kind === 'cli' && isPlatformPath(relative) && !platformRuntimePath(relative, { includeDirectories: true })) return true;
     if (kind === 'cli' && relative.startsWith('static/tools/') && parts[2] !== 'manifest.json' && !hostToolDirs.has(parts[2])) return true;
@@ -133,23 +123,45 @@ function excluded(relative, kind, dependency, packageName) {
 
 async function scanUnit(unit, kind, trimmedTools, filteredTools) {
     const files = [];
-    const packageName = unit.dependency ? unit.manifest?.name : undefined;
+    const platformsRoot = path.join(unit.root, 'packages/platforms') + path.sep;
+    const linkedRoot = unit.source !== path.join(unit.root, unit.destination);
+    let pluginTools;
+    const linkedTools = new Map();
+    const trimEditor = kind === 'cli' && unit.dependency && isTypeScriptPackage(unit.manifest.name);
     async function walk(source, relative, ancestors) {
+        if (trimEditor && isTypeScriptEditorFile(relative)) return;
         const destination = slash(path.join(unit.destination, relative));
         function omit() {
             if (!destination.startsWith('static/tools/')) return;
             const dist = destination.split('/')[2];
             if (hostToolDirs.has(dist)) trimmedTools?.add(dist);
         }
-        if (excluded(unit.dependency ? relative : destination, kind, unit.dependency, packageName)) return omit();
+        if (pluginTools && isPlatformCache(destination, pluginTools)) return;
+        if (excluded(unit.dependency ? relative : destination, kind, unit.dependency)) return omit();
         const real = await fsp.realpath(source);
         if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
         if (!unit.dependency && kind === 'cli' && isPlatformPath(destination) && real !== source) {
             throw new Error('Platform SDK inputs must not include symbolic links: ' + source);
         }
+        // Workspace dependencies already have a resolved source at the start of the walk.
+        // Check their physical location as well as links encountered further down.
+        if (kind === 'cli' && (linkedRoot || real !== source) && real.startsWith(platformsRoot)) {
+            const physical = slash(path.relative(unit.root, real));
+            const directory = physical.split('/')[2];
+            if (!linkedTools.has(directory)) {
+                const tools = await localQuickGameTools({ cwd: unit.root, followSymbolicLinks: false }, directory);
+                linkedTools.set(directory, tools.get(directory));
+            }
+            if (isPlatformCache(physical, linkedTools)) {
+                throw new Error('SDK input link targets a quick-game cache: ' + destination);
+            }
+        }
         if (ancestors.has(real)) throw new Error(`Circular link: ${source}`);
         const stat = await fsp.stat(source);
         if (stat.isDirectory()) {
+            if (kind === 'cli' && destination === 'packages/platforms') {
+                pluginTools = await localQuickGameTools({ cwd: unit.root, followSymbolicLinks: false });
+            }
             const next = new Set(ancestors).add(real);
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
         } else if (stat.isFile()) {
@@ -157,7 +169,9 @@ async function scanUnit(unit, kind, trimmedTools, filteredTools) {
                 if (unit.dependency) filteredTools?.push(destination);
                 return omit();
             }
-            const content = kind === 'cli' && isPlatformPath(destination) ? await platformRuntimeContent(source, destination) : undefined;
+            let content;
+            if (trimEditor && relative === 'package.json') content = typeScriptRuntimeManifest(unit.manifest);
+            else if (kind === 'cli' && isPlatformPath(destination)) content = await platformRuntimeContent(source, destination);
             files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
         }
     }
@@ -249,7 +263,7 @@ async function supplementSimulatorDependencies(plan, source) {
     console.log('Added simulator build dependencies from the matching source checkout: ' + missing.join(', '));
 }
 
-async function planSdk({ kind, source, dryRun = true, extraDependencies = [], preparedRelease = false }) {
+async function planSdk({ kind, source, dryRun = true, extraDependencies = [], preparedRelease = false, includePlatforms = true }) {
     const { root, pkg } = resolveSdkSource(kind, source);
     for (const required of REQUIRED[kind]) {
         const stat = fs.statSync(path.join(root, required), { throwIfNoEntry: false });
@@ -259,7 +273,7 @@ async function planSdk({ kind, source, dryRun = true, extraDependencies = [], pr
     const bundledPackages = kind === 'engine' && fs.existsSync(path.join(root, XCODE_TOOL, 'package.json')) ? [XCODE_TOOL] : [];
     const graph = dependencies(root, withExtraDependencies(root, pkg, extraDependencies), bundledPackages);
     const units = (kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS)
-        .filter(relative => relative !== 'packages/platforms' || !usesPlatformReleaseLock())
+        .filter(relative => relative !== 'packages/platforms' || (includePlatforms && !usesPlatformReleaseLock()))
         .filter(relative => fs.existsSync(path.join(root, relative)))
         .map(relative => ({ source: path.join(root, relative), destination: relative, dependency: false, root }));
     for (const node of graph.nodes) units.push({ ...node, dependency: true, root });
@@ -514,6 +528,14 @@ async function packSdkSnapshot(options, dependencyStage) {
         if (platforms.length) await collectPlatformDependencies(root, platforms, files, plan.graph, prepared.platformManifests);
     }
     if (kind === 'cli') files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    if (kind === 'cli' && prepared.platformManifests.size) {
+        let paths;
+        for (const [directory, manifest] of prepared.platformManifests) {
+            if (!requiredQuickGameTool(manifest, path.basename(directory))) continue;
+            paths ??= new Set(files.map(file => file.path));
+            assertQuickGameUnzip(directory, file => paths.has(file));
+        }
+    }
     if (kind === 'cli') assertCliPathLengths(files);
     const summary = { kind: plan.kind, version: plan.version, output, files: files.length, bytes: files.reduce((sum, entry) => sum + entry.bytes, 0), dependencies: plan.graph.nodes.length, dependencyWarnings: plan.graph.warnings,
         ...(extensionMetadata ? { releaseExtension: extensionMetadata } : {}) };
