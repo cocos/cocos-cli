@@ -313,6 +313,10 @@ test('npm plugins require the Huawei tool entry in the archive, even if it has b
     damaged[14] ^= 1;
     fs.writeFileSync(path.join(platforms, file), damaged);
     await assert.rejects(planCliComponents(options), /CRC mismatch/);
+    const wrongSize = await archive.generateAsync({ type: 'nodebuffer' });
+    wrongSize.writeUInt32LE(1, 18);
+    fs.writeFileSync(path.join(platforms, file), wrongSize);
+    await assert.rejects(planCliComponents(options), /Inconsistent ZIP headers/);
     fs.writeFileSync(path.join(platforms, file), await archive.generateAsync({ type: 'nodebuffer', streamFiles: true }));
     await assert.rejects(planCliComponents(options), /Missing v-unzip runtime for packages\/platforms\/huawei/);
     writeUnzipper(platforms, 'huawei');

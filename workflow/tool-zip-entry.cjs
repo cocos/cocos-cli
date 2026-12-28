@@ -2,6 +2,21 @@
 
 const { crc32 } = require('node:zlib');
 
+// Local ZIP64 headers use 0xffffffff placeholders. Reuse the same size
+// decoding as the central directory without walking any other local headers.
+function sizesMatch(buffer, local, record, reader, ZipEntry) {
+    const sizes = new ZipEntry({}, {});
+    sizes.compressedSize = buffer.readInt32LE(local + 18);
+    sizes.uncompressedSize = buffer.readInt32LE(local + 22);
+    if (sizes.compressedSize === -1 || sizes.uncompressedSize === -1) {
+        sizes.extraFieldsLength = buffer.readUInt16LE(local + 28);
+        reader.setIndex(local + 30 + buffer.readUInt16LE(local + 26) - reader.zero);
+        sizes.readExtraFields(reader);
+        sizes.parseZIP64ExtraField(reader);
+    }
+    return sizes.compressedSize === record.compressedSize && sizes.uncompressedSize === record.uncompressedSize;
+}
+
 // JSZip normalizes names and skips the CRC in the local header. Follow the
 // central directory's offset to the exact header the native unzipper reads.
 // Use JSZip 3's ZIP64 reader for large toolkits and inspect only the entry
@@ -29,11 +44,17 @@ function entryCRC(buffer, entry, cliRoot) {
             const local = reader.zero + record.localHeaderOffset;
             const flags = buffer.readUInt16LE(local + 6);
             const localName = buffer.toString('utf8', local + 30, local + 30 + buffer.readUInt16LE(local + 26));
+            // Native unzip uses the local method and sizes. JSZip uses the central ones.
+            // Bit 3 permits placeholder sizes and CRCs in a streamed local header.
+            const streamed = flags & 8;
             if (buffer.readUInt32LE(local) !== 0x04034b50 || localName.replace(/^(?:\.\/)+/, '') !== entry
-                || ((flags ^ record.bitFlag) & 8)) throw new Error('Inconsistent ZIP headers for ' + entry);
+                || ((flags ^ record.bitFlag) & 9) // encryption and data descriptor flags
+                || buffer.readUInt16LE(local + 8) !== buffer.readUInt16LE(pos + 10)
+                || (!streamed && !sizesMatch(buffer, local, record, reader, ZipEntry))) {
+                throw new Error('Inconsistent ZIP headers for ' + entry);
+            }
             expected = record.crc32 >>> 0;
-            // Bit 3 indicates a data descriptor. The local CRC may be a placeholder.
-            if (!(flags & 8) && buffer.readUInt32LE(local + 14) !== expected) {
+            if (!streamed && buffer.readUInt32LE(local + 14) !== expected) {
                 throw new Error('Local header CRC mismatch for ' + entry);
             }
         }

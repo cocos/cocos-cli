@@ -67,6 +67,11 @@ test('tool ZIPs allow leading ./ and data descriptors but reject unsafe names an
     archive.content = await build('index.js');
     archive.content[14] ^= 1; // Local CRC only. The payload and central directory are intact.
     await assert.rejects(check(), /CRC mismatch/);
+    for (const offset of [6, 8, 18, 22]) { // Encryption flag, method and the two sizes.
+        archive.content = await build('index.js');
+        archive.content[offset] ^= 1;
+        await assert.rejects(check(), /Inconsistent ZIP headers/);
+    }
     for (const stream of [false, true]) {
         archive.content = await build('./index.js', stream);
         const { files } = await check();
@@ -89,6 +94,29 @@ test('tool ZIPs allow leading ./ and data descriptors but reject unsafe names an
     await assert.rejects(check(), /Duplicate ZIP entry/);
     archive.content = await build('./index.js', false, 0o120777);
     await assert.rejects(check(), /Missing regular file/);
+});
+
+test('tool ZIP local ZIP64 sizes are read from the extra field', async () => {
+    const { hostToolArchive } = require('../host-tools');
+    const entry = 'index.js';
+    const raw = await new (require('jszip'))().file(entry, 'run()').generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    // Model a writer that reserves ZIP64 sizes before the final file size is known.
+    const extra = Buffer.alloc(20);
+    extra.writeUInt16LE(1, 0);
+    extra.writeUInt16LE(16, 2);
+    extra.writeBigUInt64LE(BigInt(raw.readUInt32LE(22)), 4);
+    extra.writeBigUInt64LE(BigInt(raw.readUInt32LE(18)), 12);
+    raw.writeUInt16LE(45, 4);
+    raw.fill(0xff, 18, 26);
+    raw.writeUInt16LE(extra.length, 28);
+    const afterName = 30 + raw.readUInt16LE(26);
+    const archive = Buffer.concat([raw.subarray(0, afterName), extra, raw.subarray(afterName)]);
+    const offset = archive.length - 6; // Central directory offset in the comment-free end record.
+    archive.writeUInt32LE(archive.readUInt32LE(offset) + extra.length, offset);
+    const check = () => hostToolArchive('packages/platforms/test/tools/sample.zip', null, archive, process.platform, { entry });
+    await check();
+    archive[afterName + 12] ^= 1;
+    await assert.rejects(check(), /Inconsistent ZIP headers/);
 });
 
 test('quick-game ZIP validation reads the file each release target actually copies', async t => {
