@@ -53,6 +53,23 @@ test('direct part streaming preserves the standalone archive and cleans up read 
     assert.deepEqual(fs.readdirSync(output), [result.file]);
 });
 
+test('staged entries use a stable timestamp while direct entries keep their source time', async t => {
+    const { writeArchive } = require('../pack-engine-parts');
+    const root = temporary(t);
+    write(root, 'original.txt');
+    const direct = { path: 'original.txt', source: path.join(root, 'original.txt') };
+    const generated = { path: 'package.json', content: '{}' };
+    const sourceTime = new Date('2020-01-01T00:00:00.000Z');
+    fs.utimesSync(direct.source, sourceTime, sourceTime);
+    for (const files of [[generated], [direct, generated]]) {
+        const archive = await writeArchive(files, root, root, 'fixture');
+        const times = new Map();
+        await tar.list({ file: path.join(root, archive.file), onReadEntry: entry => times.set(entry.path, entry.mtime) });
+        assert.equal(times.get('./package.json').toISOString(), '1985-10-26T08:15:00.000Z');
+        if (files.includes(direct)) assert.deepEqual(times.get('./original.txt'), sourceTime);
+    }
+});
+
 const catalog = {
     schemaVersion: 1, base: ['core'],
     parts: {
@@ -81,6 +98,57 @@ function fixture(t, version = '4.0.0') {
     write(engine, 'node_modules/dep/index.js');
     return { root, engine, output: path.join(root, 'registry') };
 }
+
+test('a success message cannot mask an abnormal npm child exit', async t => {
+    const { packNpmRegistry } = require('../npm-pack-process.cjs');
+    const childProcess = require('node:child_process');
+    const fork = childProcess.fork;
+    const root = temporary(t);
+    write(root, 'early-reply.cjs', "process.once('message', () => process.send({ ok: true }, () => process.exit(7)));");
+    t.mock.method(childProcess, 'fork', (_, args, options) => fork(path.join(root, 'early-reply.cjs'), args, options));
+    await assert.rejects(packNpmRegistry('engine', {}), /engine npm registry: exit code 7/);
+});
+
+test('an unserializable plan does not leave a child waiting for a message', { timeout: 10000 }, async t => {
+    const { packNpmRegistry } = require('../npm-pack-process.cjs');
+    const fork = t.mock.method(require('node:child_process'), 'fork');
+    await assert.rejects(packNpmRegistry('engine', { sdkParts: () => {} }), /could not be cloned/);
+    assert.equal(fork.mock.calls[0].result.killed, true);
+});
+
+test('an engine child failure leaves no staged registry or ZIP', async t => {
+    const { packReleaseEngineParts } = require('../release-cli-components');
+    const { root, engine } = fixture(t);
+    const out = temporary(t);
+    const outputs = [];
+    fs.unlinkSync(path.join(engine, 'cc.config.json'));
+    await assert.rejects(packReleaseEngineParts({ root, source: engine, releaseDir: path.join(out, 'release'), outputs }),
+        /Failed to pack engine npm registry: Missing engine SDK build input: cc.config.json/);
+    assert.deepEqual(outputs, []);
+    assert.deepEqual(fs.readdirSync(out), []);
+});
+
+test('compresses parts concurrently within the limit and preserves serial archive digests', async t => {
+    const { root, engine, output } = fixture(t);
+    await require('./npm-compression-fixture.cjs')(t, async (limit, onProgress) => {
+        const result = await packEngineParts({ root, source: engine, output: output + limit, parts: ['tools', 'source', 'core', 'tools'],
+            onProgress });
+        return result.parts;
+    });
+});
+
+test('a failed part drains in-flight compression without publishing a partial batch', async t => {
+    const { root, engine, output } = fixture(t);
+    await packEngineParts({ root, source: engine, output, parts: ['core'] });
+    const directory = path.join(output, '4.0.0');
+    const before = fs.readFileSync(path.join(directory, 'index.json'), 'utf8');
+    await assert.rejects(packEngineParts({ root, source: engine, output, parts: ['tools', 'source'],
+        onProgress(part) { if (part.name === 'source') throw Error('packing stopped'); },
+    }), /packing stopped/);
+    assert.equal(fs.readFileSync(path.join(directory, 'index.json'), 'utf8'), before);
+    assert.ok(fs.readdirSync(directory).some(file => /^tools-.*\.tgz$/.test(file)));
+    assert.ok(!fs.readdirSync(directory).some(file => file.endsWith('.tmp')));
+});
 
 test('standalone parts cannot advertise a native simulator without its runtime', {
     skip: !['win32', 'darwin'].includes(process.platform),

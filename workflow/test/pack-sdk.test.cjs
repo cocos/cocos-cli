@@ -124,6 +124,67 @@ test('CLI snapshot upgrades full CMake and drops stale Python directories and re
     assert.equal(records.cmake.sha256, tool.sha256);
 });
 
+test('SDK preserves a custom plugin tool with the same name as a quick-game cache', async t => {
+    const options = fixture(t);
+    const plugin = 'packages/platforms/custom/';
+    write(options.source, plugin + 'package.json', { name: 'custom', contributes: {
+        builder: { register: true, platform: 'custom-quick-game', hooks: './dist/hooks.js' },
+    } });
+    write(options.source, plugin + 'tools/huawei-rpk-tools/index.js', 'module.exports = "custom";');
+    write(options.source, plugin + 'dist/hooks.js', 'module.exports = require("../tools/huawei-rpk-tools/index.js");');
+    await packSdk(options);
+    assert.equal(require(path.join(options.output, plugin, 'dist/hooks.js')), 'custom');
+});
+
+test('SDK dependencies cannot link back into an extracted quick-game cache', async t => {
+    const options = fixture(t);
+    const plugin = path.join(options.source, 'packages/platforms/oppo');
+    write(plugin, 'package.json', { name: 'oppo', dependencies: { 'v-unzip': '^1.1.0' },
+        contributes: { builder: { register: true, platform: 'oppo-mini-game' } } });
+    const cache = path.join(plugin, 'tools/quickgame-toolkit');
+    write(cache, 'package.json', { name: 'v-unzip', version: '1.1.0' });
+    write(cache, 'dist/index.js', 'module.exports = {};');
+    write(cache, 'bin/unzip.exe', 'windows');
+    write(cache, 'old-game.rpk', 'previous build');
+    const zip = new (require('jszip'))().file('lib/bin/index.js', 'run()');
+    fs.writeFileSync(cache + '.zip', await zip.generateAsync({ type: 'nodebuffer' }));
+    fs.mkdirSync(path.join(plugin, 'node_modules'));
+    fs.symlinkSync(cache, path.join(plugin, 'node_modules/v-unzip'), process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(packSdk(options), /link targets a quick-game cache.*v-unzip/);
+    assert.ok(!fs.existsSync(options.output));
+});
+
+test('CLI snapshot carries the unzipper from older OPPO manifests without modifying the checkout', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/oppo/';
+    const manifest = { name: 'oppo', devDependencies: { 'v-unzip': '^1.1.0', unused: '*' },
+        contributes: { builder: { register: true, platform: 'oppo-mini-game' } } };
+    write(options.source, prefix + 'package.json', manifest);
+    const remote = prefix + 'dist/builder/oppo-mini-game/remote';
+    write(options.source, remote + '/bundle.js', 'old game');
+    write(options.source, remote + '-config.json', '{}');
+    const archive = prefix + 'tools/quickgame-toolkit.zip';
+    write(options.source, archive, '');
+    const zip = new (require('jszip'))().file('lib/bin/index.js', 'tool');
+    fs.writeFileSync(path.join(options.source, archive), await zip.generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(packSdk(options), /Missing runtime dependency v-unzip/);
+
+    const unzip = prefix + 'node_modules/v-unzip/';
+    write(options.source, unzip + 'package.json', { name: 'v-unzip', version: '1.1.0', main: './dist/index.js' });
+    write(options.source, unzip + 'dist/index.js', 'module.exports = {};');
+    if (process.platform === 'win32') await assert.rejects(packSdk(options), /Missing .*v-unzip\/bin\/unzip.exe/);
+    write(options.source, unzip + 'bin/unzip.exe', 'windows');
+    await packSdk(options);
+    const deployed = JSON.parse(fs.readFileSync(path.join(options.output, prefix, 'package.json')));
+    assert.ok(!fs.existsSync(path.join(options.output, remote)));
+    assert.ok(fs.existsSync(path.join(options.output, remote + '-config.json')));
+    assert.deepEqual(deployed.dependencies, { 'v-unzip': '^1.1.0' });
+    assert.deepEqual(deployed.devDependencies, { unused: '*' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.source, prefix, 'package.json'))), manifest);
+    assert.ok(fs.existsSync(path.join(options.output, unzip, 'dist/index.js')));
+    assert.equal(fs.existsSync(path.join(options.output, unzip, 'bin/unzip.exe')), process.platform === 'win32');
+});
+
 test('SDK packages the filtered platform ZIP and records the digest of the emitted tools', {
     skip: !['win32', 'darwin'].includes(process.platform),
 }, async t => {
@@ -134,7 +195,16 @@ test('SDK packages the filtered platform ZIP and records the digest of the emitt
     const prefix = 'static/tools/' + tool.dist;
     const base = 'node_modules/adb-driver/bin/';
     const file = 'packages/platforms/honor/tools/honor-pack-tools.zip';
+    const cached = file.slice(0, -4) + '/dist/old-game.rpk';
+    write(options.source, cached, 'private');
+    const honor = 'packages/platforms/honor/';
+    write(options.source, honor + 'package.json', { name: 'honor', dependencies: { 'v-unzip': '^1.1.0' },
+        contributes: { builder: { register: true, platform: 'honor-mini-game' } } });
+    write(options.source, honor + 'node_modules/v-unzip/package.json', { name: 'v-unzip', version: '1.1.0' });
+    write(options.source, honor + 'node_modules/v-unzip/dist/index.js', 'module.exports = {};');
+    write(options.source, honor + 'node_modules/v-unzip/bin/unzip.exe', 'windows');
     const zip = new JSZip();
+    zip.file('package.json', JSON.stringify({ scripts: { build: 'pack', release: 'pack release' } }));
     for (const name of ['mac/adb', 'window/adb.exe']) {
         zip.file(base + name, name);
     }
@@ -146,6 +216,7 @@ test('SDK packages the filtered platform ZIP and records the digest of the emitt
     const record = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(options.source, prefix)) };
     write(options.source, 'static/tools/manifest.json', { [tool.dist]: record });
     await packSdk(options);
+    assert.ok(!fs.existsSync(path.join(options.output, cached)));
     const shipped = fs.readFileSync(path.join(options.output, file));
     const deployed = await JSZip.loadAsync(shipped);
     assert.equal(Boolean(deployed.file(base + 'mac/adb')), process.platform === 'darwin');
@@ -160,13 +231,15 @@ test('SDK packages the filtered platform ZIP and records the digest of the emitt
 
 test('CLI snapshots omit standalone npm tools together with their records without touching the full installation', async t => {
     const options = fixture(t);
-    const { ToolDownloader, getToolsForPlatform } = require('../download-tools');
+    const { ToolDownloader } = require('../download-tools');
     const { installedDigest } = require('../tool-integrity');
     const manifest = {};
     const omitted = ['xiaomi-pack-tools', 'quickgame-toolkit', 'huawei-rpk-tools'];
-    for (const { dist, requiredFile, url, sha256 } of getToolsForPlatform()) {
-        if (!omitted.includes(dist)) continue;
+    for (const dist of omitted) {
         const dir = 'static/tools/' + dist;
+        const requiredFile = dist === 'huawei-rpk-tools' ? 'index.js' : 'package.json';
+        const url = 'https://example.invalid/' + dist + '.zip';
+        const sha256 = 'a'.repeat(64);
         write(options.source, dir + '/' + requiredFile, 'entry');
         write(options.source, dir + '/node_modules/.bin/quickgame', 'cli');
         manifest[dist] = { url, sha256, installedSha256: await installedDigest(path.join(options.source, dir)) };
@@ -711,6 +784,67 @@ test('repacking a prepared SDK verifies the original manifest before inheriting 
     write(source, 'engine-sdk.json', { ...original, commitId, files: original.files.slice(1) });
     await assert.rejects(packSdk(modified), /revision does not match/);
     assert(!fs.existsSync(modified.output));
+});
+
+test('CLI snapshots keep each TypeScript compiler but omit the editor services from the manifest and output', async t => {
+    const { source, output, kind } = fixture(t);
+    write(source, 'package.json', { name: 'cli', version: '4.0.0', dependencies: { tool: '*', '@cocos/typescript': '*' } });
+    write(source, 'node_modules/tool/package.json', { name: 'tool', version: '1.0.0', dependencies: { typescript: '*' } });
+    write(source, 'node_modules/tool/lib/tsserver.js', 'unrelated');
+    const packages = ['node_modules/@cocos/typescript', 'node_modules/tool/node_modules/typescript'];
+    const keep = ['lib/typescript.js', 'lib/typescript.d.ts', 'lib/lib.es5.d.ts', 'lib/tsc.js', 'lib/_tsc.js',
+        'bin/tsc', 'lib/zh-cn/diagnosticMessages.generated.json', 'LICENSE.txt'];
+    const omit = ['lib/tsserver.js', 'lib/_tsserver.js', 'lib/tsserverlibrary.js', 'lib/typescriptServices.js',
+        'lib/typingsInstaller.js', 'lib/_typingsInstaller.js', 'bin/tsserver', 'lib/watchGuard.js', 'lib/cancellationToken.js'];
+    const bin = { tsc: './bin/tsc', tsserver: './bin/tsserver' };
+    for (const dir of packages) {
+        write(source, dir + '/package.json', { name: dir.split('node_modules/').at(-1), version: '4.9.5', bin });
+        for (const file of [...keep, ...omit]) write(source, dir + '/' + file, file);
+    }
+    const preview = await packSdk({ source, output, kind, dryRun: true });
+    const packed = await packSdk({ source, output, kind });
+    assert.equal(preview.bytes, packed.bytes);
+    const files = new Map(JSON.parse(fs.readFileSync(path.join(output, 'cli-sdk.json'))).files.map(file => [file.path, file]));
+    assert.ok(files.has('node_modules/tool/lib/tsserver.js'));
+    for (const dir of packages) {
+        const manifest = dir + '/package.json';
+        const bytes = fs.readFileSync(path.join(output, manifest));
+        assert.deepEqual(JSON.parse(bytes).bin, { tsc: './bin/tsc' });
+        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(source, manifest))).bin, bin);
+        assert.equal(files.get(manifest).bytes, bytes.length);
+        assert.equal(files.get(manifest).sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
+        for (const file of [...keep, ...omit]) {
+            const relative = dir + '/' + file;
+            assert.equal(files.has(relative), keep.includes(file), relative);
+            assert.equal(fs.existsSync(path.join(output, relative)), keep.includes(file), relative);
+            assert.ok(fs.existsSync(path.join(source, relative)), relative);
+        }
+    }
+});
+
+test('CLI SDK identifies aliased TypeScript by manifest before checking platform path lengths', async t => {
+    const options = fixture(t);
+    const plugin = 'packages/platforms/wechat-mini-program';
+    const legacy = plugin + '/node_modules/typescript-legacy';
+    const other = plugin + '/node_modules/typescript';
+    const long = legacy + '/loc/lcl/CHS/TypeScriptLanguageService/Microsoft.CodeAnalysis.TypeScript.EditorFeatures.dll.lcl';
+    assert.ok(long.length > 160);
+    write(options.source, plugin + '/package.json', {
+        name: 'wechat-mini-program', dependencies: { 'typescript-legacy': 'npm:typescript@3.9.10', typescript: 'npm:other@1.0.0' },
+    });
+    write(options.source, legacy + '/package.json', '\uFEFF' + JSON.stringify({ name: 'typescript', version: '3.9.10' }));
+    write(options.source, legacy + '/lib/typescript.js', 'compiler');
+    write(options.source, legacy + '/lib/tsserver.js', 'editor');
+    write(options.source, long, 'editor');
+    write(options.source, other + '/package.json', { name: 'other', version: '1.0.0' });
+    write(options.source, other + '/lib/tsserver.js', 'runtime');
+
+    await packSdk(options);
+    const files = new Set(JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json'))).files.map(file => file.path));
+    assert.ok(files.has(legacy + '/lib/typescript.js'));
+    assert.ok(files.has(other + '/lib/tsserver.js'));
+    assert.ok(!files.has(legacy + '/lib/tsserver.js'));
+    assert.ok(!files.has(long));
 });
 
 test('CLI snapshot prunes dependency source maps and TypeScript loc/lcl files, and rejects overly long paths', async t => {

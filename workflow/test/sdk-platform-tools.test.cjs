@@ -325,7 +325,7 @@ test('minimal mode omits optional packagers and rejects full-mode integrity reco
     assert.equal(warm.reused, minimal.downloaded);
     const fresh = fixture(t);
     await prepare(downloader(fresh), null, true);
-    assert.equal(fs.existsSync(path.join(fresh, 'tools/quickgame-toolkit')), false);
+    assert.equal(fs.existsSync(path.join(fresh, 'tools/keystore')), false);
     const yaml = require('js-yaml');
     const workflow = yaml.load(fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/sdk-target-tests.yml'), 'utf8'));
     assert.equal(workflow.jobs.build.env.MINIMAL_DOWNLOAD_TOOLS, 'true');
