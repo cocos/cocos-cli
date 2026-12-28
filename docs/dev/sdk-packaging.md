@@ -38,6 +38,8 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 `pack:cli-sdk` 和 `npm run release` 都保留小游戏平台的运行文件和工具 ZIP，排除平台根目录下的 `adapter/`、`scripts/` 及构建产物中的源码映射。
 
+CLI 发布包、独立 CLI SDK 和 npm 组件保留各依赖所需的 `typescript` 和 `@cocos/typescript` 版本，包括编译器 API、`tsc`、类型声明和本地化诊断信息。打包时排除 `tsserver`、`typingsInstaller` 等编辑器服务文件。需要语言服务的编辑器应使用自己的 TypeScript 安装。开发目录和 Engine SDK 不受影响。
+
 ### 从 CDN 使用已发布的平台插件
 
 在打包机上将 `COCOS_NPM_URL` 设为平台 npm 包的完整下载目录 URL，即可启用 CDN 平台包流程。CLI 从该目录的 `locks/latest.json` 读取最近一次完整发布的锁文件 SHA-256，也可用 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 显式指定。两种方式都会通过 GitHub API 校验锁中的每个 commit 是否等于对应 `cocos-pal-*` 默认分支的当前 HEAD。无法读取仓库时，CLI 会终止打包。

@@ -26,10 +26,35 @@ function isPlatformPath(file) {
     return file === platformsDir || file.startsWith(`${platformsDir}/`);
 }
 
+// CLI builds use the compiler API and tsc, including version-specific copies nested
+// under build tools. Only drop editor entry points, not declarations or diagnostics.
+function isTypeScriptEditorFile(file) {
+    const match = /(?:^|\/)node_modules\/(?:@cocos\/)?typescript\/(.+)$/.exec(file);
+    if (!match) return false;
+    const relative = match[1];
+    return relative === 'bin/tsserver' || relative === 'loc/lcl' || relative.startsWith('loc/lcl/')
+        || /^lib\/(?:_?tsserver|tsserverlibrary|typescriptServices|_?typingsInstaller|watchGuard|cancellationToken)\.js$/.test(relative);
+}
+
+// npm creates the launchers after the release input scan. Include Unix symlinks
+// as well as Windows shims, without following links into the developer workspace.
+async function pruneTypeScriptEditorFiles(dir) {
+    const entries = await globby('**/node_modules/{typescript,@cocos/typescript,.bin}/**', {
+        cwd: dir, dot: true, onlyFiles: false, objectMode: true, followSymbolicLinks: false,
+        expandDirectories: false, ignore: ['packages/engine/**'],
+    });
+    for (const { path: file, dirent } of entries) {
+        if (dirent.isDirectory()) continue;
+        if (isTypeScriptEditorFile(file) || /\/\.bin\/tsserver(?:\.cmd|\.ps1)?$/.test(file)) {
+            await fs.unlink(path.join(dir, file));
+        }
+    }
+}
+
 function platformRuntimePath(file, { includeDependencies = false, includeDirectories = false, target = process.platform + '-' + process.arch } = {}) {
     const [, , , area, ...children] = file.split('/');
     if (!area) return true;
-    if (area === 'node_modules') return includeDependencies;
+    if (area === 'node_modules') return includeDependencies && !isTypeScriptEditorFile(file);
     if (area === 'loader') {
         const relative = children.join('/');
         if (includeDirectories && (!relative || relative === target)) return true;
@@ -223,4 +248,5 @@ async function installPlatformDependencies(root, platforms) {
 }
 
 module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
+    isTypeScriptEditorFile, pruneTypeScriptEditorFiles,
     refreshSignedToolDigests, removeForeignDependencyTools, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };

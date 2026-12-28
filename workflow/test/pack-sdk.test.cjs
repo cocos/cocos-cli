@@ -709,6 +709,35 @@ test('repacking a prepared SDK verifies the original manifest before inheriting 
     assert(!fs.existsSync(modified.output));
 });
 
+test('CLI snapshots keep each TypeScript compiler but omit the editor services from the manifest and output', async t => {
+    const { source, output, kind } = fixture(t);
+    write(source, 'package.json', { name: 'cli', version: '4.0.0', dependencies: { tool: '*', '@cocos/typescript': '*' } });
+    write(source, 'node_modules/tool/package.json', { name: 'tool', version: '1.0.0', dependencies: { typescript: '*' } });
+    write(source, 'node_modules/tool/lib/tsserver.js', 'unrelated');
+    const packages = ['node_modules/@cocos/typescript', 'node_modules/tool/node_modules/typescript'];
+    const keep = ['lib/typescript.js', 'lib/typescript.d.ts', 'lib/lib.es5.d.ts', 'lib/tsc.js', 'lib/_tsc.js',
+        'bin/tsc', 'lib/zh-cn/diagnosticMessages.generated.json', 'LICENSE.txt'];
+    const omit = ['lib/tsserver.js', 'lib/_tsserver.js', 'lib/tsserverlibrary.js', 'lib/typescriptServices.js',
+        'lib/typingsInstaller.js', 'lib/_typingsInstaller.js', 'bin/tsserver', 'lib/watchGuard.js', 'lib/cancellationToken.js'];
+    for (const dir of packages) {
+        write(source, dir + '/package.json', { name: dir.split('node_modules/').at(-1), version: '4.9.5' });
+        for (const file of [...keep, ...omit]) write(source, dir + '/' + file, file);
+    }
+    const preview = await packSdk({ source, output, kind, dryRun: true });
+    const packed = await packSdk({ source, output, kind });
+    assert.equal(preview.bytes, packed.bytes);
+    const files = new Set(JSON.parse(fs.readFileSync(path.join(output, 'cli-sdk.json'))).files.map(file => file.path));
+    assert.ok(files.has('node_modules/tool/lib/tsserver.js'));
+    for (const dir of packages) {
+        for (const file of [...keep, ...omit]) {
+            const relative = dir + '/' + file;
+            assert.equal(files.has(relative), keep.includes(file), relative);
+            assert.equal(fs.existsSync(path.join(output, relative)), keep.includes(file), relative);
+            assert.ok(fs.existsSync(path.join(source, relative)), relative);
+        }
+    }
+});
+
 test('CLI snapshot prunes dependency source maps and TypeScript loc/lcl files, and rejects overly long paths', async t => {
     const options = fixture(t);
     write(options.source, 'package.json', { name: 'test-cli', version: '4.0.0', dependencies: { typescript: '5.0.0', dep: '1.0.0' } });

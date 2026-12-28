@@ -15,7 +15,7 @@ const { materializeAssetDbWorkspace } = require('../materialize-asset-db-workspa
 const { init } = require('../init');
 const UpdateRepo = require('../update-repo');
 const { getToolsForPlatform } = require('../download-tools');
-const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, toolManifestPath } = require('../release-files');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, pruneTypeScriptEditorFiles, toolManifestPath } = require('../release-files');
 
 function fixture(t) {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cocos install workflow ')));
@@ -729,6 +729,34 @@ test('release checks the final file list for platform tool entries', async t => 
         write(root, webp, '');
         await assert.rejects(check([]), /Missing or empty release tool/);
     }
+});
+
+test('release trims installed TypeScript editor files and launchers without following workspace links', async t => {
+    const root = fixture(t);
+    const dir = path.join(root, 'release');
+    const external = path.join(root, 'external');
+    const keep = [
+        write(external, 'node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'packages/engine/node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'node_modules/other/lib/tsserver.js'),
+        write(dir, 'node_modules/typescript/lib/_tsc.js'),
+        write(dir, 'node_modules/.bin/tsc.cmd'),
+    ];
+    fs.symlinkSync(external, path.join(dir, 'node_modules/workspace'), process.platform === 'win32' ? 'junction' : 'dir');
+    const remove = [
+        write(dir, 'node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'node_modules/@cocos/typescript/lib/tsserverlibrary.js'),
+        write(dir, 'node_modules/other/node_modules/typescript/lib/typescriptServices.js'),
+        write(dir, 'packages/platforms/foo/node_modules/typescript/lib/typingsInstaller.js'),
+        write(dir, 'node_modules/.bin/tsserver.cmd'),
+        write(dir, 'node_modules/.bin/tsserver.ps1'),
+    ];
+    const launcher = path.join(dir, 'node_modules/.bin/tsserver');
+    if (process.platform === 'win32') fs.writeFileSync(launcher, '');
+    else fs.symlinkSync('../typescript/lib/tsserver.js', launcher);
+    await pruneTypeScriptEditorFiles(dir);
+    for (const file of keep) assert.ok(fs.existsSync(file), file);
+    for (const file of [...remove, launcher]) assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined, file);
 });
 
 test('release cleanup leaves linked workspaces and verified engine files intact', async t => {

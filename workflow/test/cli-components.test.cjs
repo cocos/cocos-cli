@@ -962,12 +962,14 @@ test('a file that no component claims, and a stale command manifest, stop packin
     assert.ok(!fs.existsSync(output));
 });
 
-test('each platform plugin becomes a component of its own, with its own node_modules', needsBuild, async t => {
+test('each platform plugin becomes a component of its own, with its own node_modules', async t => {
     const { root, output } = await fixture(t);
     const plugins = path.join(root, 'plugins');
     write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
     write(plugins, 'WeChat/dist/hooks.js');
     write(plugins, 'WeChat/node_modules/dep/index.js');
+    write(plugins, 'WeChat/node_modules/typescript/lib/tsserver.js');
+    write(plugins, 'WeChat/node_modules/typescript/lib/typescript.js');
     write(plugins, 'WeChat/node_modules/native-opt/package.json', { name: 'native-opt', version: '1.0.0', os: ['darwin'], cpu: ['arm64'] });
     write(plugins, 'WeChat/node_modules/native-opt/README.md', 'darwin');
     write(plugins, 'not-a-plugin/readme.md');
@@ -984,6 +986,7 @@ test('each platform plugin becomes a component of its own, with its own node_mod
         'packages/platforms/WeChat/node_modules/dep/index.js',
         'packages/platforms/WeChat/node_modules/native-opt/README.md',
         'packages/platforms/WeChat/node_modules/native-opt/package.json',
+        'packages/platforms/WeChat/node_modules/typescript/lib/typescript.js',
         'packages/platforms/WeChat/package.json',
     ]);
     // os/cpu-restricted plugin packages stay out of the portable revision (same as top-level deps).
