@@ -200,6 +200,20 @@ function writeUnzipper(platforms, plugin) {
     write(platforms, prefix + 'bin/unzip.exe');
 }
 
+test('npm component planning ignores the SDK plugin tree unless it was explicitly selected', async t => {
+    const { root } = await fixture(t);
+    const previous = process.env.COCOS_NPM_URL;
+    delete process.env.COCOS_NPM_URL;
+    t.after(() => {
+        if (previous === undefined) delete process.env.COCOS_NPM_URL;
+        else process.env.COCOS_NPM_URL = previous;
+    });
+    const before = await cliRevision(await planCliComponents({ source: root }));
+    write(root, 'packages/platforms/sdk-only/package.json', '{incomplete');
+    assert.equal(await cliRevision(await planCliComponents({ source: root })), before);
+    await assert.rejects(planCliComponents({ source: root, platforms: path.join(root, 'packages/platforms') }), SyntaxError);
+});
+
 test('npm plugin hooks can load a custom tool with the same name as a quick-game cache', async t => {
     const { root, output } = await fixture(t);
     const platforms = temporary(t);

@@ -173,7 +173,21 @@ test('a CDN npm platform package must carry the matching server-managed key iden
         error instanceof require('../release-platform-npm.cjs').StalePlatformNpmError && error.forceRebuild && /v-unzip/.test(error.message));
     await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Missing v-unzip runtime dependency/);
     manifest.dependencies = { 'v-unzip': '^1.1.0' };
-    assert.deepEqual((await unpack(oppoIdentity, oppoIdentity)).metadata.installPlatformDependencies, ['packages/platforms/sudv2/']);
+    // Old archives may still contain a previous game's assets. Don't stage those for signing.
+    const cached = 'tools/quickgame-toolkit/old-game.zip';
+    const staged = 'dist/builder/oppo-mini-game/remote/scene.bin';
+    const siblingTool = 'tools/huawei-rpk-tools/keep.txt';
+    for (const name of [cached, staged, siblingTool]) {
+        payload[name] = 'fixture';
+        await fs.mkdir(dirname(join(root, name)), { recursive: true });
+        await fs.writeFile(join(root, name), payload[name]);
+    }
+    const partner = await unpack(oppoIdentity, oppoIdentity);
+    assert.deepEqual(partner.metadata.installPlatformDependencies, ['packages/platforms/sudv2/']);
+    const stagedPaths = partner.files.map(file => file.path);
+    assert.ok(!stagedPaths.includes('packages/platforms/sudv2/' + cached));
+    assert.ok(!stagedPaths.includes('packages/platforms/sudv2/' + staged));
+    assert.ok(stagedPaths.includes('packages/platforms/sudv2/' + siblingTool));
 
     const oldGame = 'dist/builder/oppo-mini-game/remote/bundle';
     payload[oldGame + '.ccc'] = 'old game';

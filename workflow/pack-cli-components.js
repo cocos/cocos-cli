@@ -384,7 +384,8 @@ async function markHostFiles(files, hostFiles, filteredTools = []) {
 
 /** dryRun：只看不改。真正打包（不是 dry-run）时和 CLI SDK 一样核对、必要时重新取一遍本机已装的工具 */
 async function planCliComponents({ source, platforms, dryRun = true, preparedRelease = false, platformLockSha256 }) {
-    const plan = await planSdk({ kind: 'cli', source, dryRun, preparedRelease });
+    // npm plugins come exclusively from the selected platforms directory, with their own node_modules.
+    const plan = await planSdk({ kind: 'cli', source, dryRun, preparedRelease, includePlatforms: false });
     const root = plan.root;
     // 入口靠命令清单认命令；清单和实际的命令对不上，装出来的入口就会认错命令
     const { generateCommandManifest, serialize } = require('./generate-command-manifest');
@@ -398,8 +399,7 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
     const packOf = createPackResolver(packs);
     const ruleOf = createFileResolver(catalog);
 
-    // 平台插件不走 SDK 那套规则（它会丢掉插件自带的 node_modules），单独处理
-    const files = plan.files.filter(file => !file.path.startsWith(`${PLATFORMS_DIR}/`));
+    const files = plan.files;
     const assigned = new Map();
     const unassigned = [];
     for (const file of files) {

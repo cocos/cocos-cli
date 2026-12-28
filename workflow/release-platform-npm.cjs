@@ -177,6 +177,13 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
         stale.forceRebuild = true;
         throw stale;
     }
+    // Partner packages are staged and signed before the npm component walker runs.
+    // Keep old build output out of staging and validate entries against what will ship.
+    if (tool) {
+        for (const path of selectedNames) {
+            if (isQuickGameCache(path, tool)) selectedNames.delete(path);
+        }
+    }
     const runtimeIds = ids.filter(id => !probeIds.has(id));
     try {
         assertPinkBuildEntries(packaged, platform, entry => selectedNames.has(entry));
@@ -211,6 +218,7 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
     };
     const inputs = [];
     for (const { path, mode } of selected) {
+        if (!selectedNames.has(path)) continue;
         const content = Object.hasOwn(overrides, path) ? overrides[path] : await fs.readFile(join(output, path));
         inputs.push({ path, mode, content, bytes: content.length });
     }

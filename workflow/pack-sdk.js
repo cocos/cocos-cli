@@ -250,7 +250,7 @@ async function supplementSimulatorDependencies(plan, source) {
     console.log('Added simulator build dependencies from the matching source checkout: ' + missing.join(', '));
 }
 
-async function planSdk({ kind, source, dryRun = true, extraDependencies = [], preparedRelease = false }) {
+async function planSdk({ kind, source, dryRun = true, extraDependencies = [], preparedRelease = false, includePlatforms = true }) {
     const { root, pkg } = resolveSdkSource(kind, source);
     for (const required of REQUIRED[kind]) {
         const stat = fs.statSync(path.join(root, required), { throwIfNoEntry: false });
@@ -260,7 +260,7 @@ async function planSdk({ kind, source, dryRun = true, extraDependencies = [], pr
     const bundledPackages = kind === 'engine' && fs.existsSync(path.join(root, XCODE_TOOL, 'package.json')) ? [XCODE_TOOL] : [];
     const graph = dependencies(root, withExtraDependencies(root, pkg, extraDependencies), bundledPackages);
     const units = (kind === 'cli' ? CLI_ROOTS : ENGINE_ROOTS)
-        .filter(relative => relative !== 'packages/platforms' || !usesPlatformReleaseLock())
+        .filter(relative => relative !== 'packages/platforms' || (includePlatforms && !usesPlatformReleaseLock()))
         .filter(relative => fs.existsSync(path.join(root, relative)))
         .map(relative => ({ source: path.join(root, relative), destination: relative, dependency: false, root }));
     for (const node of graph.nodes) units.push({ ...node, dependency: true, root });
