@@ -15,7 +15,7 @@ const { foreignHostTool, assertQuickGameUnzip, requiredQuickGameTool } = require
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
 const { filterToolManifest, localQuickGameTools, isPlatformCache, isPlatformPath, platformRuntimePath, platformRuntimeContent,
-    installPlatformDependencies, legacySceneRuntimeFiles } = require('./release-files');
+    installPlatformDependencies, isTypeScriptPackage, isTypeScriptEditorFile, typeScriptRuntimeManifest, legacySceneRuntimeFiles } = require('./release-files');
 const { ToolDownloader, getToolsForPlatform, isKnownToolUrl } = require('./download-tools');
 const snapshotTools = getToolsForPlatform();
 const hostToolDirs = new Set(snapshotTools.map(tool => tool.dist));
@@ -33,7 +33,7 @@ const REQUIRED = {
     engine: ['cc.config.json', 'cocos/core/platform/macro.ts', 'editor/engine-features/render-config.json', ...ENGINE_COMPILER_OUTPUTS, 'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts'],
 };
 const slash = value => value.split(path.sep).join('/');
-const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8'));
+const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
 function inside(parent, child) {
     const relative = path.relative(parent, child);
     return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
@@ -104,17 +104,11 @@ function isExcludedName(name) {
     return ['.git', '.github', '.idea', '.vscode', '.omc', '.DS_Store'].includes(name) || isPrivateConfigName(name);
 }
 
-function excluded(relative, kind, dependency, packageName) {
+function excluded(relative, kind, dependency) {
     const parts = relative.split('/');
     if (parts.some(part => part === 'node_modules' || isExcludedName(part))) return true;
     if (kind === 'engine' && ['.gitignore', '.gitmodules'].includes(parts.at(-1))) return true;
-    if (dependency) {
-        if (kind === 'cli') {
-            if (packageName === 'typescript' && (relative === 'loc/lcl' || relative.startsWith('loc/lcl/'))) return true;
-            if (/\.(?:[cm]?js|d\.[cm]?ts|css)\.map$/i.test(relative)) return true;
-        }
-        return false;
-    }
+    if (dependency) return kind === 'cli' && /\.(?:[cm]?js|d\.[cm]?ts|css)\.map$/i.test(relative);
     if (kind === 'cli' && (parts.includes('__MACOSX') || legacySceneRuntimeFiles.includes(relative))) return true;
     if (kind === 'cli' && isPlatformPath(relative) && !platformRuntimePath(relative, { includeDirectories: true })) return true;
     if (kind === 'cli' && relative.startsWith('static/tools/') && parts[2] !== 'manifest.json' && !hostToolDirs.has(parts[2])) return true;
@@ -133,8 +127,9 @@ async function scanUnit(unit, kind, trimmedTools, filteredTools) {
     const linkedRoot = unit.source !== path.join(unit.root, unit.destination);
     let pluginTools;
     const linkedTools = new Map();
-    const packageName = unit.dependency ? unit.manifest?.name : undefined;
+    const trimEditor = kind === 'cli' && unit.dependency && isTypeScriptPackage(unit.manifest.name);
     async function walk(source, relative, ancestors) {
+        if (trimEditor && isTypeScriptEditorFile(relative)) return;
         const destination = slash(path.join(unit.destination, relative));
         function omit() {
             if (!destination.startsWith('static/tools/')) return;
@@ -142,7 +137,7 @@ async function scanUnit(unit, kind, trimmedTools, filteredTools) {
             if (hostToolDirs.has(dist)) trimmedTools?.add(dist);
         }
         if (pluginTools && isPlatformCache(destination, pluginTools)) return;
-        if (excluded(unit.dependency ? relative : destination, kind, unit.dependency, packageName)) return omit();
+        if (excluded(unit.dependency ? relative : destination, kind, unit.dependency)) return omit();
         const real = await fsp.realpath(source);
         if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
         if (!unit.dependency && kind === 'cli' && isPlatformPath(destination) && real !== source) {
@@ -174,7 +169,9 @@ async function scanUnit(unit, kind, trimmedTools, filteredTools) {
                 if (unit.dependency) filteredTools?.push(destination);
                 return omit();
             }
-            const content = kind === 'cli' && isPlatformPath(destination) ? await platformRuntimeContent(source, destination) : undefined;
+            let content;
+            if (trimEditor && relative === 'package.json') content = typeScriptRuntimeManifest(unit.manifest);
+            else if (kind === 'cli' && isPlatformPath(destination)) content = await platformRuntimeContent(source, destination);
             files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
         }
     }

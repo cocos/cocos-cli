@@ -15,7 +15,7 @@ const { materializeAssetDbWorkspace } = require('../materialize-asset-db-workspa
 const { init } = require('../init');
 const UpdateRepo = require('../update-repo');
 const { getToolsForPlatform } = require('../download-tools');
-const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, toolManifestPath } = require('../release-files');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, pruneTypeScriptEditorFiles, toolManifestPath } = require('../release-files');
 
 function fixture(t) {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cocos install workflow ')));
@@ -792,6 +792,119 @@ test('release checks the final file list for platform tool entries', async t => 
         write(root, webp, '');
         await assert.rejects(check([]), /Missing or empty release tool/);
     }
+});
+
+test('release trims installed TypeScript editor files and launchers without following workspace links', async t => {
+    const root = fixture(t);
+    const dir = path.join(root, 'release');
+    const external = path.join(root, 'external');
+    const manifest = 'node_modules/typescript/package.json';
+    const bin = { tsc: 'bin/tsc', tsserver: 'bin/tsserver' };
+    for (const prefix of ['packages/engine/', 'static/tools/xiaomi-pack-tools/', 'packages/platforms/foo/tools/', 'node_modules/other/']) {
+        write(dir, prefix + 'node_modules/typescript/package.json', { name: 'typescript' });
+    }
+    const original = write(external, manifest, { name: 'typescript', bin });
+    fs.mkdirSync(path.join(dir, 'node_modules/typescript'), { recursive: true });
+    fs.linkSync(original, path.join(dir, manifest));
+    write(dir, 'node_modules/@cocos/typescript/package.json', { name: '@cocos/typescript' });
+    const plugin = 'packages/platforms/foo/node_modules/';
+    write(dir, plugin + '@alias/legacy/package.json', { name: 'typescript' });
+    // npm preserves a UTF-8 BOM when installing packages. Node accepts it.
+    const other = '\uFEFF' + JSON.stringify({ name: 'other', bin });
+    write(dir, plugin + 'typescript/package.json', other);
+    const keep = [
+        write(external, 'node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'packages/engine/node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'static/tools/xiaomi-pack-tools/node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'packages/platforms/foo/tools/node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'node_modules/other/lib/tsserver.js'),
+        write(dir, 'node_modules/typescript/lib/_tsc.js'),
+        write(dir, 'node_modules/.bin/tsc.cmd'),
+        write(dir, plugin + 'typescript/lib/tsserver.js'),
+        write(dir, plugin + 'typescript/bin/tsserver'),
+        write(dir, plugin + '.bin/tsserver.cmd', '"%dp0%/../typescript/bin/tsserver"'),
+    ];
+    fs.symlinkSync(external, path.join(dir, 'node_modules/workspace'), process.platform === 'win32' ? 'junction' : 'dir');
+    const remove = [
+        write(dir, 'node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'node_modules/@cocos/typescript/lib/tsserverlibrary.js'),
+        write(dir, 'node_modules/other/node_modules/typescript/lib/typescriptServices.js'),
+        write(dir, plugin + '@alias/legacy/lib/typingsInstaller.js'),
+        write(dir, plugin + '@alias/legacy/bin/tsserver'),
+        write(dir, plugin + '.bin/tsserver.ps1', '"$basedir/../@alias/legacy/bin/tsserver"'),
+        write(dir, 'node_modules/typescript/bin/tsserver'),
+        write(dir, 'node_modules/.bin/tsserver.cmd', '"%dp0%\\..\\typescript\\bin\\tsserver"'),
+        write(dir, 'node_modules/.bin/tsserver.ps1', '"$basedir/../typescript/bin/tsserver"'),
+    ];
+    const launcher = path.join(dir, 'node_modules/.bin/tsserver');
+    if (process.platform === 'win32') fs.writeFileSync(launcher, '"$basedir/../typescript/bin/tsserver"');
+    else fs.symlinkSync('../typescript/bin/tsserver', launcher);
+    await pruneTypeScriptEditorFiles(dir);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, manifest))).bin, { tsc: 'bin/tsc' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(original)).bin, bin);
+    assert.equal(fs.readFileSync(path.join(dir, plugin, 'typescript/package.json'), 'utf8'), other);
+    for (const file of keep) assert.ok(fs.existsSync(file), file);
+    for (const file of [...remove, launcher]) assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined, file);
+});
+
+test('release repairs stale tsserver commands in an already stripped compiler', async t => {
+    const root = fixture(t);
+    const manifest = write(root, 'node_modules/legacy/package.json', {
+        name: 'typescript', bin: { tsc: './bin/tsc', tsserver: './bin/tsserver' },
+    });
+    const compiler = write(root, 'node_modules/legacy/lib/typescript.js', 'compiler');
+    const launcher = write(root, 'node_modules/.bin/tsserver.cmd', '"%dp0%\\..\\legacy\\bin\\tsserver" %*');
+    await pruneTypeScriptEditorFiles(root);
+    assert.deepEqual(JSON.parse(fs.readFileSync(manifest)).bin, { tsc: './bin/tsc' });
+    assert.ok(!fs.existsSync(launcher));
+    const repaired = fs.readFileSync(manifest);
+    await pruneTypeScriptEditorFiles(root);
+    assert.deepEqual(fs.readFileSync(manifest), repaired);
+    assert.equal(fs.readFileSync(compiler, 'utf8'), 'compiler');
+});
+
+test('release follows the full npm shim path when tsserver is hoisted', async t => {
+    const root = fixture(t);
+    for (const hoistedTypeScript of [false, true]) {
+        const dir = path.join(root, hoistedTypeScript ? 'hoisted' : 'nested');
+        const nested = 'node_modules/builder/node_modules/';
+        for (const [prefix, isTypeScript] of [['node_modules/', hoistedTypeScript], [nested, !hoistedTypeScript]]) {
+            write(dir, prefix + 'typescript/package.json', { name: isTypeScript ? 'typescript' : 'other' });
+            write(dir, prefix + 'typescript/bin/tsserver');
+        }
+        const launchers = [
+            write(dir, nested + '.bin/tsserver', 'exec node "$basedir/../../../typescript/bin/tsserver" "$@"'),
+            write(dir, nested + '.bin/tsserver.cmd', '"%dp0%\\..\\..\\..\\typescript\\bin\\tsserver" %*'),
+            write(dir, nested + '.bin/tsserver.ps1', '& node "$basedir/../../../typescript/bin/tsserver" $args'),
+        ];
+        await pruneTypeScriptEditorFiles(dir);
+        for (const file of launchers) assert.equal(fs.existsSync(file), !hoistedTypeScript, file);
+    }
+});
+
+test('release removes empty TypeScript localization directories without touching other resources', async t => {
+    const dir = fixture(t);
+    // A dependency may install its own packages under lib/node_modules.
+    const legacy = 'node_modules/tool/lib/node_modules/legacy/';
+    const fork = 'packages/platforms/demo/node_modules/@cocos/typescript/';
+    write(dir, legacy + 'package.json', { name: 'typescript' });
+    write(dir, fork + 'package.json', { name: '@cocos/typescript' });
+    write(dir, 'node_modules/tool/package.json', { name: 'tool' });
+    write(dir, legacy + 'lib/tsserver.js');
+    const compiler = write(dir, legacy + 'lib/typescript.js', 'keep');
+    write(dir, legacy + 'loc/lcl/CHS/TypeScriptLanguageService/editor.dll.lcl');
+    fs.mkdirSync(path.join(dir, legacy, 'loc/lcl/CHT/Targets'), { recursive: true });
+    write(dir, fork + 'loc/lcl/CHS/Targets/editor.lcl');
+    const sibling = write(dir, fork + 'loc/diagnostics.json', 'keep');
+    const unrelated = write(dir, 'node_modules/tool/loc/lcl/CHS/Targets/tool.lcl', 'keep');
+
+    await pruneTypeScriptEditorFiles(dir);
+    assert.ok(!fs.existsSync(path.join(dir, legacy, 'lib/tsserver.js')));
+    assert.equal(fs.readFileSync(compiler, 'utf8'), 'keep');
+    assert.ok(!fs.existsSync(path.join(dir, legacy, 'loc')));
+    assert.ok(!fs.existsSync(path.join(dir, fork, 'loc/lcl')));
+    assert.equal(fs.readFileSync(sibling, 'utf8'), 'keep');
+    assert.equal(fs.readFileSync(unrelated, 'utf8'), 'keep');
 });
 
 test('release cleanup leaves linked workspaces and verified engine files intact', async t => {

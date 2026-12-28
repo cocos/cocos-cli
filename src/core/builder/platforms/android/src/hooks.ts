@@ -1,6 +1,7 @@
 'use strict';
 
 import { join } from 'path';
+import { resolveAndroidFilePath } from '../../native-common/file-path';
 import { IBuildResult, IAndroidInternalBuildOptions } from './type';
 import { BuilderCache, IBuilder } from '../../../@types/protected';
 import { generateAndroidOptions, checkAndroidAPILevels } from './utils';
@@ -40,7 +41,9 @@ export async function onAfterInit(this: IBuilder, options: IAndroidInternalBuild
     }
 
     const params = options.cocosParams;
-    Object.assign(params.platformParams, android);
+    Object.assign(params.platformParams, android, {
+        keystorePath: resolveAndroidFilePath(android.keystorePath, result.paths.projectRoot),
+    });
 
     if (renderBackEnd) {
         Object.keys(renderBackEnd).forEach((backend) => {
