@@ -90,6 +90,14 @@ async function prepareReleaseFiles(options) {
         if (tool) {
             if (!platformFiles.has(tool.path)) throw new Error('Missing platform tool ZIP: ' + tool.path);
             requiredEntries.set(tool.path, tool.entry);
+            // Older OPPO checkouts put the runtime unzipper in devDependencies.
+            // The SDK dependency graph and the shipped manifest must agree.
+            if (!manifest.dependencies?.['v-unzip'] && manifest.devDependencies?.['v-unzip']) {
+                manifest.dependencies = { ...manifest.dependencies, 'v-unzip': manifest.devDependencies['v-unzip'] };
+                delete manifest.devDependencies['v-unzip'];
+                const content = Buffer.from(JSON.stringify(manifest, null, 4) + '\n');
+                Object.assign(file, { content, bytes: content.length });
+            }
         }
         platformManifests.set(prefix.slice(0, -1), manifest);
         if (Object.hasOwn(manifest, 'cocosPlatformKey')) {

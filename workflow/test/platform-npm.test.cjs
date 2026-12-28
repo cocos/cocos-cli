@@ -165,6 +165,15 @@ test('a CDN npm platform package must carry the matching server-managed key iden
     assert.ok((await unpack(keyIdentity, keyIdentity)).files.some(file => file.path.endsWith('/loader/pink-1.cjs')));
     manifest.contributes.pinkBuilder.customView = './dist/view/build-config.js';
     await assert.rejects(unpack(keyIdentity, keyIdentity), /missing.*build-config\.js/i);
+    delete manifest.contributes.pinkBuilder.customView;
+    // Legacy packages may have dropped the runtime dependency with devDependencies.
+    manifest.contributes.builder.platform = 'oppo-mini-game';
+    const oppoIdentity = { ...keyIdentity, platformCode: 'oppo-mini-game' };
+    await assert.rejects(unpack(undefined, undefined, false), error =>
+        error instanceof require('../release-platform-npm.cjs').StalePlatformNpmError && error.forceRebuild && /v-unzip/.test(error.message));
+    await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Missing v-unzip runtime dependency/);
+    manifest.dependencies = { 'v-unzip': '^1.1.0' };
+    assert.deepEqual((await unpack(oppoIdentity, oppoIdentity)).metadata.installPlatformDependencies, ['packages/platforms/sudv2/']);
 });
 
 test('the FTP origin reuses the verified archive for the same platform commit after re-encryption', async t => {

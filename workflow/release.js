@@ -19,6 +19,7 @@ const { uploadReleaseArchives, validateFtpEnvironment, checkEngineRebuild } = re
 const { buildEngineSimulator, portableCcDeclarations, validateEngineOutputs } = require('./pack-sdk');
 const { assertEnginePartsSource, planVerifiedSdkParts } = require('./pack-engine-parts');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
+const { assertQuickGameUnzip, requiredQuickGameTool } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { packReleaseCliComponents, packReleaseEngineParts, resolveNpmComponentsSource } = require('./release-cli-components');
 const { findNativeBinaries, signBinaryFile, signArchivesAndNotarize } = require('./release-macos-sign.cjs');
@@ -624,6 +625,9 @@ async function buildRelease(config, outputs) {
         for (const directory of context.platformManifests.keys()) {
             const root = path.join(extensionDir(), directory);
             const manifest = await fs.readJson(path.join(root, 'package.json'));
+            if (requiredQuickGameTool(manifest, path.basename(directory))) {
+                assertQuickGameUnzip(directory, file => fs.statSync(path.join(extensionDir(), file), { throwIfNoEntry: false })?.isFile());
+            }
             assertPinkBuildEntries(manifest, directory, file => fs.statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile());
         }
         if (config.zip) {

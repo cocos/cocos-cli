@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, posix } = require('node:path');
 const tar = require('tar');
+const { requiredQuickGameTool } = require('./host-tools');
 const { mapReleaseItems } = require('./utils');
 const { downloadFromMirror } = require('./release-engine-sdk');
 const { assertPinkBuildEntries, MissingPinkEntryError } = require('./pink-build-entries.cjs');
@@ -161,6 +162,15 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
             (packaged.contributes.builder.hooks !== './loader/hooks.cjs' ||
             !paths.has('loader/hooks.cjs')))) {
         throw new Error('Platform archive manifest does not match release: ' + platform);
+    }
+    // Older protected OPPO packages lost v-unzip when devDependencies were stripped.
+    // A current source commit can still point to such a package in a cached lock.
+    if (requiredQuickGameTool(packaged, platform) && !packaged.dependencies?.['v-unzip']) {
+        const message = 'Missing v-unzip runtime dependency in platform package: ' + platform;
+        if (keyIdentity) throw new Error(message);
+        const stale = new StalePlatformNpmError(message + '. Rebuild with the updated platform packer.');
+        stale.forceRebuild = true;
+        throw stale;
     }
     const ids = JSON.parse(await fs.readFile(join(output, moduleList), 'utf8'));
     assertEncryptedModules(ids, paths, platform);

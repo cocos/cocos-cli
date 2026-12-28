@@ -598,6 +598,17 @@ test('release drops foreign adb binaries and hashes the shipped tool tree, inclu
     }
 });
 
+test('quick-game plugins can use a hoisted unzipper unless a broken local copy shadows it', () => {
+    const { assertQuickGameUnzip } = require('../host-tools');
+    const plugin = 'packages/platforms/oppo@partner';
+    const files = new Set(['node_modules/v-unzip/package.json', 'node_modules/v-unzip/dist/index.js',
+        'node_modules/v-unzip/bin/unzip.exe']);
+    const check = () => assertQuickGameUnzip(plugin, file => files.has(file));
+    check();
+    files.add(plugin + '/node_modules/v-unzip/package.json');
+    assert.throws(check, /Missing .*oppo@partner.*v-unzip\/dist\/index.js/);
+});
+
 test('nested platform ZIPs retain only the host adb and preserve the toolchain', async () => {
     const JSZip = require('jszip');
     const { hostToolArchive } = require('../host-tools');

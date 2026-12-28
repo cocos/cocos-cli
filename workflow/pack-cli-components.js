@@ -31,7 +31,7 @@ const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { isQuickGameCache, platformRuntimePath, platformRuntimeContent } = require('./release-files');
-const { foreignHostTool, hostToolArchive, requiredQuickGameTool } = require('./host-tools');
+const { foreignHostTool, hostToolArchive, requiredQuickGameTool, assertQuickGameUnzip } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
 const { mapReleaseItems } = require('./utils');
@@ -343,6 +343,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         await walk(root, '', new Set());
         const paths = new Set(files.map(file => file.path));
         if (tool && !paths.has(tool.path)) throw new Error('Missing platform tool ZIP: ' + tool.path);
+        if (tool) assertQuickGameUnzip(PLATFORMS_DIR + '/' + entry, file => paths.has(file));
         assertPinkBuildEntries(manifest, entry, file => paths.has(`${PLATFORMS_DIR}/${entry}/${file}`));
         plugins.push({ component, platform, filteredTools, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
     }

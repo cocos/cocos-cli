@@ -120,6 +120,32 @@ test('CLI snapshot upgrades full CMake and drops stale Python directories and re
     assert.equal(records.cmake.sha256, tool.sha256);
 });
 
+test('CLI snapshot carries the unzipper from older OPPO manifests without modifying the checkout', async t => {
+    const options = fixture(t);
+    const prefix = 'packages/platforms/oppo/';
+    const manifest = { name: 'oppo', devDependencies: { 'v-unzip': '^1.1.0', unused: '*' },
+        contributes: { builder: { register: true, platform: 'oppo-mini-game' } } };
+    write(options.source, prefix + 'package.json', manifest);
+    const archive = prefix + 'tools/quickgame-toolkit.zip';
+    write(options.source, archive, '');
+    const zip = new (require('jszip'))().file('lib/bin/index.js', 'tool');
+    fs.writeFileSync(path.join(options.source, archive), await zip.generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(packSdk(options), /Missing runtime dependency v-unzip/);
+
+    const unzip = prefix + 'node_modules/v-unzip/';
+    write(options.source, unzip + 'package.json', { name: 'v-unzip', version: '1.1.0', main: './dist/index.js' });
+    write(options.source, unzip + 'dist/index.js', 'module.exports = {};');
+    if (process.platform === 'win32') await assert.rejects(packSdk(options), /Missing .*v-unzip\/bin\/unzip.exe/);
+    write(options.source, unzip + 'bin/unzip.exe', 'windows');
+    await packSdk(options);
+    const deployed = JSON.parse(fs.readFileSync(path.join(options.output, prefix, 'package.json')));
+    assert.deepEqual(deployed.dependencies, { 'v-unzip': '^1.1.0' });
+    assert.deepEqual(deployed.devDependencies, { unused: '*' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.source, prefix, 'package.json'))), manifest);
+    assert.ok(fs.existsSync(path.join(options.output, unzip, 'dist/index.js')));
+    assert.equal(fs.existsSync(path.join(options.output, unzip, 'bin/unzip.exe')), process.platform === 'win32');
+});
+
 test('SDK packages the filtered platform ZIP and records the digest of the emitted tools', {
     skip: !['win32', 'darwin'].includes(process.platform),
 }, async t => {

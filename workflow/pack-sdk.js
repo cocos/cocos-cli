@@ -11,7 +11,7 @@ const semver = require('semver');
 const { assertSdkComplete, resolveEnginePath } = require('./engine-path');
 const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
-const { foreignHostTool } = require('./host-tools');
+const { foreignHostTool, assertQuickGameUnzip, requiredQuickGameTool } = require('./host-tools');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
 const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent,
@@ -510,6 +510,14 @@ async function packSdkSnapshot(options, dependencyStage) {
         if (platforms.length) await collectPlatformDependencies(root, platforms, files, plan.graph, prepared.platformManifests);
     }
     if (kind === 'cli') files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    if (kind === 'cli' && prepared.platformManifests.size) {
+        let paths;
+        for (const [directory, manifest] of prepared.platformManifests) {
+            if (!requiredQuickGameTool(manifest, path.basename(directory))) continue;
+            paths ??= new Set(files.map(file => file.path));
+            assertQuickGameUnzip(directory, file => paths.has(file));
+        }
+    }
     if (kind === 'cli') assertCliPathLengths(files);
     const summary = { kind: plan.kind, version: plan.version, output, files: files.length, bytes: files.reduce((sum, entry) => sum + entry.bytes, 0), dependencies: plan.graph.nodes.length, dependencyWarnings: plan.graph.warnings,
         ...(extensionMetadata ? { releaseExtension: extensionMetadata } : {}) };

@@ -19,6 +19,21 @@ function requiredQuickGameTool(manifest, directory) {
     if (tool) return { path: 'packages/platforms/' + directory + '/tools/' + tool.name + '.zip', entry: tool.entry };
 }
 
+// Check the shipped tree, not require.resolve() from the developer's checkout.
+// v-unzip 1.x uses the system unzip on macOS and its bundled executable on Windows.
+function assertQuickGameUnzip(directory, hasFile) {
+    const segments = directory.split('/');
+    do {
+        const root = [...segments, 'node_modules', 'v-unzip', ''].join('/');
+        if (hasFile(root + 'package.json')) {
+            if (!hasFile(root + 'dist/index.js')) throw new Error('Missing ' + root + 'dist/index.js');
+            if (process.platform === 'win32' && !hasFile(root + 'bin/unzip.exe')) throw new Error('Missing ' + root + 'bin/unzip.exe');
+            return;
+        }
+    } while (segments.pop());
+    throw new Error('Missing v-unzip runtime for ' + directory);
+}
+
 async function validateToolEntry(zip, entry) {
     const file = zip.file(entry);
     if (!file || file.unsafeOriginalName !== entry || (file.unixPermissions & 0o170000) === 0o120000) {
@@ -140,4 +155,4 @@ function generateToolArchive(zip, file) {
     return zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'DEFLATE' });
 }
 
-module.exports = { quickGameCaches, requiredQuickGameTool, foreignHostTool, hostToolArchive, filterArchiveAdb, generateToolArchive };
+module.exports = { quickGameCaches, requiredQuickGameTool, assertQuickGameUnzip, foreignHostTool, hostToolArchive, filterArchiveAdb, generateToolArchive };

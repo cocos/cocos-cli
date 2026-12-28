@@ -193,6 +193,13 @@ const partnerComponent = 'platform-sudv2-' + keyPartner;
 const partnerPrefix = 'packages/platforms/sudv2@' + keyPartner + '/';
 const inPartnerDirectory = file => file.replace('packages/platforms/sudv2/', partnerPrefix);
 
+function writeUnzipper(platforms, plugin) {
+    const prefix = plugin + '/node_modules/v-unzip/';
+    write(platforms, prefix + 'package.json', { name: 'v-unzip', version: '1.1.0', main: './dist/index.js' });
+    write(platforms, prefix + 'dist/index.js');
+    write(platforms, prefix + 'bin/unzip.exe');
+}
+
 test('npm plugins require the Huawei tool entry in the archive, even if it has been extracted', async t => {
     const { root } = await fixture(t);
     const platforms = temporary(t);
@@ -205,6 +212,8 @@ test('npm plugins require the Huawei tool entry in the archive, even if it has b
     fs.writeFileSync(path.join(platforms, file), await zip.generateAsync({ type: 'nodebuffer' }));
     await assert.rejects(planCliComponents(options), /Missing regular file index.js/);
     fs.writeFileSync(path.join(platforms, file), await zip.file('index.js', 'ok').generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(planCliComponents(options), /Missing v-unzip runtime for packages\/platforms\/huawei/);
+    writeUnzipper(platforms, 'huawei');
     const plan = await planCliComponents(options);
     assert.equal(plan.hostFiles.has('packages/platforms/' + file), false);
     assert.deepEqual(plan.components['platform-huawei'].files.filter(f => f.path.includes('/tools/')).map(f => f.path),
@@ -219,6 +228,7 @@ test('a plugin with a bundled adb ZIP produces a host component and keeps a port
     const JSZip = require('jszip');
     const file = 'honor/tools/honor-pack-tools.zip';
     const cached = file.slice(0, -4) + '/dist/old-game.rpk';
+    writeUnzipper(platforms, 'honor');
     write(platforms, cached, 'private');
     const prefix = 'node_modules/adb-driver/bin/';
     write(platforms, 'honor/package.json', { name: 'honor', contributes: { builder: { register: true, platform: 'honor-mini-game' } } });
