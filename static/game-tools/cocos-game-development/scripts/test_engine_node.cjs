@@ -537,6 +537,7 @@ test('text scene hints only report a unique enabled script on an active branch',
     const sdk = fixture(t);
     const { project, put } = sdk;
     const playerUuid = '3795cd20-812f-464d-b969-554fcc45143c';
+    const playerCid = '3795c0ggS9GTblpVU/MRRQ8';
     put(project, 'assets/Main.scene', '[]');
     put(project, 'assets/Player.ts', "@ccclass('PlayGame')\nexport class Player extends Component {}");
     put(project, 'assets/Player.ts.meta', JSON.stringify({ importer: 'typescript', uuid: playerUuid }));
@@ -544,7 +545,7 @@ test('text scene hints only report a unique enabled script on an active branch',
     const scene = put(project, 'assets/Main.tscene', `\uFEFFformat: tscene
 .: {name: Stage}
 $types:
-  PlayGame: ${playerUuid}
+  PlayGame: ${playerCid}
 Disabled:
   PlayGame:
     enabled: false # dormant
@@ -578,18 +579,29 @@ Canvas/Button:
 
 test('text scene hints follow $types CID precedence, YAML anchors, ~ addresses and multiline flow collections', t => {
     const { project, put } = fixture(t);
+    const DIGITS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const compressCid = uuid => {
+        const code = uuid.replace(/-/g, '').toLowerCase();
+        let packed = code.slice(0, 5);
+        for (let offset = 5; offset < 32; offset += 3) {
+            const bits = Number.parseInt(code.slice(offset, offset + 3), 16);
+            packed += DIGITS[bits >> 6] + DIGITS[bits & 63];
+        }
+        return packed;
+    };
     const fooUuid = '11111111-2222-3333-4444-555555555555';
     const barUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const barCid = compressCid(barUuid);
     put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
     put(project, 'assets/Foo.ts', "@ccclass('Foo')\nexport class Foo extends Component {}");
     put(project, 'assets/Foo.ts.meta', JSON.stringify({ importer: 'typescript', uuid: fooUuid }));
     put(project, 'assets/Bar.ts', "@ccclass('Bar')\nexport class Bar extends Component {}");
     put(project, 'assets/Bar.ts.meta', JSON.stringify({ importer: 'typescript', uuid: barUuid }));
-    // $types pins Foo to Bar's UUID -> must resolve to assets/Bar.ts, not assets/Foo.ts.
+    // $types pins Foo to Bar's compressed CID -> must resolve to assets/Bar.ts, not assets/Foo.ts.
     const scene = put(project, 'assets/Main.tscene', `format: tscene
 .: {name: Main}
 $types:
-  Foo: ${barUuid}
+  Foo: ${barCid}
 View:
   Camera: {
     projection: PERSPECTIVE
@@ -604,6 +616,9 @@ Canvas/Panel~2:
   Foo: {}
 `);
     assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/Bar.ts，YAML 键 Canvas/Panel~2。');
+    // Full UUID in $types.Foo is not a registered compressed CID in decode.ts -> must not misbind to Bar.ts.
+    writeFileSync(scene, `format: tscene\n.: {name: Main}\n$types:\n  Foo: ${barUuid}\nGame:\n  Foo: {}\n`);
+    assert.equal(sceneHint(project), undefined);
     // Unprovable $types entry must omit the hint instead of falling back to @ccclass name.
     writeFileSync(scene, 'format: tscene\n.: {name: Main}\n$types:\n  Foo: 99999999-9999-9999-9999-999999999999\nGame:\n  Foo: {}\n');
     assert.equal(sceneHint(project), undefined);
@@ -617,22 +632,79 @@ Canvas/Panel~2:
     assert.equal(sceneHint(project), undefined);
     writeFileSync(scene, 'format: tscene\n.: {name: Main}\n$types:\n  Custom: 99999999-9999-9999-9999-999999999999\nA:\n  Custom: {\n    speed: 10\n  }\nB:\n  Bar: {}\n');
     assert.equal(sceneHint(project), undefined);
+    // YAML node alias (*shared) and active prefab instance: nodes must omit the hint.
+    writeFileSync(scene, 'format: tscene\n.: {name: Main}\n$objects:\n  tpl: &shared { Foo: {} }\nNodeA: *shared\nNodeB:\n  Bar: {}\n');
+    assert.equal(sceneHint(project), undefined);
+    writeFileSync(scene, 'format: tscene\n.: {name: Main}\nEnemy:\n  instance: asset://enemy\nGame:\n  Bar: {}\n');
+    assert.equal(sceneHint(project), undefined);
+    // Retained .ts.meta for a .ts with no @ccclass (export const MAX_SPEED = 1) must not bind.
+    const origUuid = '12345678-1234-4123-8123-123456789abc';
+    const origCid = compressCid(origUuid);
+    put(project, 'assets/Original.ts', '/* @ccclass("Fake") */\n// @ccclass("Fake2")\nexport const MAX_SPEED = 1;\n');
+    put(project, 'assets/Original.ts.meta', JSON.stringify({ importer: 'typescript', uuid: origUuid }));
+    writeFileSync(scene, `format: tscene\n.: {name: Main}\n$types:\n  Foo: ${origCid}\nGame:\n  Foo: {}\n`);
+    assert.equal(sceneHint(project), undefined);
+    writeFileSync(scene, 'format: tscene\n.: {name: Main}\nGame:\n  Fake: {}\n');
+    assert.equal(sceneHint(project), undefined);
+    // Bare @ccclass and @ccclass() register the class name.
+    put(project, 'assets/BareHero.ts', '@ccclass\nexport class BareHero extends Component {}\n');
+    put(project, 'assets/ParenHero.ts', '@ccclass()\nexport default class ParenHero extends Component {}\n');
+    writeFileSync(scene, 'format: tscene\n.: {name: Main}\nHero:\n  BareHero: {}\n');
+    assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/BareHero.ts，YAML 键 Hero。');
+    writeFileSync(scene, 'format: tscene\n.: {name: Main}\nHero:\n  ParenHero: {}\n');
+    assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/ParenHero.ts，YAML 键 Hero。');
 });
 
-test('projectSceneFormat throws on invalid non-empty declarations only in strict mode', t => {
+test('projectSceneFormat throws immediately on invalid declarations in strict mode without falling through', t => {
     const { projectSceneFormat } = require('./engine-selection.cjs');
     const { project, put } = fixture(t);
     assert.equal(projectSceneFormat(project), 'json');
     assert.equal(projectSceneFormat(project, { strict: true }), 'json');
-    const config = put(project, 'settings/cocos.config.json', '{"sceneFormat":"tex"}');
-    assert.equal(projectSceneFormat(project), 'json');
-    assert.throws(() => projectSceneFormat(project, { strict: true }),
-        error => error.message.includes('cocos.config.json') && error.message.includes('"tex"'));
-    // Valid lower-precedence source still resolves if present.
     put(project, 'settings/v2/packages/project.json', '{"sceneFormat":"text"}');
     assert.equal(projectSceneFormat(project, { strict: true }), 'text');
-    writeFileSync(config, '{"sceneFormat":""}');
+    const config = put(project, 'settings/cocos.config.json', '{"sceneFormat":"tex"}');
+    assert.equal(projectSceneFormat(project), 'text');
+    assert.throws(() => projectSceneFormat(project, { strict: true }),
+        error => error.message.includes('cocos.config.json') && error.message.includes('"tex"'));
+    for (const raw of ['{"sceneFormat":null}', '{"sceneFormat":""}', '[]', '{"project":{"sceneFormat":123}}',
+        '{"sceneFormat":"text","project":{"sceneFormat":"tex"}}']) {
+        writeFileSync(config, raw);
+        assert.throws(() => projectSceneFormat(project, { strict: true }), /cocos\.config\.json/);
+    }
+    writeFileSync(config, '{"sceneFormat":"text"}');
+    put(project, 'settings/v2/packages/project.json', '{"sceneFormat":"tex"}');
+    assert.equal(projectSceneFormat(project), 'text');
+    assert.throws(() => projectSceneFormat(project, { strict: true }), /project\.json.*"tex"/);
+    put(project, 'settings/v2/packages/project.json', '{"sceneFormat":"text"}');
+    writeFileSync(config, '{}');
     assert.equal(projectSceneFormat(project, { strict: true }), 'text');
+});
+
+test('capabilities gates format-hidden tools symmetrically across json/text and non-MCP kinds', t => {
+    const { project, cli, put } = fixture(t);
+    put(cli, 'src/api/dummy.ts', 'export class Dummy {}\n');
+    put(cli, 'src/mcp/tscene-tools.ts', "export const tool = { name: 'tscene-validate' };\n");
+    put(cli, 'src/commands/scene.ts', "program.command('scene-open');\n");
+    // In JSON mode, --kind source tscene-validate must be hidden with a warning (exit 1), not leak source hits.
+    put(project, 'settings/cocos.config.json', '{"sceneFormat":"json"}');
+    const jsonSource = spawnSync(process.execPath, [
+        '--disable-warning=ExperimentalWarning', path.join(__dirname, 'capabilities.cjs'),
+        '--project', project, '--cli', cli, '--kind', 'source', '--json', 'tscene-validate',
+    ], { encoding: 'utf8' });
+    assert.equal(jsonSource.status, 1, jsonSource.stderr);
+    const jsonPayload = JSON.parse(jsonSource.stdout);
+    assert.equal(jsonPayload.match_count, 0);
+    assert.ok(jsonPayload.warnings.some(w => w.includes('已隐藏')));
+    // In text mode, --kind command scene-open must NOT be blocked by MCP format hiding.
+    put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+    const textCmd = spawnSync(process.execPath, [
+        '--disable-warning=ExperimentalWarning', path.join(__dirname, 'capabilities.cjs'),
+        '--project', project, '--cli', cli, '--kind', 'command', '--json', 'scene-open',
+    ], { encoding: 'utf8' });
+    assert.equal(textCmd.status, 0, textCmd.stderr);
+    const cmdPayload = JSON.parse(textCmd.stdout);
+    assert.equal(cmdPayload.match_count, 1);
+    assert.equal(cmdPayload.warnings.some(w => w.includes('已隐藏')), false);
 });
 
 test('startup routing matches common English/Chinese scene edit verbs and post-processing without matching Node.js', t => {

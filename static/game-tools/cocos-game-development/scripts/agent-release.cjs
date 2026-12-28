@@ -7,6 +7,7 @@ const { isUtf8 } = require('node:buffer');
 const { readToolProfile, realPath, toolProfile } = require('./engine-selection.cjs');
 
 const RECORD = '.cocos-agent/agent-release.json';
+const MAX_RECEIPT_BYTES = 4096;
 const PACKAGE = 'cocos-game-development';
 const lstat = file => fs.lstatSync(file, { throwIfNoEntry: false });
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -135,13 +136,10 @@ function validConflict(entry) {
         && (entry.format === 'json' || entry.format === 'text'));
 }
 
-function installed(project, allowLegacy = false) {
-    const file = path.join(project, RECORD);
-    if (realPath(file) !== file) throw new Error('Agent 安装记录含路径链接');
-    const info = lstat(file);
-    if (!info) return allowLegacy ? unversioned(project) : null;
-    if (!info.isFile() || info.size > 4096) throw new Error('保留无法识别的 Agent 安装记录');
-    const bytes = fs.readFileSync(file);
+function parseReceiptBytes(bytes) {
+    if (!Buffer.isBuffer(bytes) || bytes.length > MAX_RECEIPT_BYTES) {
+        throw new Error('保留无法识别的 Agent 安装记录');
+    }
     const data = JSON.parse(bytes.toString('utf8'));
     if (data?.format !== 1 || typeof data.web !== 'boolean' || typeof data.pinkDocs !== 'boolean'
         || typeof data.version !== 'string' || !/^[a-zA-Z0-9.+-]{1,64}$/.test(data.version)
@@ -149,8 +147,31 @@ function installed(project, allowLegacy = false) {
             || data.formatConflicts.some(entry => !validConflict(entry))))
         || (data.preservedGuides !== undefined && (!Array.isArray(data.preservedGuides)
             || data.preservedGuides.some(entry => !validConflict(entry))))
-        || typeof data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(data.digest)) throw new Error('保留无法识别的 Agent 安装记录');
-    return { ...data, sceneFormat: receiptSceneFormat(data), hash: sha(bytes) };
+        || typeof data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(data.digest)) {
+        throw new Error('保留无法识别的 Agent 安装记录');
+    }
+    const sceneFormat = receiptSceneFormat(data);
+    const derived = (data.preservedGuides || [])
+        .filter(entry => typeof entry === 'object' && entry.format !== sceneFormat)
+        .map(entry => entry.file);
+    const mergedConflicts = data.formatConflicts || derived.length
+        ? dedupeConflicts([...(data.formatConflicts || []), ...derived])
+        : undefined;
+    return {
+        ...data,
+        sceneFormat,
+        ...(mergedConflicts?.length ? { formatConflicts: mergedConflicts } : {}),
+        hash: sha(bytes),
+    };
+}
+
+function installed(project, allowLegacy = false) {
+    const file = path.join(project, RECORD);
+    if (realPath(file) !== file) throw new Error('Agent 安装记录含路径链接');
+    const info = lstat(file);
+    if (!info) return allowLegacy ? unversioned(project) : null;
+    if (!info.isFile() || info.size > MAX_RECEIPT_BYTES) throw new Error('保留无法识别的 Agent 安装记录');
+    return parseReceiptBytes(fs.readFileSync(file));
 }
 
 // Keep the compiler location outside the game and any portable launcher.
@@ -166,11 +187,26 @@ function registerDistribution(base, project, write = base.writeFile) {
 // local edit must neither become a shipped file nor trigger the next prompt.
 function record(base, project, previous, { version, digest }, { pinkDocs, web, sceneFormat, formatConflicts, preservedGuides }, write) {
     registerDistribution(base, project, write);
-    const conflicts = dedupeConflicts(formatConflicts);
-    const preserved = dedupeConflicts(preservedGuides);
-    const data = base.jsonBytes({ format: 1, version, digest, pinkDocs, web, sceneFormat,
+    const preserved = dedupeConflicts([
+        ...(preservedGuides || []),
+        ...(formatConflicts || []).filter(entry => entry && typeof entry === 'object'),
+    ]);
+    const preservedFiles = new Set(preserved.map(conflictPath));
+    const conflicts = [...new Set([
+        ...preserved.filter(entry => typeof entry === 'object' && entry.format !== sceneFormat).map(entry => entry.file),
+        ...(formatConflicts || []).filter(entry => typeof entry === 'string' && !preservedFiles.has(entry)),
+    ])];
+    const payload = {
+        format: 1, version, digest, pinkDocs, web, sceneFormat,
         formatConflicts: conflicts.length ? conflicts : undefined,
-        preservedGuides: preserved.length ? preserved : undefined });
+        preservedGuides: preserved.length ? preserved : undefined,
+    };
+    let data = base.jsonBytes(payload);
+    if (data.length > MAX_RECEIPT_BYTES) data = Buffer.from(`${JSON.stringify(payload)}\n`);
+    if (data.length > MAX_RECEIPT_BYTES) {
+        throw new Error(`Agent 安装记录超过 ${MAX_RECEIPT_BYTES} 字节上限，请先核对并清理保留的定制指南后重试。`);
+    }
+    parseReceiptBytes(data);
     const hash = sha(data);
     if (previous?.hash !== hash) {
         write(base.checkedPath(project, RECORD), data, 0o644, previous?.hash ?? null);
@@ -178,4 +214,4 @@ function record(base, project, previous, { version, digest }, { pinkDocs, web, s
     return hash;
 }
 
-module.exports = { conflictNames, conflictPath, installed, markdownFiles, older, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, toolFile };
+module.exports = { MAX_RECEIPT_BYTES, conflictNames, conflictPath, installed, markdownFiles, older, parseReceiptBytes, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, toolFile };

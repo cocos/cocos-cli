@@ -1314,24 +1314,73 @@ test('readPlan detects unmigrated root cocos.config.json sceneFormat mismatch wi
     }
 });
 
-test('replay and HUD browser node lookups resolve Name~N occurrence syntax in isolated page context', () => {
+test('unmigratedRootSceneFormat detects top-level root override of nested settings and corrupt root config', t => {
+    const { unmigratedRootSceneFormat } = require('./client.cjs');
+    const { root, put } = fixture(t);
+    // Root top-level sceneFormat: "json" overrides nested settings.project.sceneFormat: "text" after merge.
+    put('cocos.config.json', JSON.stringify({ sceneFormat: 'json' }));
+    put('settings/cocos.config.json', JSON.stringify({ project: { sceneFormat: 'text' } }));
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), 'json');
+    // Top-level settings.sceneFormat: "text" overrides root top-level "json" -> safe.
+    put('settings/cocos.config.json', JSON.stringify({ sceneFormat: 'text' }));
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), null);
+    // Corrupt root cocos.config.json is flagged.
+    put('cocos.config.json', '{not-json');
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), 'corrupt');
+    put('cocos.config.json', '[]');
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), 'corrupt');
+});
+
+test('playtestGuide trusts only validated matching receipts and proven install layouts', t => {
+    const { playtestGuide } = require('./web-source.cjs');
+    // Case 1: .agents/skills/... install with leftover unmanaged docs/game-agent/.../web-playtest.md.
+    {
+        const { root, put } = fixture(t);
+        put('settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put('.cocos-agent/agent-release.json', JSON.stringify({
+            format: 1, version: '4.0.0', digest: 'a'.repeat(64), pinkDocs: false, web: true, sceneFormat: 'text',
+            formatConflicts: ['.cocos-agent/web-playtest.md'],
+        }));
+        put('.cocos-agent/web-playtest.md', '# stale json\n');
+        put('docs/game-agent/cocos-game-development/references/web-playtest.md', '# leftover unmanaged docs\n');
+        const info = playtestGuide(root);
+        assert.equal(info.guide, null);
+        assert.equal(info.conflicting, true);
+    }
+    // Case 2: standaloneWeb (web: false) in text mode with leftover .cocos-agent/web-playtest.md.
+    {
+        const { root, put } = fixture(t);
+        put('settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put('.cocos-agent/agent-release.json', JSON.stringify({
+            format: 1, version: '4.0.0', digest: 'a'.repeat(64), pinkDocs: true, web: false, sceneFormat: 'text',
+        }));
+        put('.cocos-agent/web-playtest.md', '# leftover json guide\n');
+        put('docs/game-agent/cocos-game-development/references/web-playtest.md', '# text guide\n');
+        const info = playtestGuide(root);
+        assert.equal(info.guide, 'docs/game-agent/cocos-game-development/references/web-playtest.md');
+        assert.equal(info.conflicting, true);
+    }
+    // Case 3: corrupt agent-release.json while skill-install.json says text.
+    {
+        const { root, put } = fixture(t);
+        put('settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put('.cocos-agent/agent-release.json', '{corrupt');
+        put('.cocos-agent/skill-install.json', JSON.stringify({
+            format: 1, skill: 'cocos-game-development', layout: 'docs/game-agent/cocos-game-development',
+            sceneFormat: 'text', files: {},
+        }));
+        put('.cocos-agent/web-playtest.md', '# leftover json guide\n');
+        put('docs/game-agent/cocos-game-development/references/web-playtest.md', '# text guide\n');
+        const info = playtestGuide(root);
+        assert.equal(info.guide, null);
+        assert.equal(info.conflicting, true);
+    }
+});
+
+test('replay and HUD shared node resolver resolves lone literal Enemy~2 and returns UNVERIFIED for sticky ~N keys and ambiguous siblings', () => {
     const vm = require('node:vm');
-    const { renderer } = require('./hud.cjs');
-    const replaySource = fs.readFileSync(path.join(__dirname, 'replay.cjs'), 'utf8');
-    const extractFn = name => {
-        const start = replaySource.indexOf(`function ${name}(`);
-        assert.ok(start >= 0, `missing ${name}`);
-        let depth = 0;
-        let end = -1;
-        const bodyStart = replaySource.indexOf(') {', start);
-        assert.ok(bodyStart >= 0, `missing body for ${name}`);
-        for (let i = bodyStart + 2; i < replaySource.length; i++) {
-            if (replaySource[i] === '{') depth++;
-            else if (replaySource[i] === '}' && --depth === 0) { end = i + 1; break; }
-        }
-        assert.ok(end > start);
-        return replaySource.slice(start, end);
-    };
+    const { renderer, withNodeResolver } = require('./hud.cjs');
+    const { sceneField, meshBindings } = require('./replay.cjs');
     function makeNode(name, { children = [], components = {}, activeInHierarchy = true } = {}) {
         return {
             name, children, activeInHierarchy,
@@ -1339,27 +1388,45 @@ test('replay and HUD browser node lookups resolve Name~N occurrence syntax in is
             getComponent: type => components[type] ?? null,
         };
     }
-    const mat1 = { effectAsset: { uuid: 'eff-1' }, effectName: 'e', passes: [{}] };
-    const mat2 = { effectAsset: { uuid: 'eff-1' }, effectName: 'e', passes: [{}] };
-    const mesh1 = { enabled: true, enabledInHierarchy: true, getRenderMaterial: () => mat1 };
-    const mesh2 = { enabled: true, enabledInHierarchy: true, getRenderMaterial: () => mat2 };
-    const label2 = { enabled: true, enabledInHierarchy: true, string: 'second' };
-    const literalDecoy = makeNode('Enemy~2', { components: { 'cc.Label': { enabled: true, enabledInHierarchy: true, string: 'decoy' } } });
-    const enemy1 = makeNode('Enemy', { components: { 'cc.Label': { enabled: true, enabledInHierarchy: true, string: 'first' }, 'cc.MeshRenderer': mesh1 } });
-    const enemy2 = makeNode('Enemy', { components: { 'cc.Label': label2, 'cc.MeshRenderer': mesh2 } });
-    const wave = makeNode('Wave', { children: [literalDecoy, enemy1, enemy2] });
+    const matLiteral = { effectAsset: { uuid: 'eff-1' }, effectName: 'e', passes: [{}] };
+    const meshLiteral = { enabled: true, enabledInHierarchy: true, getRenderMaterial: () => matLiteral };
+    const labelLiteral = { enabled: true, enabledInHierarchy: true, string: 'literal-enemy' };
+    const loneLiteral = makeNode('Enemy~2', { components: { 'cc.Label': labelLiteral, 'cc.MeshRenderer': meshLiteral } });
+    // After deleting Box (1st sibling), runtime children only hold [Box (was Box~2), Box (was Box~3)].
+    const box2 = makeNode('Box', { components: { 'cc.Label': { enabled: true, enabledInHierarchy: true, string: 'was-box-2' } } });
+    const box3 = makeNode('Box', { components: { 'cc.Label': { enabled: true, enabledInHierarchy: true, string: 'was-box-3' } } });
+    const wave = makeNode('Wave', { children: [loneLiteral, box2, box3] });
     const scene = makeNode('Main', { children: [wave] });
     const cc = { director: { getScene: () => scene } };
 
-    // Evaluate each function in an isolated vm context (matching Playwright page.evaluate serialization).
-    const evalIsolated = (fnSource, arg) => vm.runInNewContext(`(${fnSource})(arg)`, { cc, arg });
-    assert.equal(evalIsolated(extractFn('sceneField'), { node: 'Wave/Enemy~2', component: 'cc.Label', field: 'string' }), 'second');
-    assert.equal(evalIsolated(extractFn('sceneField'), { node: 'Wave/Enemy~3', component: 'cc.Label', field: 'string' }), null);
-    const bindings = evalIsolated(extractFn('meshBindings'), { spec: { nodes: ['Wave/Enemy~1', 'Wave/Enemy~2'], independent: true }, expected: 'eff-1' });
-    assert.equal(bindings.bound, true);
-    assert.equal(bindings.independent, true);
-    // HUD renderer toggles the 2nd Enemy's Label, not the literal 'Enemy~2' decoy.
-    evalIsolated(renderer.toString(), { nodePath: 'Wave/Enemy~2', enabled: false, mesh: false });
-    assert.equal(label2.enabled, false);
-    assert.equal(literalDecoy.getComponent('cc.Label').enabled, true);
+    // Evaluate each wrapped function in an isolated vm context (matching Playwright page.evaluate serialization).
+    const evalIsolated = (fn, arg) => vm.runInNewContext(`(${withNodeResolver(fn).toString()})(arg)`, { cc, arg });
+
+    // 1. Lone literal node named 'Enemy~2' resolves cleanly across field, mesh, and HUD.
+    assert.equal(evalIsolated(sceneField, { node: 'Wave/Enemy~2', component: 'cc.Label', field: 'string' }), 'literal-enemy');
+    const literalBindings = evalIsolated(meshBindings, { spec: { nodes: ['Wave/Enemy~2'] }, expected: 'eff-1' });
+    assert.equal(literalBindings.bound, true);
+    assert.equal(literalBindings.targets[0].unverified, undefined);
+    evalIsolated(renderer, { nodePath: 'Wave/Enemy~2', enabled: false, mesh: false });
+    assert.equal(labelLiteral.enabled, false);
+
+    // 2. Sticky .tscene keys after deletion/reordering (Box~2, Box~3, Box~1) produce UNVERIFIED, never guessing by index.
+    for (const sticky of ['Wave/Box~1', 'Wave/Box~2', 'Wave/Box~3']) {
+        const fieldRes = evalIsolated(sceneField, { node: sticky, component: 'cc.Label', field: 'string' });
+        assert.equal(typeof fieldRes, 'object');
+        assert.match(fieldRes.__unverified, /粘性后缀键/);
+        const meshRes = evalIsolated(meshBindings, { spec: { nodes: [sticky] }, expected: 'eff-1' });
+        assert.equal(meshRes.bound, false);
+        assert.match(meshRes.targets[0].unverified, /粘性后缀键/);
+        assert.throws(() => evalIsolated(renderer, { nodePath: sticky, enabled: false, mesh: false }), /粘性后缀键/);
+    }
+
+    // 3. Duplicate literal sibling names ('Wave/Box') also produce UNVERIFIED instead of silently picking the first child.
+    const dupField = evalIsolated(sceneField, { node: 'Wave/Box', component: 'cc.Label', field: 'string' });
+    assert.equal(typeof dupField, 'object');
+    assert.match(dupField.__unverified, /同名子节点/);
+    const dupMesh = evalIsolated(meshBindings, { spec: { nodes: ['Wave/Box'] }, expected: 'eff-1' });
+    assert.equal(dupMesh.bound, false);
+    assert.match(dupMesh.targets[0].unverified, /同名子节点/);
+    assert.throws(() => evalIsolated(renderer, { nodePath: 'Wave/Box', enabled: false, mesh: false }), /同名子节点/);
 });

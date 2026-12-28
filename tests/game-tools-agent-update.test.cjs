@@ -734,8 +734,8 @@ test('a managed web guide stays customized without transferring ownership on eit
     fs.writeFileSync(file, 'custom');
     setFormat(game, 'text');
     assert.ok(run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']).includes(file));
-    assert.deepEqual(JSON.parse(read(release)).formatConflicts.map(item => item.file), [name]);
-    assert.equal(JSON.parse(read(release)).formatConflicts[0].format, 'json');
+    assert.deepEqual(JSON.parse(read(release)).formatConflicts, [name]);
+    assert.equal(JSON.parse(read(release)).preservedGuides.find(item => item.file === name).format, 'json');
     assert.equal(owner(), hash);
     setFormat(game, 'json');
     assert.ok(run(update, ['--confirm', notice(run(update))]).includes(file));
@@ -771,7 +771,7 @@ test('text -> json -> text -> json round-trip preserves customized guides and re
     run(update, ['--confirm', notice(run(update))]);
     const firstJson = JSON.parse(read(release));
     assert.equal(firstJson.sceneFormat, 'json');
-    assert.deepEqual(firstJson.formatConflicts.map(e => e.file).sort(), [
+    assert.deepEqual(firstJson.formatConflicts.slice().sort(), [
         '.cocos-agent/web-playtest.md',
         'docs/game-agent/cocos-game-development/references/cli.md',
         'docs/game-agent/cocos-game-development/references/tscene.md',
@@ -795,7 +795,7 @@ test('text -> json -> text -> json round-trip preserves customized guides and re
     run(update, ['--confirm', notice(run(update))]);
     const secondJson = JSON.parse(read(release));
     assert.equal(secondJson.sceneFormat, 'json');
-    assert.deepEqual(secondJson.formatConflicts.map(e => e.file).sort(), [
+    assert.deepEqual(secondJson.formatConflicts.slice().sort(), [
         '.cocos-agent/web-playtest.md',
         'docs/game-agent/cocos-game-development/references/cli.md',
         'docs/game-agent/cocos-game-development/references/tscene.md',
@@ -822,7 +822,7 @@ test('pre-versioned projects preserve formatConflicts across setup/install and m
     run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
     const afterUpgrade = JSON.parse(read(release));
     assert.equal(afterUpgrade.sceneFormat, 'text');
-    assert.deepEqual(afterUpgrade.formatConflicts.map(e => e.file).sort(), [
+    assert.deepEqual(afterUpgrade.formatConflicts.slice().sort(), [
         '.cocos-agent/web-playtest.md',
         'docs/game-agent/cocos-game-development/references/cli.md',
     ]);
@@ -830,7 +830,7 @@ test('pre-versioned projects preserve formatConflicts across setup/install and m
     fs.unlinkSync(cliGuide);
     run(join(cli, bundle, 'install.cjs'), [game, '--pink-docs', '--upgrade']);
     const afterRestore = JSON.parse(read(release));
-    assert.deepEqual(afterRestore.formatConflicts.map(e => e.file), ['.cocos-agent/web-playtest.md']);
+    assert.deepEqual(afterRestore.formatConflicts, ['.cocos-agent/web-playtest.md']);
 });
 
 test('legacy 9d8446f8 notice transition issues a fresh format-specific ID and planReleaseUpdate records canonical digest', t => {
@@ -960,22 +960,188 @@ test('setup rejects .scene-only standalone Web launcher when switching to text a
     assert.match(rejected, /不支持 text 场景格式/);
 });
 
-test('setup --upgrade rejects typo sceneFormat="tex" before writing anything and preserves installed text guides and receipts', t => {
+test('setup --upgrade rejects invalid/corrupt sceneFormat declarations before writing anything even with lower-priority json fallback', t => {
     const { cli, game, docs, release, run } = fixture(t);
     setFormat(game, 'text');
     run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
     const skillReceipt = join(game, '.cocos-agent/skill-install.json');
     const tsceneGuide = join(docs, 'references/tscene.md');
+    const configPath = join(game, 'settings/cocos.config.json');
+    const fallbackPath = join(game, 'settings/v2/packages/project.json');
+    fs.mkdirSync(join(game, 'settings/v2/packages'), { recursive: true });
+    fs.writeFileSync(fallbackPath, '{"sceneFormat":"json"}\n');
     assert.equal(JSON.parse(read(release)).sceneFormat, 'text');
     assert.ok(fs.existsSync(tsceneGuide));
     const releaseBefore = read(release);
     const skillBefore = read(skillReceipt);
     const tsceneBefore = read(tsceneGuide);
-    setFormat(game, 'tex');
-    const err = run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade'], { reject: true });
-    assert.match(err, /cocos\.config\.json/);
-    assert.match(err, /"tex"/);
-    assert.equal(read(release), releaseBefore);
-    assert.equal(read(skillReceipt), skillBefore);
-    assert.equal(read(tsceneGuide), tsceneBefore);
+    for (const [raw, pattern] of [
+        ['{"sceneFormat":"tex"}\n', /"tex"/],
+        ['{"sceneFormat":null}\n', /null/],
+        ['{"sceneFormat":""}\n', /""/],
+        ['[]\n', /JSON 对象/],
+    ]) {
+        fs.writeFileSync(configPath, raw);
+        const err = run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade'], { reject: true });
+        assert.match(err, /cocos\.config\.json/);
+        assert.match(err, pattern);
+        assert.equal(read(release), releaseBefore);
+        assert.equal(read(skillReceipt), skillBefore);
+        assert.equal(read(tsceneGuide), tsceneBefore);
+    }
+});
+
+test('10 customized guides fit well under 4096-byte receipt limit, reopen cleanly, and oversized receipts reject before writing', t => {
+    const { cli, game, docs, release, update, run } = fixture(t);
+    const { installed, record, MAX_RECEIPT_BYTES } = require(join(cli, bundle, 'scripts/agent-release.cjs'));
+    const base = require(join(cli, bundle, 'install.cjs'));
+    setFormat(game, 'text');
+    run(update, ['--confirm', notice(run(update))]);
+    const refsDir = join(docs, 'references');
+    const textGuides = fs.readdirSync(refsDir).filter(name => name.endsWith('.md')).sort();
+    // Ensure we customize at least 10 guides (including .cocos-agent/web-playtest.md and text-variant docs).
+    const customized = new Map();
+    for (const name of textGuides.slice(0, 10)) {
+        const file = join(refsDir, name);
+        const body = `# custom text note for ${name}\n`;
+        fs.writeFileSync(file, body);
+        customized.set(file, body);
+    }
+    const webGuide = join(game, '.cocos-agent/web-playtest.md');
+    fs.writeFileSync(webGuide, '# custom text web guide\n');
+    customized.set(webGuide, '# custom text web guide\n');
+    // Switch text -> json: receipt must fit comfortably under 4096 bytes and reopen cleanly.
+    setFormat(game, 'json');
+    run(update, ['--confirm', notice(run(update))]);
+    const receiptBytes = fs.readFileSync(release);
+    assert.ok(receiptBytes.length <= MAX_RECEIPT_BYTES, `expected <= ${MAX_RECEIPT_BYTES} bytes, got ${receiptBytes.length}`);
+    const parsed = installed(game, true);
+    assert.equal(parsed.sceneFormat, 'json');
+    assert.ok(parsed.preservedGuides.length >= 1);
+    // Run another upgrade (json -> text) and verify all local edits are preserved.
+    setFormat(game, 'text');
+    run(update, ['--confirm', notice(run(update))]);
+    assert.ok(fs.readFileSync(release).length <= MAX_RECEIPT_BYTES);
+    assert.equal(installed(game, true).sceneFormat, 'text');
+    for (const [file, body] of customized) assert.equal(read(file), body);
+    // Oversized receipt (> 4096 bytes) must throw before writing.
+    const hugePreserved = Array.from({ length: 40 }, (_, i) => ({
+        file: `docs/game-agent/cocos-game-development/references/very-long-guide-name-${String(i).padStart(2, '0')}.md`,
+        hash: 'a'.repeat(64),
+        format: 'text',
+    }));
+    let wrote = false;
+    assert.throws(() => record(base, game, parsed, { version: parsed.version, digest: parsed.digest }, {
+        pinkDocs: true, web: true, sceneFormat: 'json', preservedGuides: hugePreserved,
+    }, (target) => { if (target === release) wrote = true; }), /4096 字节上限/);
+    assert.equal(wrote, false);
+});
+
+test('legacy 9d8446f8 planReleaseUpdate normalizes missing sceneFormat without false switch or invalid receipt', t => {
+    const { cli, game, release, update, run } = fixture(t);
+    const { installed, release: calcRelease } = require(join(cli, bundle, 'scripts/agent-release.cjs'));
+    const { planReleaseUpdate } = require(join(cli, bundle, 'install.cjs'));
+    const webGuide = join(game, '.cocos-agent/web-playtest.md');
+    fs.writeFileSync(webGuide, '# custom json playtest guide\n');
+    fs.appendFileSync(join(cli, knowledge, 'references/cli.md'), '\nlegacy upgrade v2\n');
+    const root = fs.realpathSync.native(join(cli, bundle));
+    // Simulate a 9d8446f8 project agent-update.cjs whose installed() omits sceneFormat.
+    const legacyBefore = { ...installed(game, true) };
+    delete legacyBefore.sceneFormat;
+    const wholeTreeTarget = calcRelease(root);
+    const apply = planReleaseUpdate(game, legacyBefore, wholeTreeTarget);
+    apply();
+    const after = installed(game, true);
+    assert.equal(after.sceneFormat, 'json');
+    assert.equal(after.formatConflicts, undefined);
+    assert.equal(after.preservedGuides, undefined);
+    assert.equal(read(webGuide), '# custom json playtest guide\n');
+    assert.match(run(update), /AGENT_CURRENT/);
+});
+
+test('re-editing retired tscene.md or shared guides after format switch tracks current format and reports conflicts accurately', t => {
+    const { cli, game, docs, release, update, run, startup } = fixture(t);
+    // Part A (#8): retired references/tscene.md edited again in text after text -> json -> text.
+    setFormat(game, 'text');
+    run(update, ['--confirm', notice(run(update))]);
+    const tsceneGuide = join(docs, 'references/tscene.md');
+    fs.writeFileSync(tsceneGuide, '# note 1\n');
+    setFormat(game, 'json');
+    run(update, ['--confirm', notice(run(update))]);
+    setFormat(game, 'text');
+    run(update, ['--confirm', notice(run(update))]);
+    fs.writeFileSync(tsceneGuide, '# note 1\n# note 2\n');
+    setFormat(game, 'json');
+    run(update, ['--confirm', notice(run(update))]);
+    const afterTsceneReedit = JSON.parse(read(release));
+    assert.ok(afterTsceneReedit.formatConflicts.includes('docs/game-agent/cocos-game-development/references/tscene.md'));
+    assert.match(startup(), /AGENT_FORMAT_CONFLICT/);
+    assert.equal(read(tsceneGuide), '# note 1\n# note 2\n');
+
+    // Part B (N9): shared guides edited in text after json -> text conflict, then switched back to json without intermediate upgrade.
+    fs.unlinkSync(tsceneGuide);
+    run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
+    const refWeb = join(docs, 'references/web-playtest.md');
+    const managedWeb = join(game, '.cocos-agent/web-playtest.md');
+    fs.writeFileSync(refWeb, '# custom json ref web\n');
+    fs.writeFileSync(managedWeb, '# custom json managed web\n');
+    setFormat(game, 'text');
+    run(update, ['--confirm', notice(run(update))]);
+    assert.deepEqual(JSON.parse(read(release)).formatConflicts.slice().sort(), [
+        '.cocos-agent/web-playtest.md',
+        'docs/game-agent/cocos-game-development/references/web-playtest.md',
+    ]);
+    // User merges text-format instructions into both guides while in text mode, then switches back to json without intermediate upgrade.
+    fs.writeFileSync(refWeb, '# merged text ref web (.tscene)\n');
+    fs.writeFileSync(managedWeb, '# merged text managed web (.tscene)\n');
+    setFormat(game, 'json');
+    run(update, ['--confirm', notice(run(update))]);
+    const afterSharedReedit = JSON.parse(read(release));
+    assert.deepEqual(afterSharedReedit.formatConflicts.slice().sort(), [
+        '.cocos-agent/web-playtest.md',
+        'docs/game-agent/cocos-game-development/references/web-playtest.md',
+    ]);
+    for (const file of ['.cocos-agent/web-playtest.md', 'docs/game-agent/cocos-game-development/references/web-playtest.md']) {
+        assert.equal(afterSharedReedit.preservedGuides.find(e => e.file === file).format, 'text');
+    }
+    assert.match(startup(), /AGENT_FORMAT_CONFLICT/);
+});
+
+test('legacy UserPromptSubmit hook writing agent-update cannot clobber new format-specific confirmation B', t => {
+    const { cli, game, release, update, run } = fixture(t);
+    const { release: calcRelease, installed } = require(join(cli, bundle, 'scripts/agent-release.cjs'));
+    const { DatabaseSync } = require('node:sqlite');
+    const { put, STATE_FILE } = require(join(cli, bundle, 'scripts/engine-state.cjs'));
+    const fingerprint = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
+
+    fs.appendFileSync(join(cli, knowledge, 'references/cli.md'), '\nlegacy hook race v2\n');
+    const root = fs.realpathSync.native(join(cli, bundle));
+    const origin = fingerprint(root);
+    const before = installed(game, true);
+    const legacyTarget = calcRelease(root);
+    const legacyIdA = fingerprint([game, origin, before.digest, before.hash, legacyTarget]).slice(0, 16);
+
+    const writeOldHookNotice = () => {
+        const db = new DatabaseSync(join(game, STATE_FILE));
+        try {
+            db.exec('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value BLOB NOT NULL)');
+            put(db, 'agent-update', { origin, id: legacyIdA });
+        } finally { db.close(); }
+    };
+    // 1. Old project hook fires UserPromptSubmit -> writes legacy ID A into 'agent-update'.
+    writeOldHookNotice();
+    // 2. New CLI --confirm A transitions to format-specific ID B under separate key.
+    const transitioned = run(update, ['--confirm', legacyIdA]);
+    const idB = notice(transitioned);
+    assert.notEqual(idB, legacyIdA);
+    // 3. Another UserPromptSubmit from the old hook overwrites 'agent-update' with A again.
+    writeOldHookNotice();
+    // 4. Confirming B must still succeed!
+    assert.match(run(update, ['--confirm', idB]), /AGENT_UPDATED/);
+    assert.equal(JSON.parse(read(release)).digest, calcRelease(root, 'json').digest);
+    // 5. Negative: if sceneFormat changes after B is issued, B must be rejected.
+    fs.appendFileSync(join(cli, knowledge, 'references/cli.md'), '\nlegacy hook race v3\n');
+    const idB2 = notice(run(update));
+    setFormat(game, 'text');
+    assert.match(run(update, ['--confirm', idB2], { reject: true }), /升级确认与当前版本不符/);
 });

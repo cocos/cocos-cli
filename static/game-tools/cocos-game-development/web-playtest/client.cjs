@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
-const { matchesPlaytestEngine, projectSceneFormat, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
+const { matchesPlaytestEngine, mergeSection, projectSceneFormat, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
 const { buildPlatform, projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
 const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
@@ -294,22 +294,37 @@ function replayTimeout(minimumMs, remainingMs) {
 }
 
 function unmigratedRootSceneFormat(root, activeFormat) {
+    const rootFile = path.join(root, 'cocos.config.json');
+    if (!fileInfo(rootFile)?.isFile()) return null;
+    const isPlain = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+    let rootConfig;
     try {
-        const rootFile = path.join(root, 'cocos.config.json');
-        if (!fileInfo(rootFile)?.isFile()) return null;
-        const rootConfig = JSON.parse(fs.readFileSync(rootFile, 'utf8').replace(/^\uFEFF/, ''));
-        const legacyFormat = [rootConfig?.sceneFormat, rootConfig?.project?.sceneFormat]
-            .find(mode => mode === 'text' || mode === 'json');
-        if (!legacyFormat || legacyFormat === activeFormat) return null;
-        const settingsFile = path.join(root, 'settings/cocos.config.json');
-        if (fileInfo(settingsFile)?.isFile()) {
-            const settingsConfig = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''));
-            const explicit = [settingsConfig?.sceneFormat, settingsConfig?.project?.sceneFormat]
-                .find(mode => mode === 'text' || mode === 'json');
-            if (explicit) return null;
-        }
-        return legacyFormat;
-    } catch { return null; }
+        rootConfig = JSON.parse(fs.readFileSync(rootFile, 'utf8').replace(/^\uFEFF/, ''));
+    } catch {
+        return 'corrupt';
+    }
+    if (!isPlain(rootConfig)) return 'corrupt';
+    const hasRootFormat = Object.hasOwn(rootConfig, 'sceneFormat')
+        || (isPlain(rootConfig.project) && Object.hasOwn(rootConfig.project, 'sceneFormat'));
+    if (!hasRootFormat) return null;
+    let settingsConfig = {};
+    const settingsFile = path.join(root, 'settings/cocos.config.json');
+    if (fileInfo(settingsFile)?.isFile()) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''));
+            if (isPlain(parsed)) settingsConfig = parsed;
+        } catch { /* Handled by strict config checks or treated as empty settings overlay. */ }
+    }
+    const merged = mergeSection(rootConfig, settingsConfig);
+    const mergedCandidates = [];
+    if (Object.hasOwn(merged, 'sceneFormat')) mergedCandidates.push(merged.sceneFormat);
+    if (isPlain(merged.project) && Object.hasOwn(merged.project, 'sceneFormat')) {
+        mergedCandidates.push(merged.project.sceneFormat);
+    }
+    if (!mergedCandidates.length) return null;
+    const effective = mergedCandidates[0];
+    if (effective !== 'text' && effective !== 'json') return 'corrupt';
+    return effective === activeFormat ? null : effective;
 }
 
 // Check both sides of the host queue before selecting or preparing an SDK.
@@ -318,7 +333,9 @@ function readPlan({ root, planPath }) {
     const format = projectSceneFormat(root);
     const legacyFormat = unmigratedRootSceneFormat(root, format);
     if (legacyFormat) {
-        return invalid(`检测到根目录 cocos.config.json 含未迁移的 sceneFormat=${legacyFormat}（与当前 settings 配置 ${format} 不一致）。请先将根目录 cocos.config.json 迁移到 settings/cocos.config.json 后再运行试玩。`);
+        return invalid(legacyFormat === 'corrupt'
+            ? '检测到根目录 cocos.config.json 含无效或无法解析的 sceneFormat 配置。请先修复或迁移到 settings/cocos.config.json 后再运行试玩。'
+            : `检测到根目录 cocos.config.json 含未迁移的 sceneFormat=${legacyFormat}（与当前 settings 配置 ${format} 不一致）。请先将根目录 cocos.config.json 迁移到 settings/cocos.config.json 后再运行试玩。`);
     }
     const info = fs.statSync(planPath, { throwIfNoEntry: false });
     if (!info?.isFile()) return {};
@@ -708,4 +725,4 @@ async function main(args, options) {
     process.exitCode = result.exit_code;
 }
 
-module.exports = { main, buildDiagnostic, copyProject, effectImportError, prepareWebBuild, pruneRuns, receipt, replayTimeout };
+module.exports = { main, buildDiagnostic, copyProject, effectImportError, prepareWebBuild, pruneRuns, receipt, replayTimeout, unmigratedRootSceneFormat };

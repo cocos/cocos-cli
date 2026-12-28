@@ -44,8 +44,8 @@ ${entry}\n`;
 function clientSource(tools) {
     // Both processes run only the modules bundled into the pinned launcher.
     const browser = bundle(['../scripts/playtest-control.cjs', '../scripts/playtest-build.cjs', './hud.cjs', './replay.cjs'],
-        "load('./replay.cjs');");
-    const sources = ['../scripts/engine-selection.cjs', '../scripts/serve-web.cjs', '../scripts/project-files.cjs',
+        "load('./replay.cjs').main().catch(e => { console.error(e.message); process.exitCode = 2; });");
+    const sources = ['../scripts/engine-selection.cjs', '../scripts/agent-release.cjs', '../scripts/serve-web.cjs', '../scripts/project-files.cjs',
         '../scripts/playtest-inputs.cjs', '../scripts/playtest-modules.cjs', '../scripts/playtest-templates.cjs',
         './web-source.cjs', './build-inputs.cjs', './portable-tools.cjs', './client.cjs'];
     return Buffer.from(bundle(sources, `void load('./client.cjs').main(process.argv.slice(2), {
@@ -119,9 +119,12 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
         if (!installer.matchesRelease(destination, current, previous[name] ?? null, upgrade)) {
             if (upgrade && name === guide && (oldReceipt || legacyFiles)) {
                 keepGuide = true;
-                const originFormat = priorGuideEntry?.format ?? previousRelease?.sceneFormat ?? 'json';
-                if (typeof current === 'string' && current !== 'occupied'
-                    && (switching || priorGuideEntry?.hash === null || current === priorGuideEntry?.hash)) {
+                const previousFormat = previousRelease?.sceneFormat ?? 'json';
+                const matchesPrior = Boolean(priorGuideEntry
+                    && typeof current === 'string' && current !== 'occupied'
+                    && (priorGuideEntry.hash === null || current === priorGuideEntry.hash));
+                if (typeof current === 'string' && current !== 'occupied' && (switching || priorGuideEntry)) {
+                    const originFormat = matchesPrior ? (priorGuideEntry.format ?? previousFormat) : previousFormat;
                     keepGuidePreserved = { file: guide, hash: current, format: originFormat };
                     if (originFormat !== sceneFormat) keepGuideConflict = keepGuidePreserved;
                 }

@@ -8,6 +8,7 @@ import { buildAssetIndex } from '../asset-index';
 import { editTextYamlAssetScalars, editTsceneAssets, replaceTsceneUuidScalars } from '../asset-paths';
 import { assetFragment } from '../common';
 import { convertAssets, rewriteAssetUrlReferences } from '../convert';
+import { validate } from '../validation';
 import { backfillTsceneAnchors, projectAnchoredAssetScalarEdits } from '../validation/surgical-fix';
 import { parseYamlSubset } from '../yaml-subset';
 
@@ -770,5 +771,501 @@ describe('import / copy / convert / surgical-fix regressions (11 items)', () => 
         expect(mainAfter).toContain('instance: *p');
         expect(mainAfter).toContain('instance: db://assets/Hero.tprefab,');
         expect(mainAfter).not.toContain('Hero.prefab');
+    });
+
+    // 12. llsansun #3: copyAssetSource remaps JSON __path__ (db:// + subasset suffix) alongside __uuid__, leaving external refs untouched
+    it('[llsansun #3] copyAssetSource remaps JSON __path__ in copied .mtl alongside __uuid__ and preserves external refs', async () => {
+        const projectPath = makeTempDir('reg-llsansun-r2-3-');
+        const assetsRoot = join(projectPath, 'assets');
+        put(projectPath, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+
+        const dirUuid = '11111111-0000-4000-8000-000000000001';
+        const hallUuid = '11111111-0000-4000-8000-000000000002';
+        const extUuid = '11111111-0000-4000-8000-000000000003';
+        const mtlUuid = '11111111-0000-4000-8000-000000000004';
+        const sceneUuid = '11111111-0000-4000-8000-000000000005';
+
+        const imageMeta = (uuid: string, alias: string) => ({
+            uuid,
+            importer: 'image',
+            userData: { alias, type: 'texture' },
+            subMetas: {
+                '6c48a': { id: '6c48a', name: 'texture', uuid: `${uuid}@6c48a`, importer: 'texture' },
+            },
+        });
+
+        mkdirSync(join(assetsRoot, 'orig'), { recursive: true });
+        writeFileSync(join(assetsRoot, 'orig.meta'), `${JSON.stringify({ uuid: dirUuid, importer: 'directory' }, null, 2)}\n`, 'utf8');
+        put(assetsRoot, 'orig/hall.png', 'PNG-HALL', imageMeta(hallUuid, 'hall'));
+        put(assetsRoot, 'shared/ext.png', 'PNG-EXT', imageMeta(extUuid, 'ext'));
+        put(assetsRoot, 'orig/Main.mtl', JSON.stringify({
+            __type__: 'cc.Material',
+            _name: 'Main',
+            _effectAsset: { __uuid__: '1baf0fc9-befa-459c-8bdd-af1a450a0319', __expectedType__: 'cc.EffectAsset' },
+            _props: [{
+                mainTexture: {
+                    __uuid__: `${hallUuid}@6c48a`,
+                    __path__: 'db://assets/orig/hall.png@6c48a',
+                    __expectedType__: 'cc.Texture2D',
+                },
+                externalTexture: {
+                    __uuid__: `${extUuid}@6c48a`,
+                    __path__: 'db://assets/shared/ext.png@6c48a',
+                    __expectedType__: 'cc.Texture2D',
+                },
+            }],
+        }, null, 2), { uuid: mtlUuid, importer: 'material', userData: { alias: 'MainMtl' } });
+        put(assetsRoot, 'orig/Main.tscene', [
+            'format: tscene',
+            'version: 2',
+            '.:',
+            '  name: Main',
+            '',
+        ].join('\n'), { uuid: sceneUuid, importer: 'scene', userData: { alias: 'MainScene' } });
+
+        const tx = await copyAssetSource(join(assetsRoot, 'orig'), join(assetsRoot, 'copied'));
+        await tx.finalize();
+
+        const copiedHallMeta = JSON.parse(readFileSync(join(assetsRoot, 'copied/hall.png.meta'), 'utf8'));
+        const copiedMtl = JSON.parse(readFileSync(join(assetsRoot, 'copied/Main.mtl'), 'utf8'));
+        expect(copiedMtl._props[0].mainTexture.__uuid__).toBe(`${copiedHallMeta.uuid}@6c48a`);
+        expect(copiedMtl._props[0].mainTexture.__path__).toBe('db://assets/copied/hall.png@6c48a');
+        expect(copiedMtl._props[0].externalTexture.__uuid__).toBe(`${extUuid}@6c48a`);
+        expect(copiedMtl._props[0].externalTexture.__path__).toBe('db://assets/shared/ext.png@6c48a');
+
+        const report = validate({
+            projectPath,
+            enginePath: ENGINE_PATH,
+            files: [join(assetsRoot, 'orig/Main.mtl'), join(assetsRoot, 'copied/Main.mtl')],
+        });
+        expect(report.status).toBe('valid');
+        if (report.status === 'error') return;
+        for (const file of report.files) {
+            expect(file.diagnostics).toEqual([]);
+        }
+    });
+
+    // 13. N1: copyAssetSource remaps scalar and mapping db:// refs inside copied .tscene files
+    it('[N1] copyAssetSource remaps scalar and mapping db:// refs in copied .tscene without ASSET_REF_CONFLICT', async () => {
+        const projectPath = makeTempDir('reg-n1-');
+        const assetsRoot = join(projectPath, 'assets');
+        put(projectPath, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+
+        const dirUuid = '22222222-0000-4000-8000-000000000001';
+        const heroUuid = '22222222-0000-4000-8000-000000000002';
+        const otherUuid = '22222222-0000-4000-8000-000000000003';
+        const sceneUuid = '22222222-0000-4000-8000-000000000004';
+        const heroSubUrl = 'db://assets/Level/Hero.png@f9941';
+        const heroFrag = assetFragment(heroSubUrl, `${heroUuid}@f9941`)!;
+
+        const spriteMeta = (uuid: string) => ({
+            uuid,
+            importer: 'image',
+            userData: { type: 'sprite-frame' },
+            subMetas: {
+                '6c48a': { id: '6c48a', name: 'texture', uuid: `${uuid}@6c48a`, importer: 'texture' },
+                f9941: { id: 'f9941', name: 'spriteFrame', uuid: `${uuid}@f9941`, importer: 'sprite-frame' },
+            },
+        });
+
+        mkdirSync(join(assetsRoot, 'Level'), { recursive: true });
+        writeFileSync(join(assetsRoot, 'Level.meta'), `${JSON.stringify({ uuid: dirUuid, importer: 'directory' }, null, 2)}\n`, 'utf8');
+        put(assetsRoot, 'Level/Hero.png', 'PNG-HERO', spriteMeta(heroUuid));
+        put(assetsRoot, 'Shared/Other.png', 'PNG-OTHER', spriteMeta(otherUuid));
+        put(assetsRoot, 'Level/Main.tscene', [
+            'format: tscene',
+            'version: 2',
+            '.:',
+            '  name: Main',
+            'ScalarNode:',
+            '  Sprite:',
+            `    spriteFrame: ${heroSubUrl}#${heroFrag}`,
+            'MappingNode:',
+            '  Sprite:',
+            `    spriteFrame: { __path__: db://assets/Level/Hero.png@f9941, __uuid__: ${heroUuid}@f9941 }`,
+            'ExternalNode:',
+            '  Sprite:',
+            '    spriteFrame: db://assets/Shared/Other.png@f9941',
+            '',
+        ].join('\n'), { uuid: sceneUuid, importer: 'scene' });
+
+        const tx = await copyAssetSource(join(assetsRoot, 'Level'), join(assetsRoot, 'Level2'));
+        await tx.finalize();
+
+        const copiedHeroMeta = JSON.parse(readFileSync(join(assetsRoot, 'Level2/Hero.png.meta'), 'utf8'));
+        const copiedScene = readFileSync(join(assetsRoot, 'Level2/Main.tscene'), 'utf8');
+        const expectedFrag = assetFragment('db://assets/Level2/Hero.png@f9941', `${copiedHeroMeta.uuid}@f9941`)!;
+
+        expect(copiedScene).toContain(`spriteFrame: db://assets/Level2/Hero.png@f9941#${expectedFrag}`);
+        expect(copiedScene).toContain(`__path__: db://assets/Level2/Hero.png@f9941`);
+        expect(copiedScene).toContain(`__uuid__: ${copiedHeroMeta.uuid}@f9941`);
+        expect(copiedScene).toContain('spriteFrame: db://assets/Shared/Other.png@f9941');
+        expect(copiedScene).not.toContain('db://assets/Level/Hero.png');
+
+        const report = validate({
+            projectPath,
+            enginePath: ENGINE_PATH,
+            files: [join(assetsRoot, 'Level2/Main.tscene')],
+        });
+        expect(report.status).not.toBe('error');
+        if (report.status === 'error') return;
+        const conflicts = report.files[0].diagnostics.filter(d => d.code === 'ASSET_REF_CONFLICT');
+        expect(conflicts).toEqual([]);
+    });
+
+    // 14. N3: copyAssetSource pre-reserves external asset:// aliases from copied .tscene and JSON assets
+    it('[N3] copyAssetSource reserves external asset:// aliases from copied .tscene and JSON before allocating copy aliases', async () => {
+        const projectPath = makeTempDir('reg-n3-');
+        const assetsRoot = join(projectPath, 'assets');
+        put(projectPath, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+
+        const dirUuid = '33333333-0000-4000-8000-000000000001';
+        const subDirUuid = '33333333-0000-4000-8000-000000000002';
+        const bossWavUuid = '33333333-0000-4000-8000-000000000003';
+        const skinPngUuid = '33333333-0000-4000-8000-000000000004';
+        const mtlUuid = '33333333-0000-4000-8000-000000000005';
+        const sceneUuid = '33333333-0000-4000-8000-000000000006';
+
+        mkdirSync(join(assetsRoot, 'level1/sub'), { recursive: true });
+        writeFileSync(join(assetsRoot, 'level1.meta'), `${JSON.stringify({ uuid: dirUuid, importer: 'directory' }, null, 2)}\n`, 'utf8');
+        writeFileSync(join(assetsRoot, 'level1/sub.meta'), `${JSON.stringify({ uuid: subDirUuid, importer: 'directory' }, null, 2)}\n`, 'utf8');
+        put(assetsRoot, 'level1/sub/boss.wav', 'RIFF-MINIBOSS', {
+            uuid: bossWavUuid,
+            importer: 'audio-clip',
+            userData: { alias: 'miniboss' },
+        });
+        put(assetsRoot, 'level1/sub/skin.png', 'PNG-SKIN', {
+            uuid: skinPngUuid,
+            importer: 'image',
+            userData: { alias: 'miniskin', type: 'texture' },
+            subMetas: { '6c48a': { id: '6c48a', name: 'texture', uuid: `${skinPngUuid}@6c48a`, importer: 'texture' } },
+        });
+        put(assetsRoot, 'level1/Main.mtl', JSON.stringify({
+            __type__: 'cc.Material',
+            _props: [{
+                ownTex: { __path__: 'asset://miniskin@texture' },
+                extTex: { __path__: 'asset://skin@texture' },
+            }],
+        }, null, 2), { uuid: mtlUuid, importer: 'material' });
+        put(assetsRoot, 'level1/Main.tscene', [
+            'format: tscene',
+            'version: 2',
+            '.:',
+            '  name: Main',
+            'A:',
+            '  AudioSource:',
+            '    clip: asset://miniboss',
+            'B:',
+            '  AudioSource:',
+            '    clip: asset://boss',
+            '',
+        ].join('\n'), { uuid: sceneUuid, importer: 'scene' });
+
+        const tx = await copyAssetSource(join(assetsRoot, 'level1'), join(assetsRoot, 'level2'));
+        await tx.finalize();
+
+        const copiedBossMeta = JSON.parse(readFileSync(join(assetsRoot, 'level2/sub/boss.wav.meta'), 'utf8'));
+        const copiedSkinMeta = JSON.parse(readFileSync(join(assetsRoot, 'level2/sub/skin.png.meta'), 'utf8'));
+        const copiedScene = readFileSync(join(assetsRoot, 'level2/Main.tscene'), 'utf8');
+        const copiedMtl = JSON.parse(readFileSync(join(assetsRoot, 'level2/Main.mtl'), 'utf8'));
+
+        expect(copiedBossMeta.userData.alias).toBeDefined();
+        expect(copiedBossMeta.userData.alias.toLowerCase()).not.toBe('boss');
+        expect(copiedBossMeta.userData.alias.toLowerCase()).not.toBe('miniboss');
+        expect(copiedScene).toContain(`clip: asset://${copiedBossMeta.userData.alias}`);
+        expect(copiedScene).toContain('clip: asset://boss');
+
+        expect(copiedSkinMeta.userData.alias).toBeDefined();
+        expect(copiedSkinMeta.userData.alias.toLowerCase()).not.toBe('skin');
+        expect(copiedSkinMeta.userData.alias.toLowerCase()).not.toBe('miniskin');
+        expect(copiedMtl._props[0].ownTex.__path__).toBe(`asset://${copiedSkinMeta.userData.alias}@texture`);
+        expect(copiedMtl._props[0].extTex.__path__).toBe('asset://skin@texture');
+    });
+
+    // 15. llsansun #4: partial import pre-reserves external asset:// aliases referenced in selected JSON (.mtl)
+    it.each([true, false])('[llsansun #4] partial import reserves external asset:// alias in JSON .mtl (pinnedUuid=%s) before and after validate --fix', async (pinnedUuid) => {
+        const root = makeTempDir(`reg-llsansun-r2-4-${pinnedUuid ? 'pin' : 'nopin'}-`);
+        const sourceRoot = join(root, 'src');
+        const targetProject = join(root, 'target');
+        const assetsRoot = join(targetProject, 'assets');
+        put(targetProject, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+
+        const bgmDirUuid = '44444444-0000-4000-8000-000000000001';
+        const bgmHallUuid = '44444444-0000-4000-8000-000000000002';
+        const extHallUuid = '44444444-0000-4000-8000-000000000003';
+        const targetHallUuid = '44444444-0000-4000-8000-000000000004';
+        const mtlUuid = '44444444-0000-4000-8000-000000000005';
+
+        const texMeta = (uuid: string, alias: string) => ({
+            uuid,
+            importer: 'image',
+            userData: { alias, type: 'texture' },
+            subMetas: { '6c48a': { id: '6c48a', name: 'texture', uuid: `${uuid}@6c48a`, importer: 'texture' } },
+        });
+
+        mkdirSync(join(sourceRoot, 'bgm'), { recursive: true });
+        writeFileSync(join(sourceRoot, 'bgm.meta'), `${JSON.stringify({ uuid: bgmDirUuid, importer: 'directory' }, null, 2)}\n`, 'utf8');
+        put(sourceRoot, 'bgm/hall.png', 'PNG-BGM-HALL', texMeta(bgmHallUuid, 'hall'));
+        put(sourceRoot, 'external.png', 'PNG-EXTERNAL', texMeta(extHallUuid, 'bgm/hall'));
+        put(sourceRoot, 'bgm/Main.mtl', JSON.stringify({
+            __type__: 'cc.Material',
+            _name: 'Main',
+            _effectAsset: { __uuid__: '1baf0fc9-befa-459c-8bdd-af1a450a0319', __expectedType__: 'cc.EffectAsset' },
+            _props: [{
+                ownTex: pinnedUuid
+                    ? { __uuid__: `${bgmHallUuid}@6c48a`, __path__: 'asset://hall@texture', __expectedType__: 'cc.Texture2D' }
+                    : { __path__: 'asset://hall@texture', __expectedType__: 'cc.Texture2D' },
+                extTex: pinnedUuid
+                    ? { __uuid__: `${extHallUuid}@6c48a`, __path__: 'asset://bgm/hall@texture', __expectedType__: 'cc.Texture2D' }
+                    : { __path__: 'asset://bgm/hall@texture', __expectedType__: 'cc.Texture2D' },
+            }],
+        }, null, 2), { uuid: mtlUuid, importer: 'material' });
+
+        // Target already has an unrelated asset using "Hall" (case-insensitively colliding with "hall").
+        put(assetsRoot, 'existing_hall.png', 'PNG-TARGET', texMeta(targetHallUuid, 'Hall'));
+
+        const preflight = await planAssetImportRemap({
+            sourceRoot,
+            assetsRoot,
+            selections: [{ source: 'bgm', target: 'bgm' }],
+            checkProjectFormat: true,
+        });
+        expect(preflight.ok).toBe(true);
+        if (!preflight.ok) return;
+
+        const remappedAlias = preflight.plan.aliasMap['hall'];
+        expect(remappedAlias).toBeDefined();
+        expect(remappedAlias.toLowerCase()).not.toBe('bgm/hall');
+        expect(remappedAlias.toLowerCase()).not.toBe('hall');
+        expect(preflight.plan.externalRefs).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    target: 'bgm/Main.mtl',
+                    ref: 'asset://bgm/hall@texture',
+                    sourceOwner: 'external.png',
+                    sourceUuid: extHallUuid,
+                }),
+            ]),
+        );
+
+        const applied = await preflight.plan.apply();
+        expect(applied.ok).toBe(true);
+
+        const importedHallMeta = JSON.parse(readFileSync(join(assetsRoot, 'bgm/hall.png.meta'), 'utf8'));
+        const mtlBeforeFix = JSON.parse(readFileSync(join(assetsRoot, 'bgm/Main.mtl'), 'utf8'));
+        expect(importedHallMeta.userData.alias).toBe(remappedAlias);
+        expect(mtlBeforeFix._props[0].ownTex.__path__).toBe(`asset://${remappedAlias}@texture`);
+        expect(mtlBeforeFix._props[0].extTex.__path__).toBe('asset://bgm/hall@texture');
+        if (pinnedUuid) {
+            expect(mtlBeforeFix._props[0].ownTex.__uuid__).toBe(`${importedHallMeta.uuid}@6c48a`);
+            expect(mtlBeforeFix._props[0].extTex.__uuid__).toBe(`${extHallUuid}@6c48a`);
+        }
+
+        // Install the external dependency in target and run validate({ fix: true }); both refs stay distinct.
+        put(assetsRoot, 'external.png', 'PNG-EXTERNAL', texMeta(extHallUuid, 'bgm/hall'));
+        const validated = validate({
+            projectPath: targetProject,
+            enginePath: ENGINE_PATH,
+            files: [join(assetsRoot, 'bgm/Main.mtl')],
+            fix: true,
+        });
+        expect(validated.status).toBe('valid');
+        const mtlAfterFix = JSON.parse(readFileSync(join(assetsRoot, 'bgm/Main.mtl'), 'utf8'));
+        expect(mtlAfterFix._props[0].ownTex.__path__).toBe('db://assets/bgm/hall.png@texture');
+        expect(mtlAfterFix._props[0].ownTex.__uuid__).toBe(`${importedHallMeta.uuid}@6c48a`);
+        expect(mtlAfterFix._props[0].extTex.__path__).toBe('db://assets/external.png@texture');
+        expect(mtlAfterFix._props[0].extTex.__uuid__).toBe(`${extHallUuid}@6c48a`);
+    });
+
+    // 16. N7: partial import rejects ambiguous UUIDs and aliases in JSON payloads with AMBIGUOUS_REFERENCE
+    it('[N7] partial import reports AMBIGUOUS_REFERENCE for duplicate UUIDs and duplicate aliases in JSON payloads', async () => {
+        const root = makeTempDir('reg-n7-');
+        const sourceRoot = join(root, 'src');
+        const assetsRoot = join(root, 'assets');
+        mkdirSync(assetsRoot, { recursive: true });
+
+        const dupUuid = '55555555-0000-4000-8000-000000000001';
+        const mtlUuid = '55555555-0000-4000-8000-000000000002';
+
+        const texMeta = (uuid: string, alias?: string) => ({
+            uuid,
+            importer: 'image',
+            userData: { ...(alias ? { alias } : {}), type: 'texture' },
+            subMetas: { '6c48a': { id: '6c48a', name: 'texture', uuid: `${uuid}@6c48a`, importer: 'texture' } },
+        });
+
+        put(sourceRoot, 'Kit/Red.png', 'PNG-RED', texMeta(dupUuid));
+        put(sourceRoot, 'Shared/Blue.png', 'PNG-BLUE', texMeta(dupUuid));
+        put(sourceRoot, 'Kit/Main.mtl', JSON.stringify({
+            __type__: 'cc.Material',
+            _props: [{
+                mainTexture: {
+                    __uuid__: `${dupUuid}@6c48a`,
+                    __path__: 'db://assets/Shared/Blue.png@6c48a',
+                },
+            }],
+        }, null, 2), { uuid: mtlUuid, importer: 'material' });
+
+        const uuidResult = await planAssetImportRemap({
+            sourceRoot,
+            assetsRoot,
+            selections: [{ source: 'Kit', target: 'Kit' }],
+        });
+        expect(uuidResult.ok).toBe(false);
+        if (!uuidResult.ok) {
+            expect(uuidResult.conflicts).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({
+                        code: 'AMBIGUOUS_REFERENCE',
+                        path: 'Kit/Main.mtl',
+                    }),
+                ]),
+            );
+        }
+
+        // Duplicate alias across selected Kit/Red.png and unselected Shared/Blue.png
+        const redUuid = '55555555-0000-4000-8000-000000000011';
+        const blueUuid = '55555555-0000-4000-8000-000000000012';
+        put(sourceRoot, 'Kit/Red.png', 'PNG-RED', texMeta(redUuid, 'dupAlias'));
+        put(sourceRoot, 'Shared/Blue.png', 'PNG-BLUE', texMeta(blueUuid, 'dupAlias'));
+        put(sourceRoot, 'Kit/Main.mtl', JSON.stringify({
+            __type__: 'cc.Material',
+            _props: [{
+                mainTexture: {
+                    __path__: 'asset://dupAlias@texture',
+                },
+            }],
+        }, null, 2), { uuid: mtlUuid, importer: 'material' });
+
+        const aliasResult = await planAssetImportRemap({
+            sourceRoot,
+            assetsRoot,
+            selections: [{ source: 'Kit', target: 'Kit' }],
+        });
+        expect(aliasResult.ok).toBe(false);
+        if (!aliasResult.ok) {
+            expect(aliasResult.conflicts).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({
+                        code: 'AMBIGUOUS_REFERENCE',
+                        path: 'Kit/Main.mtl',
+                    }),
+                ]),
+            );
+        }
+    });
+
+    // 17. N8: partial import reports unselected external refs from JSON assets in externalRefs (including conflictingTargetUuid)
+    it('[N8] partial import records unselected JSON asset references in externalRefs with owner and target conflict info', async () => {
+        const root = makeTempDir('reg-n8-');
+        const sourceRoot = join(root, 'src');
+        const assetsRoot = join(root, 'assets');
+
+        const redUuid = '66666666-0000-4000-8000-000000000001';
+        const blueUuid = '66666666-0000-4000-8000-000000000002';
+        const targetBlueUuid = '66666666-0000-4000-8000-000000000099';
+        const mtlUuid = '66666666-0000-4000-8000-000000000003';
+
+        const texMeta = (uuid: string) => ({
+            uuid,
+            importer: 'image',
+            userData: { type: 'texture' },
+            subMetas: { '6c48a': { id: '6c48a', name: 'texture', uuid: `${uuid}@6c48a`, importer: 'texture' } },
+        });
+
+        put(sourceRoot, 'Kit/Red.png', 'PNG-RED', texMeta(redUuid));
+        put(sourceRoot, 'Shared/Blue.png', 'PNG-BLUE', texMeta(blueUuid));
+        put(sourceRoot, 'Kit/Main.mtl', JSON.stringify({
+            __type__: 'cc.Material',
+            _props: [{
+                byPath: { __uuid__: `${blueUuid}@6c48a`, __path__: 'db://assets/Shared/Blue.png@6c48a' },
+                byUuid: { __uuid__: `${blueUuid}@6c48a` },
+            }],
+        }, null, 2), { uuid: mtlUuid, importer: 'material' });
+        put(assetsRoot, 'Shared/Blue.png', 'PNG-TARGET-BLUE', texMeta(targetBlueUuid));
+
+        const preflight = await planAssetImportRemap({
+            sourceRoot,
+            assetsRoot,
+            selections: [{ source: 'Kit', target: 'Kit' }],
+        });
+        expect(preflight.ok).toBe(true);
+        if (!preflight.ok) return;
+
+        expect(preflight.plan.externalRefs).toEqual([
+            {
+                target: 'Kit/Main.mtl',
+                ref: 'db://assets/Shared/Blue.png@6c48a',
+                sourceOwner: 'Shared/Blue.png',
+                sourceUuid: blueUuid,
+                conflictingTargetUuid: targetBlueUuid,
+            },
+            {
+                target: 'Kit/Main.mtl',
+                ref: `uuid://${blueUuid}@6c48a`,
+                sourceOwner: 'Shared/Blue.png',
+                sourceUuid: blueUuid,
+            },
+        ]);
+    });
+
+    // 18. R2-Verify #1: copyAssetSource reallocates & reserves aliases when copying JSON .mtl + aliased textures without a .tscene inside the folder
+    it('[R2-Verify #1] copyAssetSource reallocates aliases and avoids ASSET_REF_CONFLICT when copying JSON-only folder with aliased textures', async () => {
+        const projectPath = makeTempDir('reg-r2-verify-1-');
+        const assetsRoot = join(projectPath, 'assets');
+        put(projectPath, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+
+        const fxDirUuid = '77777777-0000-4000-8000-000000000001';
+        const subDirUuid = '77777777-0000-4000-8000-000000000002';
+        const skinUuid = '77777777-0000-4000-8000-000000000003';
+        const extSkinUuid = '77777777-0000-4000-8000-000000000004';
+        const mtlUuid = '77777777-0000-4000-8000-000000000005';
+
+        const texMeta = (uuid: string, alias: string) => ({
+            uuid,
+            importer: 'image',
+            userData: { alias, type: 'texture' },
+            subMetas: { '6c48a': { id: '6c48a', name: 'texture', uuid: `${uuid}@6c48a`, importer: 'texture' } },
+        });
+
+        mkdirSync(join(assetsRoot, 'fx/sub'), { recursive: true });
+        writeFileSync(join(assetsRoot, 'fx.meta'), `${JSON.stringify({ uuid: fxDirUuid, importer: 'directory' }, null, 2)}\n`, 'utf8');
+        writeFileSync(join(assetsRoot, 'fx/sub.meta'), `${JSON.stringify({ uuid: subDirUuid, importer: 'directory' }, null, 2)}\n`, 'utf8');
+        put(assetsRoot, 'fx/sub/skin.png', 'PNG-MINISKIN', texMeta(skinUuid, 'miniskin'));
+        put(assetsRoot, 'shared/ext.png', 'PNG-EXTSKIN', texMeta(extSkinUuid, 'skin'));
+        put(assetsRoot, 'fx/Main.mtl', JSON.stringify({
+            __type__: 'cc.Material',
+            _name: 'Main',
+            _effectAsset: { __uuid__: '1baf0fc9-befa-459c-8bdd-af1a450a0319', __expectedType__: 'cc.EffectAsset' },
+            _props: [{
+                ownTex: { __uuid__: `${skinUuid}@6c48a`, __path__: 'asset://miniskin@texture', __expectedType__: 'cc.Texture2D' },
+                extTex: { __uuid__: `${extSkinUuid}@6c48a`, __path__: 'asset://skin@texture', __expectedType__: 'cc.Texture2D' },
+            }],
+        }, null, 2), { uuid: mtlUuid, importer: 'material' });
+
+        // Note: NO .tscene inside fx/
+        const tx = await copyAssetSource(join(assetsRoot, 'fx'), join(assetsRoot, 'fx2'));
+        await tx.finalize();
+
+        const copiedSkinMeta = JSON.parse(readFileSync(join(assetsRoot, 'fx2/sub/skin.png.meta'), 'utf8'));
+        const copiedMtl = JSON.parse(readFileSync(join(assetsRoot, 'fx2/Main.mtl'), 'utf8'));
+        expect(copiedSkinMeta.userData.alias).toBeDefined();
+        expect(copiedSkinMeta.userData.alias.toLowerCase()).not.toBe('miniskin');
+        expect(copiedSkinMeta.userData.alias.toLowerCase()).not.toBe('skin');
+        expect(copiedMtl._props[0].ownTex.__uuid__).toBe(`${copiedSkinMeta.uuid}@6c48a`);
+        expect(copiedMtl._props[0].ownTex.__path__).toBe(`asset://${copiedSkinMeta.userData.alias}@texture`);
+        expect(copiedMtl._props[0].extTex.__uuid__).toBe(`${extSkinUuid}@6c48a`);
+        expect(copiedMtl._props[0].extTex.__path__).toBe('asset://skin@texture');
+
+        const report = validate({
+            projectPath,
+            enginePath: ENGINE_PATH,
+            files: [join(assetsRoot, 'fx/Main.mtl'), join(assetsRoot, 'fx2/Main.mtl')],
+        });
+        expect(report.status).toBe('valid');
+        if (report.status === 'error') return;
+        for (const file of report.files) {
+            expect(file.diagnostics.filter(d => d.severity === 'error')).toEqual([]);
+        }
     });
 });

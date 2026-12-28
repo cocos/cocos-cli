@@ -345,14 +345,14 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
         && isFileHash(currentHash)
         && (entry.hash === null || currentHash === entry.hash));
     // Track preserved retired/unowned guides across format round-trips (text -> json -> text -> json)
-    // separately from write ownership, emitting formatConflicts only when format mismatches sceneFormat.
+    // separately from write ownership, refreshing the recorded hash and origin format on re-edit.
     for (const [file, entry] of priorGuideMap) {
         if (!layout || !file.startsWith(layout + '/')) continue;
         const name = file.slice(layout.length + 1);
         if (files.has(name)) continue;
         const currentHash = localHash(target, name);
-        if (stillMatchesPrior(entry, currentHash)) {
-            const originFormat = entry.format ?? previousFormat;
+        if (isFileHash(currentHash)) {
+            const originFormat = stillMatchesPrior(entry, currentHash) ? (entry.format ?? previousFormat) : previousFormat;
             const preserved = { file, hash: currentHash, format: originFormat };
             preservedGuides.push(preserved);
             if (originFormat !== sceneFormat) formatConflicts.push(preserved);
@@ -368,7 +368,8 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
                 kept++;
                 if (isFileHash(old)) {
                     const rel = relative(name);
-                    const originFormat = priorGuideMap.get(rel)?.format ?? previousFormat;
+                    const priorGuide = priorGuideMap.get(rel);
+                    const originFormat = stillMatchesPrior(priorGuide, old) ? (priorGuide.format ?? previousFormat) : previousFormat;
                     const preserved = { file: rel, hash: old, format: originFormat };
                     preservedGuides.push(preserved);
                     if (originFormat !== sceneFormat) formatConflicts.push(preserved);
@@ -403,8 +404,8 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
             const priorGuide = priorGuideMap.get(rel);
             if (isFileHash(old)) {
                 const differsByFormat = priorDocs && !priorDocs.get(name)?.data.equals(files.get(name).data);
-                if (differsByFormat || (web && switching && name.endsWith('.md')) || stillMatchesPrior(priorGuide, old)) {
-                    const originFormat = priorGuide?.format ?? previousFormat;
+                if (differsByFormat || (web && switching && name.endsWith('.md')) || priorGuide) {
+                    const originFormat = stillMatchesPrior(priorGuide, old) ? (priorGuide.format ?? previousFormat) : previousFormat;
                     const preserved = { file: rel, hash: old, format: originFormat };
                     preservedGuides.push(preserved);
                     if (originFormat !== sceneFormat) formatConflicts.push(preserved);
@@ -447,10 +448,12 @@ function checkFormatUpgrade(previous, target, sceneFormat) {
 // Updating an existing installation must never repeat workspace setup, opt
 // into new hooks, reprovision browsers, or re-authorize a custom preview.
 function planReleaseUpdate(project, previous, target, sceneFormat = projectSceneFormat(project, { strict: true })) {
+    const previousFormat = receiptSceneFormat(previous || {});
+    const normalizedPrevious = { ...previous, sceneFormat: previousFormat };
     const canonical = release(HERE, sceneFormat);
-    checkFormatUpgrade(previous, canonical, sceneFormat);
-    const { pinkDocs, web } = previous;
-    const switching = previous.sceneFormat !== sceneFormat;
+    checkFormatUpgrade(normalizedPrevious, canonical, sceneFormat);
+    const { pinkDocs, web } = normalizedPrevious;
+    const switching = previousFormat !== sceneFormat;
     validateNodeRuntime();
     validateProject(project);
     const layout = pinkDocs ? DOCS_PATH : SKILL_PATH;
@@ -473,13 +476,13 @@ function planReleaseUpdate(project, previous, target, sceneFormat = projectScene
         const generated = nextFiles(null, pinkDocs, sceneFormat);
         const files = new Map(Object.entries(generated).map(([name, data]) => [name, { data, mode: 0o644 }]));
         plans.push(planFiles(project, { target: project, files, receipt, receiptHash, previous: webHashes, upgrade: true, automatic: true,
-            sceneFormat, previousFormat: previous.sceneFormat, switching,
-            previousConflicts: previous.formatConflicts, previousPreserved: previous.preservedGuides }));
+            sceneFormat, previousFormat, switching,
+            previousConflicts: normalizedPrevious.formatConflicts, previousPreserved: normalizedPrevious.preservedGuides }));
     }
     return () => withInstallRollback(project, transaction => {
         for (const plan of plans) applyTree(plan, transaction);
         const { formatConflicts, preservedGuides, write } = transaction;
-        const hash = record(module.exports, project, previous, canonical, { pinkDocs, web, sceneFormat, formatConflicts, preservedGuides }, write);
+        const hash = record(module.exports, project, normalizedPrevious, canonical, { pinkDocs, web, sceneFormat, formatConflicts, preservedGuides }, write);
         return {
             hash, formatConflicts, preservedGuides,
             count: plans.reduce((count, plan) => count + plan.writes.length, 0),

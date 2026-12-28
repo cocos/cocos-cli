@@ -204,7 +204,7 @@ function projectEngineConfig(project) {
 
 // Mirror core/tscene/format-registry. The legacy root config is pending migration.
 function projectSceneFormat(project, { strict = false } = {}) {
-    let invalid;
+    let resolved;
     for (const name of ['settings/cocos.config.json', 'settings/v2/packages/project.json']) {
         let config;
         const file = path.join(project, name);
@@ -213,17 +213,26 @@ function projectSceneFormat(project, { strict = false } = {}) {
             if (strict && !missing(error)) throw new Error(`无法读取场景格式配置 ${file}：${error.message}`, { cause: error });
             continue;
         }
-        for (const mode of [config?.sceneFormat, config?.project?.sceneFormat]) {
-            if (mode === 'text' || mode === 'json') return mode;
-            if (strict && !invalid && mode !== undefined && mode !== null && mode !== '') {
-                invalid = { file, mode };
+        if (!config || typeof config !== 'object' || Array.isArray(config)) {
+            if (strict) throw new Error(`无效的场景格式配置 ${file}：配置文件根节点需要 JSON 对象。`);
+            continue;
+        }
+        const candidates = [];
+        if (Object.hasOwn(config, 'sceneFormat')) candidates.push(['sceneFormat', config.sceneFormat]);
+        if (config.project && typeof config.project === 'object' && !Array.isArray(config.project)
+            && Object.hasOwn(config.project, 'sceneFormat')) {
+            candidates.push(['project.sceneFormat', config.project.sceneFormat]);
+        }
+        for (const [field, mode] of candidates) {
+            if (mode === 'text' || mode === 'json') {
+                if (!strict) return mode;
+                resolved ??= mode;
+            } else if (strict) {
+                throw new Error(`无效的场景格式配置 ${file}：${field}=${JSON.stringify(mode)}（仅支持 "json" 或 "text"）。`);
             }
         }
     }
-    if (strict && invalid) {
-        throw new Error(`无效的场景格式配置 ${invalid.file}：sceneFormat=${JSON.stringify(invalid.mode)}（仅支持 "json" 或 "text"）。`);
-    }
-    return 'json';
+    return resolved ?? 'json';
 }
 
 function engineOverrideFor(sdk, explicit, saved) {

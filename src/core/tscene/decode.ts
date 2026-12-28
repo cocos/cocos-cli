@@ -192,6 +192,67 @@ export type DecodeResult =
     }
     | { ok: false; diagnostics: DecodeDiagnostic[] };
 
+const ASSET_MAPPING_ROLES: Record<string, 'path' | 'uuid' | 'type'> = {
+    __path__: 'path', url: 'path', path: 'path',
+    __uuid__: 'uuid', uuid: 'uuid',
+    __expectedType__: 'type', type: 'type',
+};
+
+export interface ParsedAssetMapping {
+    rawPath?: string;
+    path?: string;
+    fragment?: string;
+    validUuid?: string;
+    rawType?: string;
+    explicitUuid: boolean;
+}
+
+export function parseAssetMappingNode(node: YMap): ParsedAssetMapping | undefined {
+    if (
+        !node.entries.length
+        || node.entries.some(
+            entry => !Object.prototype.hasOwnProperty.call(ASSET_MAPPING_ROLES, entry.key)
+                || entry.value.kind !== 'scalar'
+                || typeof entry.value.value !== 'string',
+        )
+    ) {
+        return undefined;
+    }
+    const seen = new Set<string>();
+    for (const entry of node.entries) {
+        if (seen.has(ASSET_MAPPING_ROLES[entry.key])) return undefined;
+        seen.add(ASSET_MAPPING_ROLES[entry.key]);
+    }
+    const pick = (role: 'path' | 'uuid' | 'type') => node.entries.find(entry => ASSET_MAPPING_ROLES[entry.key] === role)?.value as { value: string } | undefined;
+    const rawPath = pick('path')?.value;
+    const rawUuid = pick('uuid')?.value;
+    const rawType = pick('type')?.value;
+    let validUuid: string | undefined;
+    if (rawUuid !== undefined) {
+        const at = rawUuid.indexOf('@');
+        const base = (at === -1 ? rawUuid : rawUuid.slice(0, at)).toLowerCase();
+        const suffix = at === -1 ? '' : rawUuid.slice(at);
+        if (
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(base)
+            && (!suffix || /^(@[^@#\s]+)+$/.test(suffix))
+        ) {
+            validUuid = base + suffix;
+        }
+    }
+    if (rawPath !== undefined && !rawPath.startsWith('db://') && !rawPath.startsWith('asset://')) return undefined;
+    const explicitUuid = node.entries.some(entry => entry.key === '__uuid__');
+    if (rawPath === undefined && !validUuid) return undefined;
+    const split = rawPath !== undefined ? splitAssetFragment(rawPath) : undefined;
+    return {
+        rawPath,
+        path: split?.path,
+        fragment: split?.fragment,
+        validUuid,
+        rawType,
+        explicitUuid,
+    };
+}
+
 export function tsceneToSceneJson(text: string, options: DecodeOptions): DecodeResult {
     return new Decoder(text, options).run();
 }
@@ -2265,6 +2326,7 @@ class Decoder {
                 const candidates = exact?.length ? exact : this.options.suggestTypes?.(name)?.slice(0, 3);
                 const message = `$types entry ${name} refers to unregistered class id ${fromTable} and has no unique replacement`;
                 if (this.options.rosterOpen && this.options.unresolved === 'keep') {
+                    this.unresolvedTypes.add(name);
                     this.warn(DiagnosticCode.TYPE_UNKNOWN, message, offset, candidates?.length ? { candidates } : {});
                 } else {
                     this.error(DiagnosticCode.TYPE_UNKNOWN, message, offset, candidates?.length ? { candidates } : {});
@@ -3189,49 +3251,12 @@ class Decoder {
     }
 
     private decodeAssetMapping(node: YMap, kind: FieldKind): Live | undefined {
-        const roles: Record<string, 'path' | 'uuid' | 'type'> = {
-            __path__: 'path', url: 'path', path: 'path',
-            __uuid__: 'uuid', uuid: 'uuid',
-            __expectedType__: 'type', type: 'type',
-        };
-        if (
-            !node.entries.length
-            || node.entries.some(
-                entry => !Object.prototype.hasOwnProperty.call(roles, entry.key) || entry.value.kind !== 'scalar' || typeof entry.value.value !== 'string',
-            )
-        ) {
-            return undefined;
-        }
-        const seen = new Set<string>();
-        for (const entry of node.entries) {
-            if (seen.has(roles[entry.key])) return undefined;
-            seen.add(roles[entry.key]);
-        }
-        const pick = (role: 'path' | 'uuid' | 'type') => node.entries.find(entry => roles[entry.key] === role)?.value as { value: string } | undefined;
-        const rawPath = pick('path')?.value;
-        const rawUuid = pick('uuid')?.value;
-        const rawType = pick('type')?.value;
-        let validUuid: string | undefined;
-        if (rawUuid !== undefined) {
-            const at = rawUuid.indexOf('@');
-            const base = (at === -1 ? rawUuid : rawUuid.slice(0, at)).toLowerCase();
-            const suffix = at === -1 ? '' : rawUuid.slice(at);
-            if (
-                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(base)
-                && (!suffix || /^(@[^@#\s]+)+$/.test(suffix))
-            ) {
-                validUuid = base + suffix;
-            }
-        }
-        if (rawPath !== undefined && !rawPath.startsWith('db://') && !rawPath.startsWith('asset://')) return undefined;
-        if (rawPath === undefined) {
-            const explicit = node.entries.some(entry => entry.key === '__uuid__');
-            if (!validUuid || (!explicit && !(kind && 'object' in kind))) return undefined;
-        }
-        const split = rawPath !== undefined ? splitAssetFragment(rawPath) : undefined;
-        const path = split?.path;
+        const parsed = parseAssetMappingNode(node);
+        if (!parsed) return undefined;
+        const { path, fragment: rawFragment, validUuid, rawType, explicitUuid } = parsed;
+        if (path === undefined && !explicitUuid && !(kind && 'object' in kind)) return undefined;
         const isAliasPath = path !== undefined && path.startsWith('asset://');
-        const fromFragment = split?.fragment !== undefined ? fragmentUuid(split.path, split.fragment) : undefined;
+        const fromFragment = path !== undefined && rawFragment !== undefined ? fragmentUuid(path, rawFragment) : undefined;
         const uuid = (path !== undefined && !isAliasPath ? this.assets.get(path) : undefined) ?? fromFragment ?? validUuid;
         const reference: Live = {};
         if (uuid !== undefined) reference.__uuid__ = uuid;

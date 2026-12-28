@@ -82,19 +82,50 @@ function runtime(action) {
     return {shown:profiler.isShowingStats(), scene:cc.director.getScene()?.name};
 }
 
-function renderer({nodePath, enabled, mesh}) {
-    const cc = globalThis.cc || globalThis.cclegacy;
-    let node = cc.director.getScene();
-    for (const part of nodePath.split('/')) {
-        const match = /^(.+)~([1-9]\d*)$/.exec(part);
-        if (match) {
-            const target = Number(match[2]);
-            let seen = 0;
-            node = (node?.children || []).find(child => child?.name === match[1] && ++seen === target) ?? null;
-        } else {
-            node = node?.getChildByName(part);
+function resolveSceneNode(scene, nodePath) {
+    if (!scene) return { ok: false, reason: 'missing', node: null };
+    let node = scene;
+    for (const segment of nodePath.split('/')) {
+        const children = Array.isArray(node?.children) ? node.children : [];
+        const matches = children.filter(child => child?.name === segment);
+        if (matches.length === 1) {
+            node = matches[0];
+            continue;
         }
+        if (matches.length > 1) {
+            return {
+                ok: false,
+                reason: 'ambiguous',
+                segment,
+                node: null,
+                diagnostic: `节点路径 ${nodePath} 中的 ${segment} 存在 ${matches.length} 个同名子节点，无法唯一确定；请改用唯一节点名或通过组件 $ref 属性观察。`,
+            };
+        }
+        if (/^(.+)~(\d+)$/.test(segment)) {
+            return {
+                ok: false,
+                reason: 'unmapped',
+                segment,
+                node: null,
+                diagnostic: `节点路径 ${nodePath} 使用了 .tscene 粘性后缀键 ${segment}，运行时 Node.children 不保留 .tscene 键位；请改用唯一节点名或通过组件 $ref 属性观察。`,
+            };
+        }
+        return { ok: false, reason: 'missing', segment, node: null };
     }
+    return { ok: true, node };
+}
+
+function withNodeResolver(fn) {
+    return new Function('arg', `const resolveSceneNode = ${resolveSceneNode.toString()};\nreturn (${fn.toString()})(arg, resolveSceneNode);`);
+}
+
+function renderer({nodePath, enabled, mesh}, resolveNode = resolveSceneNode) {
+    const cc = globalThis.cc || globalThis.cclegacy;
+    const resolved = resolveNode(cc.director.getScene(), nodePath);
+    if (!resolved.ok && (resolved.reason === 'ambiguous' || resolved.reason === 'unmapped')) {
+        throw new Error(resolved.diagnostic);
+    }
+    const node = resolved.node;
     const target = mesh ? node?.getComponent('cc.MeshRenderer') :
         node?.getComponent('cc.Label') || node?.getComponent('cc.Sprite');
     if (!node?.activeInHierarchy || !target || (!enabled && !target.enabledInHierarchy)) {
@@ -122,7 +153,7 @@ async function inspectMeshes(reference, decoder, targets) {
     try {
         let before = await frame();
         for (const target of targets) {
-            const toggle = enabled => page.evaluate(renderer, {nodePath:target.node, enabled, mesh:true});
+            const toggle = enabled => page.evaluate(withNodeResolver(renderer), {nodePath:target.node, enabled, mesh:true});
             await toggle(false);
             let off, offAgain;
             try { off = await frame(); offAgain = await frame(); }
@@ -173,12 +204,12 @@ async function inspect({game, reference, decoder, spec, output, report}) {
         samples.push(sample);
         if (!target.node) continue;
         try {
-            await reference.page.evaluate(renderer,{nodePath:target.node,enabled:false});
+            await reference.page.evaluate(withNodeResolver(renderer),{nodePath:target.node,enabled:false});
             try {
                 await redraw(reference);
                 sample.mask.push(await screenshot(reference,'hud-node-'+(index+1)+'-hidden.png'));
             } finally {
-                await reference.page.evaluate(renderer,{nodePath:target.node,enabled:true});
+                await reference.page.evaluate(withNodeResolver(renderer),{nodePath:target.node,enabled:true});
             }
             await redraw(reference);
             sample.mask.push(await screenshot(reference));
@@ -206,4 +237,4 @@ async function inspect({game, reference, decoder, spec, output, report}) {
     }
 }
 
-module.exports={validate,inspect,inspectMeshes,renderer};
+module.exports={validate,inspect,inspectMeshes,renderer,resolveSceneNode,withNodeResolver};

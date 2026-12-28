@@ -62,21 +62,38 @@ function smallJson(filename, limit) {
     return JSON.parse(smallText(filename, limit));
 }
 
-function componentIds(uuid) {
+function componentIds(uuid, compressedOnly = false) {
     if (typeof uuid !== 'string') throw new TypeError('invalid UUID');
     const code = uuid.replace(/^urn:uuid:/i, '').replace(/[{}-]/g, '').toLowerCase();
     if (!/^[a-f0-9]{32}$/.test(code)) throw new TypeError('invalid UUID');
-    const normal = `${code.slice(0, 8)}-${code.slice(8, 12)}-${code.slice(12, 16)}-${code.slice(16, 20)}-${code.slice(20)}`;
-    const ids = [normal];
-    for (const prefix of [2, 5]) {
+    const compress = prefix => {
         let packed = code.slice(0, prefix);
         for (let offset = prefix; offset < 32; offset += 3) {
             const bits = Number.parseInt(code.slice(offset, offset + 3), 16);
             packed += DIGITS[bits >> 6] + DIGITS[bits & 63];
         }
-        ids.push(packed);
+        return packed;
+    };
+    if (compressedOnly) return [compress(5)];
+    const normal = `${code.slice(0, 8)}-${code.slice(8, 12)}-${code.slice(12, 16)}-${code.slice(16, 20)}-${code.slice(20)}`;
+    return [normal, compress(2), compress(5)];
+}
+
+function stripComments(source) {
+    return source.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
+        match => match.startsWith('//') ? '' : match.startsWith('/*') ? match.replace(/[^\r\n]/g, ' ') : match);
+}
+
+function ccclassNames(source) {
+    const clean = stripComments(source);
+    const names = [];
+    for (const [, , name] of clean.matchAll(/(?:^|;)[ \t]*@(?:_decorator\.)?ccclass\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/gm)) {
+        names.push(name);
     }
-    return ids;
+    for (const [, name] of clean.matchAll(/(?:^|;)[ \t]*@(?:_decorator\.)?ccclass(?:\s*\(\s*\))?(?:\s+@[A-Za-z_$][\w$.]*(?:\([^)]*\))?)*\s+(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\b/gm)) {
+        names.push(name);
+    }
+    return [...new Set(names)];
 }
 
 // Startup can run without an SDK or YAML package. Read only the three levels
@@ -173,10 +190,12 @@ function textBinding(scene, { byCid, byName }) {
     for (const [address, fields] of nodes) {
         if (address.startsWith('$') || address.startsWith('-')) continue;
         if (fields === MULTILINE_FLOW) return;
+        if (typeof fields === 'string' && fields.startsWith('*')) return;
         if (!(fields instanceof Map)) continue;
         const clean = address.replace(/^\+/, '');
         if (clean.length > 140) return;
         if (inactive(clean)) continue;
+        if (fields.has('instance')) return;
         for (const [key, properties] of fields) {
             const typeKey = key.replace(/^\+/, '').split('~')[0];
             let script;
@@ -210,6 +229,8 @@ function singleBinding(project) {
     if (lstatSync(assets).isSymbolicLink()) return;
     const folders = [assets];
     const scenes = [];
+    const tsFiles = [];
+    const tsMetas = [];
     const byCid = new Map();
     const byName = new Map();
     let found = 0;
@@ -224,21 +245,31 @@ function singleBinding(project) {
                 scenes.push(filename);
                 if (scenes.length > 1) return;
             } else if (entry.isFile() && entry.name.endsWith('.ts.meta')) {
-                const script = filename.slice(0, -5);
-                if (!statIfPresent(script)?.isFile() || lstatSync(script).isSymbolicLink()) continue;
-                const meta = smallJson(filename, 16384);
-                if (meta?.importer !== 'typescript') continue;
-                for (const id of componentIds(meta.uuid)) {
-                    if (byCid.has(id)) return;
-                    byCid.set(id, script);
-                }
+                tsMetas.push(filename);
             } else if (text && entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) {
-                const source = smallText(filename, 1024 * 1024);
-                for (const [, , name] of source.matchAll(/(?:^|;)[ \t]*@(?:_decorator\.)?ccclass\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/gm)) {
-                    if (byName.has(name) && byName.get(name) !== filename) byName.set(name, AMBIGUOUS);
-                    else byName.set(name, filename);
-                }
+                tsFiles.push(filename);
             }
+        }
+    }
+    const registeredScripts = new Set();
+    for (const filename of tsFiles) {
+        const names = ccclassNames(smallText(filename, 1024 * 1024));
+        if (!names.length) continue;
+        registeredScripts.add(filename);
+        for (const name of names) {
+            if (byName.has(name) && byName.get(name) !== filename) byName.set(name, AMBIGUOUS);
+            else byName.set(name, filename);
+        }
+    }
+    for (const filename of tsMetas) {
+        const script = filename.slice(0, -5);
+        if (!statIfPresent(script)?.isFile() || lstatSync(script).isSymbolicLink()) continue;
+        if (text && !registeredScripts.has(script)) continue;
+        const meta = smallJson(filename, 16384);
+        if (meta?.importer !== 'typescript') continue;
+        for (const id of componentIds(meta.uuid, text)) {
+            if (byCid.has(id)) return;
+            byCid.set(id, script);
         }
     }
     if ((!byCid.size && !byName.size) || scenes.length !== 1) return;

@@ -516,14 +516,17 @@ function main(argv = process.argv.slice(2)) {
     const formatRoot = project || (['settings/cocos.config.json', 'settings/v2/packages/project.json']
         .some(file => isFile(path.resolve(file))) && process.cwd());
     const format = formatRoot && projectSceneFormat(formatRoot);
-    const hidden = format === 'text' && !visibleTool(query.toLowerCase(), format);
+    const hidden = Boolean(format) && ['all', 'mcp', 'source', 'editor'].includes(kind)
+        && Boolean(query) && !visibleTool(query.toLowerCase(), format);
     const index = kind === 'source' ? [] : inventory(engine, cli, project, warnings, boundApi, format);
     const counts = {};
     for (const row of index) counts[row.kind] = (counts[row.kind] || 0) + 1;
     let selected = index.filter(row => kind === 'all' || kind === row.kind);
     if (hidden) {
         selected = [];
-        warnings.push('文本模式下已隐藏该工具。' + TEXT_EDIT);
+        warnings.push(format === 'text'
+            ? '文本模式下已隐藏该工具。' + TEXT_EDIT
+            : `当前场景格式为 ${format}，该工具已隐藏。`);
     } else if (query) {
         const topics = format === 'text' ? TEXT_TOPICS : TOPICS;
         let topic = query.toLowerCase();

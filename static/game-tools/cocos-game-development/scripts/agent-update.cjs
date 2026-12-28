@@ -8,9 +8,17 @@ const { parseArgs } = require('node:util');
 const { get, put, STATE_FILE } = require('./engine-state.cjs');
 const { projectSceneFormat, readToolProfile, realPath } = require('./engine-selection.cjs');
 const { conflictNames, installed, older, release, releaseVersion } = require('./agent-release.cjs');
-const NOTICE = 'agent-update';
+const LEGACY_NOTICE = 'agent-update';
+const NOTICE = 'agent-update-format';
 const fingerprint = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const stale = '升级确认与当前版本不符，请重新运行 cocos agent update 并征得开发者确认。';
+
+function clearNotices(db, origin, force = false) {
+    for (const key of [NOTICE, LEGACY_NOTICE]) {
+        const entry = get(db, key);
+        if (entry && (force || entry.origin === origin)) put(db, key, null);
+    }
+}
 
 // PinK does not necessarily inherit the terminal PATH. The CLI that distributed
 // the Agent can also be different from the SDK selected for building the game.
@@ -47,8 +55,12 @@ function check(project, db, { automatic = false, confirm } = {}) {
         console.log(`AGENT_FORMAT_CONFLICT 请核对保留的定制文件 ${conflictFiles.join('、')}，处理后运行 cocos agent install --upgrade。`);
     }
     const pending = get(db, NOTICE);
-    if (confirm !== undefined && (!pending?.origin || pending.id !== confirm)) throw new Error(stale);
-    const root = distribution(project, confirm === undefined ? undefined : pending.origin);
+    const legacyPending = get(db, LEGACY_NOTICE);
+    const matchedPending = confirm === undefined ? pending
+        : (pending?.origin && pending.id === confirm ? pending
+            : legacyPending?.origin && legacyPending.id === confirm ? legacyPending : null);
+    if (confirm !== undefined && !matchedPending) throw new Error(stale);
+    const root = distribution(project, confirm === undefined ? undefined : matchedPending.origin);
     const origin = fingerprint(root);
     // Older CLIs may have no variants/text tree to hash at all.
     const version = releaseVersion(root);
@@ -58,14 +70,14 @@ function check(project, db, { automatic = false, confirm } = {}) {
         if (confirm !== undefined) {
             throw new Error('分发 CLI 不支持 sceneFormat，请使用新版 CLI 执行 cocos agent update。');
         }
-        if (pending?.origin === origin) put(db, NOTICE, null);
+        clearNotices(db, origin);
         return `AGENT_OLDER_CLI ${before.version} (分发 CLI 不支持 sceneFormat=${currentFormat}，请使用新版 CLI 执行 cocos agent update)`;
     }
     const target = formatChanged && older(before.version, version) ? { version } : release(root, currentFormat);
     const downgrade = older(before.version, target.version);
     const available = !downgrade && (formatChanged || target.digest !== before.digest);
     if (formatChanged && downgrade) {
-        if (pending?.origin === origin) put(db, NOTICE, null);
+        clearNotices(db, origin);
         return `AGENT_OLDER_CLI ${before.version} (sceneFormat 已变更为 ${currentFormat}，请使用新版 CLI 执行 cocos agent update)`;
     }
     const id = fingerprint([project, origin, before.digest, before.hash, target, currentFormat]).slice(0, 16);
@@ -103,11 +115,11 @@ function check(project, db, { automatic = false, confirm } = {}) {
             throw new Error('升级检查期间版本发生变化，请重新检查。');
         }
         const { count, kept } = plan();
-        put(db, NOTICE, null);
+        clearNotices(db, origin, true);
         return 'AGENT_UPDATED ' + target.version + ' ' + target.digest.slice(0, 8) + ' 写入 ' + count + ' 个文件，保留 ' + kept + ' 处定制';
     }
     if (!available) {
-        if (pending?.origin === origin) put(db, NOTICE, null);
+        clearNotices(db, origin);
         if (!automatic) return (before.digest === target.digest ? 'AGENT_CURRENT ' : 'AGENT_OLDER_CLI ') + before.version;
         return;
     }

@@ -196,6 +196,9 @@ export function dropLiveAliasIndex(db: any): void {
     urlIndexCache.delete(db);
     uuidIndexCache.delete(db);
     activeAliasDbs.delete(db);
+    if (activeAliasDbs.size === 0) {
+        diskDirtyMetaFiles.clear();
+    }
     liveAliasVersion++;
 }
 

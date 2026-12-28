@@ -21,7 +21,7 @@ import { editTextYamlAssetScalars } from './asset-paths';
 import { backfillAssetUuids } from './backfill';
 import { DiagnosticCode } from './codes';
 import { splitAssetFragment, type JsonObject, type SceneKind } from './common';
-import { DecodeDiagnostic, tsceneToSceneJson } from './decode';
+import { DecodeDiagnostic, DecodeOptions, tsceneToSceneJson } from './decode';
 import { ensureFormatDefaults } from './defaults';
 import { buildSceneTree } from './document';
 import { checkObjectReferences, FieldChecker, SCRIPT_DRIFT_CODES } from './validation/checks';
@@ -1022,6 +1022,32 @@ function createStageAliasCallback(
     };
 }
 
+function convertDecodeOptions(
+    context: TsceneProject,
+    params: { kind: SceneKind; sceneUuid?: string; assetName: string; prefabLoader: PrefabLoader },
+): DecodeOptions {
+    const { lookups, maxUnpackedFoldChainLength } = context;
+    return {
+        kind: params.kind,
+        maxUnpackedFoldChainLength,
+        sceneUuid: params.sceneUuid,
+        assetName: params.assetName,
+        typeCid: lookups.typeCid,
+        typeCidCandidates: lookups.typeCidCandidates,
+        typeName: lookups.typeName,
+        fieldClass: lookups.fieldClass,
+        fieldIsPrimitive: lookups.fieldIsPrimitive,
+        userField: lookups.resolveUserField,
+        assetClass: lookups.assetClass,
+        resolveAlias: lookups.resolveAlias,
+        layers: lookups.layers,
+        prefabLoader: params.prefabLoader,
+        unresolved: 'keep',
+        tolerantOverrides: true,
+        rosterOpen: lookups.metadata.info.rosterOpen,
+    };
+}
+
 function verifySceneText(
     context: TsceneProject,
     file: string,
@@ -1036,23 +1062,14 @@ function verifySceneText(
         tolerance?: number;
     },
 ): { message: string; diagnostics: DecodeDiagnostic[] } | undefined {
-    const { lookups, maxUnpackedFoldChainLength } = context;
+    const { lookups } = context;
     const prefabLoader = options.prefabLoader ?? context.prefabLoader;
-    const out = tsceneToSceneJson(text, {
-        kind, maxUnpackedFoldChainLength, sceneUuid, assetName: assetNameOf(file),
-        typeCid: lookups.typeCid,
-        typeCidCandidates: lookups.typeCidCandidates,
-        typeName: lookups.typeName,
-        fieldClass: lookups.fieldClass,
-        fieldIsPrimitive: lookups.fieldIsPrimitive,
-        userField: lookups.resolveUserField,
-        assetClass: lookups.assetClass,
-        resolveAlias: lookups.resolveAlias,
-        layers: lookups.layers,
+    const out = tsceneToSceneJson(text, convertDecodeOptions(context, {
+        kind,
+        sceneUuid,
+        assetName: assetNameOf(file),
         prefabLoader,
-        unresolved: 'keep',
-        tolerantOverrides: true,
-    });
+    }));
     if (!out.ok) return { message: 'The converted file does not compile', diagnostics: out.diagnostics };
     backfillAssetUuids(out.objects, options.references ?? lookups, { mode: 'compile' });
     // Compare against the source on disk, before backfill or quantization changed it.
@@ -1805,24 +1822,12 @@ function runInPlaceConversion(target: ConvertTarget, args: ConvertArgs): Convert
                 if (!compiled.has(uuid)) {
                     compiled.set(uuid, undefined);
                     const entry = byUuid.get(uuid)!;
-                    const out = tsceneToSceneJson(texts.get(uuid)!, {
+                    const out = tsceneToSceneJson(texts.get(uuid)!, convertDecodeOptions(context, {
                         kind: 'prefab',
-                        maxUnpackedFoldChainLength,
                         sceneUuid: uuid,
                         assetName: assetNameOf(entry.file),
-                        typeCid: lookups.typeCid,
-                        typeCidCandidates: lookups.typeCidCandidates,
-                        typeName: lookups.typeName,
-                        fieldClass: lookups.fieldClass,
-                        fieldIsPrimitive: lookups.fieldIsPrimitive,
-                        userField: lookups.resolveUserField,
-                        assetClass: lookups.assetClass,
-                        resolveAlias: lookups.resolveAlias,
-                        layers: lookups.layers,
                         prefabLoader: migratedLoader,
-                        unresolved: 'keep',
-                        tolerantOverrides: true,
-                    });
+                    }));
                     if (out.ok) backfillAssetUuids(out.objects, migratedLookups, { mode: 'compile' });
                     compiled.set(uuid, out.ok ? out.objects : undefined);
                 }
