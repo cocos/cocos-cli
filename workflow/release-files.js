@@ -103,8 +103,9 @@ async function pruneTypeScriptEditorFiles(dir) {
             if (omit.has(path.relative(dir, target).split(path.sep).join('/'))) omit.add(file);
         } else if (dirent.isFile()) {
             const shim = (await fs.readFile(launcher, 'utf8')).replaceAll('\\', '/');
-            const target = /\.\.\/((?:@[^/]+\/)?[^/]+\/bin\/tsserver)["']/.exec(shim);
-            if (target && omit.has(path.posix.join(path.posix.dirname(file), '..', target[1]))) omit.add(file);
+            // A shim may point to a hoisted package several levels up.
+            const target = /"(?:%dp0%\/|%~dp0\/?|\$basedir\/)(\.\.\/[^"\r\n]+\/bin\/tsserver)"/.exec(shim);
+            if (target && omit.has(path.posix.join(path.posix.dirname(file), target[1]))) omit.add(file);
         }
     }
     // Both ZIP backends can preserve empty directories. Only remove empty

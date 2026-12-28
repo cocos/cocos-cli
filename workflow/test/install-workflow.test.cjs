@@ -784,6 +784,25 @@ test('release trims installed TypeScript editor files and launchers without foll
     for (const file of [...remove, launcher]) assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined, file);
 });
 
+test('release follows the full npm shim path when tsserver is hoisted', async t => {
+    const root = fixture(t);
+    for (const hoistedTypeScript of [false, true]) {
+        const dir = path.join(root, hoistedTypeScript ? 'hoisted' : 'nested');
+        const nested = 'node_modules/builder/node_modules/';
+        for (const [prefix, isTypeScript] of [['node_modules/', hoistedTypeScript], [nested, !hoistedTypeScript]]) {
+            write(dir, prefix + 'typescript/package.json', { name: isTypeScript ? 'typescript' : 'other' });
+            write(dir, prefix + 'typescript/bin/tsserver');
+        }
+        const launchers = [
+            write(dir, nested + '.bin/tsserver', 'exec node "$basedir/../../../typescript/bin/tsserver" "$@"'),
+            write(dir, nested + '.bin/tsserver.cmd', '"%dp0%\\..\\..\\..\\typescript\\bin\\tsserver" %*'),
+            write(dir, nested + '.bin/tsserver.ps1', '& node "$basedir/../../../typescript/bin/tsserver" $args'),
+        ];
+        await pruneTypeScriptEditorFiles(dir);
+        for (const file of launchers) assert.equal(fs.existsSync(file), !hoistedTypeScript, file);
+    }
+});
+
 test('release removes empty TypeScript localization directories without touching other resources', async t => {
     const dir = fixture(t);
     // A dependency may install its own packages under lib/node_modules.
