@@ -55,7 +55,8 @@ async function planTypeScriptTrim(sources) {
     for (const file of sources.keys()) {
         // Standalone tools ship with their own dependencies and installation digests.
         if (!/^(?:packages\/(?:platforms\/)?[^/]+\/)?node_modules\//.test(file)) continue;
-        const match = /(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/]+\/((?:lib|bin|loc)\/.+)$/.exec(file);
+        // Start at the innermost package, even under another package's lib/node_modules.
+        const match = /^(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+\/((?:lib|bin|loc)\/.+)$/.exec(file);
         if (!match || !isTypeScriptEditorFile(match[1])) continue;
         const root = file.slice(0, -match[1].length);
         const fileName = root + 'package.json';
@@ -85,7 +86,12 @@ async function pruneTypeScriptEditorFiles(dir) {
         cwd: dir, dot: true, onlyFiles: false, objectMode: true, followSymbolicLinks: false,
         expandDirectories: false, ignore: ['packages/engine/**', 'static/tools/**', 'packages/platforms/*/tools/**'],
     });
-    const sources = new Map(entries.filter(entry => entry.dirent.isFile()).map(entry => [entry.path, path.join(dir, entry.path)]));
+    const sources = new Map();
+    for (const { path: file, dirent } of entries) {
+        if (dirent.isFile() || (dirent.isDirectory() && /\/loc\/lcl(?:\/|$)/.test(file))) {
+            sources.set(file, path.join(dir, file));
+        }
+    }
     const { omit, manifests } = await planTypeScriptTrim(sources);
     // A different package can own the tsserver command. Only remove launchers
     // pointing at a bin/tsserver that we are actually removing.
@@ -101,7 +107,25 @@ async function pruneTypeScriptEditorFiles(dir) {
             if (target && omit.has(path.posix.join(path.posix.dirname(file), '..', target[1]))) omit.add(file);
         }
     }
-    for (const file of omit) await fs.unlink(path.join(dir, file));
+    // Both ZIP backends can preserve empty directories. Only remove empty
+    // ancestors of the omitted localization files, leaving other resources intact.
+    const directories = new Set();
+    for (const { path: file, dirent } of entries) {
+        if (!omit.has(file)) continue;
+        if (dirent.isDirectory()) {
+            directories.add(file);
+            if (file.endsWith('/loc/lcl')) directories.add(path.posix.dirname(file));
+        } else {
+            await fs.unlink(path.join(dir, file));
+        }
+    }
+    for (const relative of [...directories].sort((a, b) => b.length - a.length)) {
+        try {
+            await fs.rmdir(path.join(dir, relative));
+        } catch (error) {
+            if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
+        }
+    }
     for (const [file, content] of manifests) {
         // Replace the staged file so hard-linked source manifests stay intact.
         const target = sources.get(file);

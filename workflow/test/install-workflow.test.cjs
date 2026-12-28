@@ -784,6 +784,31 @@ test('release trims installed TypeScript editor files and launchers without foll
     for (const file of [...remove, launcher]) assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined, file);
 });
 
+test('release removes empty TypeScript localization directories without touching other resources', async t => {
+    const dir = fixture(t);
+    // A dependency may install its own packages under lib/node_modules.
+    const legacy = 'node_modules/tool/lib/node_modules/legacy/';
+    const fork = 'packages/platforms/demo/node_modules/@cocos/typescript/';
+    write(dir, legacy + 'package.json', { name: 'typescript' });
+    write(dir, fork + 'package.json', { name: '@cocos/typescript' });
+    write(dir, 'node_modules/tool/package.json', { name: 'tool' });
+    write(dir, legacy + 'lib/tsserver.js');
+    const compiler = write(dir, legacy + 'lib/typescript.js', 'keep');
+    write(dir, legacy + 'loc/lcl/CHS/TypeScriptLanguageService/editor.dll.lcl');
+    fs.mkdirSync(path.join(dir, legacy, 'loc/lcl/CHT/Targets'), { recursive: true });
+    write(dir, fork + 'loc/lcl/CHS/Targets/editor.lcl');
+    const sibling = write(dir, fork + 'loc/diagnostics.json', 'keep');
+    const unrelated = write(dir, 'node_modules/tool/loc/lcl/CHS/Targets/tool.lcl', 'keep');
+
+    await pruneTypeScriptEditorFiles(dir);
+    assert.ok(!fs.existsSync(path.join(dir, legacy, 'lib/tsserver.js')));
+    assert.equal(fs.readFileSync(compiler, 'utf8'), 'keep');
+    assert.ok(!fs.existsSync(path.join(dir, legacy, 'loc')));
+    assert.ok(!fs.existsSync(path.join(dir, fork, 'loc/lcl')));
+    assert.equal(fs.readFileSync(sibling, 'utf8'), 'keep');
+    assert.equal(fs.readFileSync(unrelated, 'utf8'), 'keep');
+});
+
 test('release cleanup leaves linked workspaces and verified engine files intact', async t => {
     const root = fixture(t);
     const dir = path.join(root, 'release');
