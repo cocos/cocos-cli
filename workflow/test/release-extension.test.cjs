@@ -41,6 +41,10 @@ test('SDK requires a usable tool ZIP for registered quick-game builders even wit
     const zip = new JSZip().file('lib/bin/index.js', ' ');
     archive.content = await zip.generateAsync({ type: 'nodebuffer' });
     await assert.rejects(prepareReleaseFiles(input), /Empty lib\/bin\/index.js/);
+    // The ZIP still parses and its script is nonempty, but v-unzip rejects the altered bytes.
+    archive.content = await zip.file('lib/bin/index.js', 'run()').generateAsync({ type: 'nodebuffer', compression: 'STORE' });
+    archive.content[archive.content.indexOf('run()')] ^= 1;
+    await assert.rejects(prepareReleaseFiles(input), /CRC mismatch.*lib\/bin\/index.js/);
     archive.content = await zip.file('lib/bin/index.js', 'ok').generateAsync({ type: 'nodebuffer' });
     const original = archive.content;
     const { files } = await prepareReleaseFiles(input);

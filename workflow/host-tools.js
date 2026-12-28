@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { crc32 } = require('node:zlib');
 
 const adbEntry = /^((?:.*\/)?node_modules\/adb-driver\/bin\/)([^/]+)\//;
 const adbDirectory = platform => platform === 'win32' ? 'window' : 'mac';
@@ -49,8 +50,15 @@ async function validateToolEntry(zip, entry) {
     if (!file || file.unsafeOriginalName !== entry || (file.unixPermissions & 0o170000) === 0o120000) {
         throw new Error('Missing regular file ' + entry);
     }
-    const content = await file.async('string');
+    const bytes = await file.async('nodebuffer');
+    const content = bytes.toString('utf8');
     if (!content.trim()) throw new Error('Empty ' + entry);
+    // JSZip 3 stores the signed CRC on the compressed entry. Its checkCRC32
+    // option would inflate every dependency just to validate this entry.
+    const expected = file._data?.crc32;
+    if (!Number.isInteger(expected) || crc32(bytes) !== (expected >>> 0)) {
+        throw new Error('CRC mismatch for ' + entry);
+    }
     if (entry === 'package.json') {
         const { scripts } = JSON.parse(content);
         for (const script of ['build', 'release']) {
