@@ -318,6 +318,10 @@ async function planPlatformPlugins(directory, platformLockSha256) {
             });
             if (!real) return; // 断掉的链接
             if (!within(realRoot, real)) throw new Error(`Platform plugin link escapes its directory: ${source} -> ${real}`);
+            // A junction can expose the extracted toolchain again under a different name.
+            if (tool && real !== source && isQuickGameCache(path.relative(realRoot, real).split(path.sep).join('/'), tool)) {
+                throw new Error('Platform plugin link targets a quick-game cache: ' + source);
+            }
             if (isExcludedName(path.basename(real))) return; // 换个名字指向私有文件的链接
             const stat = await fsp.stat(real);
             if (stat.isDirectory()) {

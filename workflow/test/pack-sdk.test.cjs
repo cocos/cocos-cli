@@ -132,6 +132,24 @@ test('SDK preserves a custom plugin tool with the same name as a quick-game cach
     assert.equal(require(path.join(options.output, plugin, 'dist/hooks.js')), 'custom');
 });
 
+test('SDK dependencies cannot link back into an extracted quick-game cache', async t => {
+    const options = fixture(t);
+    const plugin = path.join(options.source, 'packages/platforms/oppo');
+    write(plugin, 'package.json', { name: 'oppo', dependencies: { 'v-unzip': '^1.1.0' },
+        contributes: { builder: { register: true, platform: 'oppo-mini-game' } } });
+    const cache = path.join(plugin, 'tools/quickgame-toolkit');
+    write(cache, 'package.json', { name: 'v-unzip', version: '1.1.0' });
+    write(cache, 'dist/index.js', 'module.exports = {};');
+    write(cache, 'bin/unzip.exe', 'windows');
+    write(cache, 'old-game.rpk', 'previous build');
+    const zip = new (require('jszip'))().file('lib/bin/index.js', 'run()');
+    fs.writeFileSync(cache + '.zip', await zip.generateAsync({ type: 'nodebuffer' }));
+    fs.mkdirSync(path.join(plugin, 'node_modules'));
+    fs.symlinkSync(cache, path.join(plugin, 'node_modules/v-unzip'), process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(packSdk(options), /link targets a quick-game cache.*v-unzip/);
+    assert.ok(!fs.existsSync(options.output));
+});
+
 test('CLI snapshot carries the unzipper from older OPPO manifests without modifying the checkout', async t => {
     const options = fixture(t);
     const prefix = 'packages/platforms/oppo/';

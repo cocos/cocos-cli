@@ -129,7 +129,10 @@ function excluded(relative, kind, dependency, packageName) {
 
 async function scanUnit(unit, kind, trimmedTools, filteredTools) {
     const files = [];
+    const platformsRoot = path.join(unit.root, 'packages/platforms') + path.sep;
+    const linkedRoot = unit.source !== path.join(unit.root, unit.destination);
     let pluginTools;
+    const linkedTools = new Map();
     const packageName = unit.dependency ? unit.manifest?.name : undefined;
     async function walk(source, relative, ancestors) {
         const destination = slash(path.join(unit.destination, relative));
@@ -144,6 +147,19 @@ async function scanUnit(unit, kind, trimmedTools, filteredTools) {
         if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
         if (!unit.dependency && kind === 'cli' && isPlatformPath(destination) && real !== source) {
             throw new Error('Platform SDK inputs must not include symbolic links: ' + source);
+        }
+        // Workspace dependencies already have a resolved source at the start of the walk.
+        // Check their physical location as well as links encountered further down.
+        if (kind === 'cli' && (linkedRoot || real !== source) && real.startsWith(platformsRoot)) {
+            const physical = slash(path.relative(unit.root, real));
+            const directory = physical.split('/')[2];
+            if (!linkedTools.has(directory)) {
+                const tools = await localQuickGameTools({ cwd: unit.root, followSymbolicLinks: false }, directory);
+                linkedTools.set(directory, tools.get(directory));
+            }
+            if (isPlatformCache(physical, linkedTools)) {
+                throw new Error('SDK input link targets a quick-game cache: ' + destination);
+            }
         }
         if (ancestors.has(real)) throw new Error(`Circular link: ${source}`);
         const stat = await fsp.stat(source);

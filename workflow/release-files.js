@@ -20,10 +20,11 @@ const platformsDir = 'packages/platforms';
 
 // A third-party plugin may ship a real tool under the same directory name.
 // Read the registered builders before pruning any large extracted trees.
-async function localQuickGameTools(options) {
+async function localQuickGameTools(options, onlyDirectory) {
     const tools = new Map();
     for (const file of await globby(platformsDir + '/*/package.json', options)) {
         const directory = file.split('/')[2];
+        if (onlyDirectory && directory !== onlyDirectory) continue;
         const manifest = JSON.parse((await fs.readFile(path.join(options.cwd, file), 'utf8')).replace(/^\uFEFF/, ''));
         const tool = requiredQuickGameTool(manifest, directory);
         if (tool) tools.set(directory, tool);

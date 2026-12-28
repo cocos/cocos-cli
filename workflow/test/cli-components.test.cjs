@@ -208,6 +208,11 @@ test('npm component planning ignores the SDK plugin tree unless it was explicitl
         if (previous === undefined) delete process.env.COCOS_NPM_URL;
         else process.env.COCOS_NPM_URL = previous;
     });
+    // A workspace dependency inside another plugin must not trigger a scan of unrelated manifests.
+    const shared = path.join(root, 'packages/platforms/shared/tools/lib');
+    fs.mkdirSync(path.dirname(shared), { recursive: true });
+    fs.renameSync(path.join(root, 'node_modules/unused'), shared);
+    fs.symlinkSync(shared, path.join(root, 'node_modules/unused'), process.platform === 'win32' ? 'junction' : 'dir');
     const before = await cliRevision(await planCliComponents({ source: root }));
     write(root, 'packages/platforms/sdk-only/package.json', '{incomplete');
     assert.equal(await cliRevision(await planCliComponents({ source: root })), before);
@@ -250,6 +255,25 @@ test('OPPO game files left after a failed build never enter the plugin or its re
     assert.ok(paths.includes('packages/platforms/' + remote + '-config.json'));
     assert.ok(!paths.some(file => file.startsWith('packages/platforms/' + remote + '/')));
     assert.equal(await cliRevision(plan), revision);
+});
+
+test('npm plugins reject links into extracted quick-game tools but allow links to other runtime files', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    const options = { source: root, platforms };
+    write(platforms, 'huawei/package.json', { contributes: { builder: { register: true, platform: 'huawei-quick-game' } } });
+    writeUnzipper(platforms, 'huawei');
+    const tools = path.join(platforms, 'huawei/tools');
+    write(tools, 'huawei-rpk-tools/build/old-game.rpk', 'previous build');
+    write(tools, 'huawei-rpk-tools-extra/index.js', 'keep');
+    const zip = new (require('jszip'))().file('index.js', 'run()');
+    fs.writeFileSync(path.join(tools, 'huawei-rpk-tools.zip'), await zip.generateAsync({ type: 'nodebuffer' }));
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(path.join(tools, 'huawei-rpk-tools-extra'), path.join(tools, 'active'), linkType);
+    const plan = await planCliComponents(options);
+    assert.ok(plan.components['platform-huawei'].files.some(file => file.path.endsWith('/tools/active/index.js')));
+    fs.symlinkSync(path.join(tools, 'huawei-rpk-tools/build'), path.join(tools, 'backup'), linkType);
+    await assert.rejects(planCliComponents(options), /link targets a quick-game cache.*backup/);
 });
 
 test('npm plugins require the Huawei tool entry in the archive, even if it has been extracted', async t => {
