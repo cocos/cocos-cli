@@ -193,6 +193,24 @@ const partnerComponent = 'platform-sudv2-' + keyPartner;
 const partnerPrefix = 'packages/platforms/sudv2@' + keyPartner + '/';
 const inPartnerDirectory = file => file.replace('packages/platforms/sudv2/', partnerPrefix);
 
+test('npm plugins require the Huawei tool entry in the archive, even if it has been extracted', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    const options = { source: root, platforms };
+    const file = 'huawei/tools/huawei-rpk-tools.zip';
+    write(platforms, 'huawei/package.json', { contributes: { builder: { register: true, platform: 'huawei-quick-game' } } });
+    write(platforms, 'huawei/tools/huawei-rpk-tools/index.js', 'stale');
+    await assert.rejects(planCliComponents(options), /Missing platform tool ZIP: .*huawei-rpk-tools\.zip/);
+    const zip = new (require('jszip'))().file('other/index.js', 'ok');
+    fs.writeFileSync(path.join(platforms, file), await zip.generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(planCliComponents(options), /Missing regular file index.js/);
+    fs.writeFileSync(path.join(platforms, file), await zip.file('index.js', 'ok').generateAsync({ type: 'nodebuffer' }));
+    const plan = await planCliComponents(options);
+    assert.equal(plan.hostFiles.has('packages/platforms/' + file), false);
+    assert.deepEqual(plan.components['platform-huawei'].files.filter(f => f.path.includes('/tools/')).map(f => f.path),
+        ['packages/platforms/' + file]);
+});
+
 test('a plugin with a bundled adb ZIP produces a host component and keeps a portable revision', {
     skip: !['win32', 'darwin'].includes(process.platform),
 }, async t => {
@@ -203,14 +221,18 @@ test('a plugin with a bundled adb ZIP produces a host component and keeps a port
     const cached = file.slice(0, -4) + '/dist/old-game.rpk';
     write(platforms, cached, 'private');
     const prefix = 'node_modules/adb-driver/bin/';
-    write(platforms, 'honor/package.json', { name: 'honor', contributes: { builder: { platform: 'honor' } } });
+    write(platforms, 'honor/package.json', { name: 'honor', contributes: { builder: { register: true, platform: 'honor-mini-game' } } });
     write(platforms, file);
     const zip = new JSZip();
     zip.file(prefix + 'mac/adb', 'mac');
     zip.file(prefix + 'window/adb.exe', 'win');
+    const options = { source: root, output, platforms, profile: 'pink' };
+    zip.file('package.json', JSON.stringify({ scripts: { build: 'pack' } }));
+    fs.writeFileSync(path.join(platforms, file), await zip.generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(planCliComponents(options), /Missing npm script release/);
+    zip.file('package.json', JSON.stringify({ scripts: { build: 'pack', release: 'pack release' } }));
     const bytes = await zip.generateAsync({ type: 'nodebuffer' });
     fs.writeFileSync(path.join(platforms, file), bytes);
-    const options = { source: root, output, platforms, profile: 'pink' };
     const plan = await planCliComponents(options);
     assert.ok(plan.hostFiles.has('packages/platforms/' + file));
     assert.equal(plan.components['platform-honor'].artifact, host);

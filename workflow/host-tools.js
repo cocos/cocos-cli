@@ -5,6 +5,35 @@ const fs = require('node:fs');
 const adbEntry = /^((?:.*\/)?node_modules\/adb-driver\/bin\/)([^/]+)\//;
 const adbDirectory = platform => platform === 'win32' ? 'window' : 'mac';
 
+// Match the registered builder, including partner directories with an @ suffix.
+const quickGameTools = new Map([
+    ['oppo-mini-game', { name: 'quickgame-toolkit', entry: 'lib/bin/index.js' }],
+    ['huawei-quick-game', { name: 'huawei-rpk-tools', entry: 'index.js' }],
+    ['honor-mini-game', { name: 'honor-pack-tools', entry: 'package.json' }],
+]);
+const quickGameCaches = new Set([...quickGameTools.values()].map(tool => tool.name));
+
+function requiredQuickGameTool(manifest, directory) {
+    const builder = manifest.contributes?.builder;
+    const tool = builder?.register === true && quickGameTools.get(builder.platform);
+    if (tool) return { path: 'packages/platforms/' + directory + '/tools/' + tool.name + '.zip', entry: tool.entry };
+}
+
+async function validateToolEntry(zip, entry) {
+    const file = zip.file(entry);
+    if (!file || file.unsafeOriginalName !== entry || (file.unixPermissions & 0o170000) === 0o120000) {
+        throw new Error('Missing regular file ' + entry);
+    }
+    const content = await file.async('string');
+    if (!content.trim()) throw new Error('Empty ' + entry);
+    if (entry === 'package.json') {
+        const { scripts } = JSON.parse(content);
+        for (const script of ['build', 'release']) {
+            if (typeof scripts?.[script] !== 'string' || !scripts[script].trim()) throw new Error('Missing npm script ' + script);
+        }
+    }
+}
+
 // Only host executables belong here. Build targets, CMake platform modules,
 // platform JS dispatchers and the separate Engine SDK must stay portable.
 function foreignHostTool(file, platform, source, content) {
@@ -48,11 +77,20 @@ function foreignHostTool(file, platform, source, content) {
 // Some plugins (notably Honor) extract their own npm toolchain at build time.
 // Filter the ZIP in memory so neither the checkout nor the verified download
 // changes. Leave unrelated archives byte-for-byte intact.
-async function hostToolArchive(file, source, content, platform = process.platform) {
+async function hostToolArchive(file, source, content, platform = process.platform, requiredEntry) {
     if (!/^packages\/platforms\/[^/]+\/tools\/.+\.zip$/i.test(file)) return;
     const bytes = content ?? await fs.promises.readFile(source);
-    if (!bytes.includes('node_modules/adb-driver/bin/')) return;
-    const zip = await require('jszip').loadAsync(bytes);
+    const checkAdb = bytes.includes('node_modules/adb-driver/bin/');
+    if (!requiredEntry && !checkAdb) return;
+    // Local releases can bypass the protection extension. Check the same ZIP we filter.
+    let zip;
+    try {
+        zip = await require('jszip').loadAsync(bytes);
+        if (requiredEntry) await validateToolEntry(zip, requiredEntry);
+    } catch (error) {
+        throw new Error('Invalid platform tool ZIP ' + file + ': ' + error.message, { cause: error });
+    }
+    if (!checkAdb) return;
     // All publishers must classify this ZIP alike, even when using the original bytes.
     if (platform !== 'win32' && platform !== 'darwin') {
         const hasAdb = Object.keys(zip.files).some(name => !name.startsWith('__MACOSX/') && adbEntry.test(name));
@@ -102,4 +140,4 @@ function generateToolArchive(zip, file) {
     return zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'DEFLATE' });
 }
 
-module.exports = { foreignHostTool, hostToolArchive, filterArchiveAdb, generateToolArchive };
+module.exports = { quickGameCaches, requiredQuickGameTool, foreignHostTool, hostToolArchive, filterArchiveAdb, generateToolArchive };

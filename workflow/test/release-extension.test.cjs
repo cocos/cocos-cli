@@ -24,6 +24,30 @@ async function fixture(t) {
     return { root, files: [{ path: 'dist/index.js' }], target: 'release' };
 }
 
+test('SDK requires a usable tool ZIP for registered quick-game builders even without an extension', async t => {
+    const input = await fixture(t);
+    const JSZip = require('jszip');
+    const prefix = 'packages/platforms/oppo@partner/';
+    const manifest = { path: prefix + 'package.json', content: JSON.stringify({
+        contributes: { builder: { register: true, platform: 'oppo-mini-game' } },
+    }) };
+    const cache = { path: prefix + 'tools/quickgame-toolkit/lib/bin/index.js' };
+    input.files = [manifest, cache];
+    await assert.rejects(prepareReleaseFiles(input), /Missing platform tool ZIP: .*oppo@partner.*quickgame-toolkit\.zip/);
+
+    const archive = { path: prefix + 'tools/quickgame-toolkit.zip', content: Buffer.from('truncated') };
+    input.files.unshift(archive);
+    await assert.rejects(prepareReleaseFiles(input), /Invalid platform tool ZIP .*quickgame-toolkit\.zip/);
+    const zip = new JSZip().file('lib/bin/index.js', ' ');
+    archive.content = await zip.generateAsync({ type: 'nodebuffer' });
+    await assert.rejects(prepareReleaseFiles(input), /Empty lib\/bin\/index.js/);
+    archive.content = await zip.file('lib/bin/index.js', 'ok').generateAsync({ type: 'nodebuffer' });
+    const original = archive.content;
+    const { files } = await prepareReleaseFiles(input);
+    assert.deepEqual(files, [archive, manifest]);
+    assert.equal(files[0].content, original);
+});
+
 test('release inputs omit extracted partner tools and retain other runtime files', async t => {
     const input = await fixture(t);
     const tools = 'packages/platforms/honor@partner/tools/';

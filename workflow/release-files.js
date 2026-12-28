@@ -2,7 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { copy } = require('fs-extra');
 const { verifiedInstalledDigest, installedDigest } = require('./tool-integrity');
-const { foreignHostTool } = require('./host-tools');
+const { foreignHostTool, quickGameCaches } = require('./host-tools');
 const { globby } = require('globby');
 const { getToolsForPlatform, isKnownToolUrl, platformVariantToolDirs } = require('./download-tools');
 const { runCommand } = require('./utils');
@@ -18,7 +18,6 @@ const legacySceneRuntimeFiles = [
 ];
 const platformsDir = 'packages/platforms';
 // These builders extract their ZIP in place and may leave a previous game's files beside it.
-const quickGameCaches = new Set(['quickgame-toolkit', 'huawei-rpk-tools', 'honor-pack-tools']);
 function isQuickGameCache(file) {
     const match = /^packages\/platforms\/[^/]+\/tools\/([^/]+)(?:\/|$)/i.exec(file);
     return Boolean(match && quickGameCaches.has(match[1].toLowerCase()));

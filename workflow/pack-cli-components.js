@@ -31,7 +31,7 @@ const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { isQuickGameCache, platformRuntimePath, platformRuntimeContent } = require('./release-files');
-const { foreignHostTool, hostToolArchive } = require('./host-tools');
+const { foreignHostTool, hostToolArchive, requiredQuickGameTool } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
 const { mapReleaseItems } = require('./utils');
@@ -307,6 +307,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         const realRoot = await fsp.realpath(root);
         const files = [];
         const filteredTools = [];
+        const tool = requiredQuickGameTool(manifest, entry);
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
             if (name === '.bin' || isExcludedName(name)) return;
@@ -330,7 +331,8 @@ async function planPlatformPlugins(directory, platformLockSha256) {
                     filteredTools.push(destination);
                     return;
                 }
-                const archive = await hostToolArchive(destination, real);
+                const requiredEntry = destination === tool?.path ? tool.entry : undefined;
+                const archive = await hostToolArchive(destination, real, undefined, process.platform, requiredEntry);
                 const content = archive ?? await platformRuntimeContent(real, destination);
                 // Mac signing can change any tool ZIP. The release lock covers its original bytes.
                 const hostArchive = Boolean(archive || (platformLockSha256 && /^\/tools\/.+\.zip$/i.test(relative)));
@@ -340,6 +342,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         };
         await walk(root, '', new Set());
         const paths = new Set(files.map(file => file.path));
+        if (tool && !paths.has(tool.path)) throw new Error('Missing platform tool ZIP: ' + tool.path);
         assertPinkBuildEntries(manifest, entry, file => paths.has(`${PLATFORMS_DIR}/${entry}/${file}`));
         plugins.push({ component, platform, filteredTools, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
     }

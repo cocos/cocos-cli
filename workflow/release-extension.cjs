@@ -6,7 +6,7 @@ const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { assertEncryptedModules } = require('./platform-npm-record.cjs');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
-const { foreignHostTool, hostToolArchive } = require('./host-tools');
+const { foreignHostTool, hostToolArchive, requiredQuickGameTool } = require('./host-tools');
 const { isQuickGameCache } = require('./release-files');
 
 const cliRoot = resolve(__dirname, '..');
@@ -62,6 +62,8 @@ async function prepareReleaseFiles(options) {
     const platformFiles = new Map();
     const platformManifests = new Map();
     const excluded = new Set();
+    const archives = [];
+    const requiredEntries = new Map();
     for (const file of prepared.files) {
         if (!file.path.startsWith('packages/platforms/')) continue;
         const source = file.source || join(options.root, file.path);
@@ -69,10 +71,7 @@ async function prepareReleaseFiles(options) {
             excluded.add(file);
             continue;
         }
-        if (/\.zip$/i.test(file.path)) {
-            const content = await hostToolArchive(file.path, source, file.content);
-            if (content) Object.assign(file, { content, bytes: content.length });
-        }
+        if (/\.zip$/i.test(file.path)) archives.push({ file, source });
         platformFiles.set(file.path, file);
     }
     async function readJson(file) {
@@ -87,6 +86,11 @@ async function prepareReleaseFiles(options) {
         const prefix = file.path.slice(0, -'package.json'.length);
         const manifest = await readJson(file);
         assertPinkBuildEntries(manifest, match[1], entry => platformFiles.has(prefix + entry));
+        const tool = requiredQuickGameTool(manifest, match[1]);
+        if (tool) {
+            if (!platformFiles.has(tool.path)) throw new Error('Missing platform tool ZIP: ' + tool.path);
+            requiredEntries.set(tool.path, tool.entry);
+        }
         platformManifests.set(prefix.slice(0, -1), manifest);
         if (Object.hasOwn(manifest, 'cocosPlatformKey')) {
             throw new Error('Cannot use a server-managed platform package in the SDK: ' + match[1]);
@@ -111,6 +115,10 @@ async function prepareReleaseFiles(options) {
         }
         const ids = await readJson(platformFiles.get(prefix + 'loader/modules.json'));
         assertEncryptedModules(ids, platformFiles, match[1], prefix);
+    }
+    for (const { file, source } of archives) {
+        const content = await hostToolArchive(file.path, source, file.content, process.platform, requiredEntries.get(file.path));
+        if (content) Object.assign(file, { content, bytes: content.length });
     }
     const files = excluded.size ? prepared.files.filter(file => !excluded.has(file)) : prepared.files;
     return { ...prepared, files, platformManifests };
