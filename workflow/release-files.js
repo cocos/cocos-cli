@@ -2,8 +2,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { copy } = require('fs-extra');
 const { verifiedInstalledDigest, installedDigest } = require('./tool-integrity');
-const { foreignHostTool, quickGameCaches } = require('./host-tools');
-const { globby } = require('globby');
+const { foreignHostTool, isQuickGameCache, requiredQuickGameTool } = require('./host-tools');
+const { globby, convertPathToPattern } = require('globby');
 const { getToolsForPlatform, isKnownToolUrl, platformVariantToolDirs } = require('./download-tools');
 const { runCommand } = require('./utils');
 
@@ -17,12 +17,23 @@ const legacySceneRuntimeFiles = [
     'static/web/scene-bundle.js.map',
 ];
 const platformsDir = 'packages/platforms';
-// These builders extract their ZIP in place and may leave a previous game's files beside it.
-function isQuickGameCache(file) {
-    const match = /^packages\/platforms\/[^/]+\/((?:tools|dist\/builder)\/.+)$/i.exec(file);
-    if (!match) return false;
-    const relative = match[1].toLowerCase();
-    return quickGameCaches.some(cache => relative === cache || relative.startsWith(cache + '/'));
+
+// A third-party plugin may ship a real tool under the same directory name.
+// Read the registered builders before pruning any large extracted trees.
+async function localQuickGameTools(options) {
+    const tools = new Map();
+    for (const file of await globby(platformsDir + '/*/package.json', options)) {
+        const directory = file.split('/')[2];
+        const manifest = JSON.parse((await fs.readFile(path.join(options.cwd, file), 'utf8')).replace(/^\uFEFF/, ''));
+        const tool = requiredQuickGameTool(manifest, directory);
+        if (tool) tools.set(directory, tool);
+    }
+    return tools;
+}
+
+function isPlatformCache(file, tools) {
+    const match = /^packages\/platforms\/([^/]+)\/(.+)$/.exec(file);
+    return Boolean(match && isQuickGameCache(match[2], tools.get(match[1])));
 }
 
 const platformRuntimeDirs = ['dist', 'static', 'i18n', 'tools', 'webgame'];
@@ -38,7 +49,6 @@ function platformRuntimePath(file, { includeDependencies = false, includeDirecto
     const [, , , area, ...children] = file.split('/');
     if (!area) return true;
     if (area === 'node_modules') return includeDependencies;
-    if (isQuickGameCache(file)) return false;
     if (area === 'loader') {
         const relative = children.join('/');
         if (includeDirectories && (!relative || relative === target)) return true;
@@ -55,8 +65,6 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     ignore = [...ignore, ...privateFiles, '**/__MACOSX/**', '**/.DS_Store',
         // Match the ZIP exclusions before hashing the tool payload.
         'static/tools/**/*.DS_Store', 'static/tools/**/*.Thumbs.db'];
-    // Prune large unpacked node_modules trees before globbing the platform sources.
-    for (const cache of quickGameCaches) ignore.push(platformsDir + '/*/' + cache + '/**');
     const tools = getToolsForPlatform(platform);
     // Globs with a literal prefix start inside that directory, even with link traversal disabled.
     const inputDirs = ['static', toolsDir, 'packages', ...tools.map(tool => toolsDir + '/' + tool.dist)];
@@ -69,6 +77,12 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     }
     const toolPatterns = tools.flatMap(({ dist }) => [`${toolsDir}/${dist}`, `${toolsDir}/${dist}/**`]);
     const options = { cwd: rootDir, dot: true, onlyFiles: true, followSymbolicLinks: false, expandDirectories: false, ignore };
+    const pluginTools = includePlatforms ? await localQuickGameTools(options) : new Map();
+    for (const [directory, tool] of pluginTools) {
+        for (const cache of tool.caches) {
+            ignore.push(convertPathToPattern(platformsDir + '/' + directory + '/' + cache) + '/**');
+        }
+    }
     const projectIgnore = [...ignore, `${toolsDir}/**`, `${platformsDir}/**`, 'packages/engine/**', '.temp/**', 'temp/engine-sdk/**',
         'config.local.json', ...legacySceneRuntimeFiles];
     const [projectFiles, toolEntries, platformFiles] = await Promise.all([
@@ -97,7 +111,8 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
     }
     // The receipt and its sibling ZIP can live inside the CLI checkout, outside the extracted SDK.
     const inputs = receiptPath ? [path.resolve(receiptPath), path.resolve(path.dirname(receiptPath), artifactName)] : [];
-    const platformRuntimeFiles = platformFiles.filter(file => platformRuntimePath(file, { includeDependencies: true, target: platform + '-' + process.arch }));
+    const platformRuntimeFiles = platformFiles.filter(file => !isPlatformCache(file, pluginTools)
+        && platformRuntimePath(file, { includeDependencies: true, target: platform + '-' + process.arch }));
     const files = [...projectFiles, ...toolFiles, ...platformRuntimeFiles].filter(file =>
         !inputs.some(input => path.relative(input, path.join(rootDir, file)) === '')
         && !foreignHostTool(file, platform, path.join(rootDir, file)));
@@ -233,5 +248,5 @@ async function installPlatformDependencies(root, platforms) {
     }
 }
 
-module.exports = { isQuickGameCache, filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
+module.exports = { localQuickGameTools, isPlatformCache, filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
     refreshSignedToolDigests, removeForeignDependencyTools, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };

@@ -14,7 +14,7 @@ const { platformArtifacts } = require('./build-simulator');
 const { foreignHostTool, assertQuickGameUnzip, requiredQuickGameTool } = require('./host-tools');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
-const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent,
+const { filterToolManifest, localQuickGameTools, isPlatformCache, isPlatformPath, platformRuntimePath, platformRuntimeContent,
     installPlatformDependencies, legacySceneRuntimeFiles } = require('./release-files');
 const { ToolDownloader, getToolsForPlatform, isKnownToolUrl } = require('./download-tools');
 const snapshotTools = getToolsForPlatform();
@@ -129,6 +129,7 @@ function excluded(relative, kind, dependency, packageName) {
 
 async function scanUnit(unit, kind, trimmedTools, filteredTools) {
     const files = [];
+    let pluginTools;
     const packageName = unit.dependency ? unit.manifest?.name : undefined;
     async function walk(source, relative, ancestors) {
         const destination = slash(path.join(unit.destination, relative));
@@ -137,6 +138,7 @@ async function scanUnit(unit, kind, trimmedTools, filteredTools) {
             const dist = destination.split('/')[2];
             if (hostToolDirs.has(dist)) trimmedTools?.add(dist);
         }
+        if (pluginTools && isPlatformCache(destination, pluginTools)) return;
         if (excluded(unit.dependency ? relative : destination, kind, unit.dependency, packageName)) return omit();
         const real = await fsp.realpath(source);
         if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
@@ -146,6 +148,9 @@ async function scanUnit(unit, kind, trimmedTools, filteredTools) {
         if (ancestors.has(real)) throw new Error(`Circular link: ${source}`);
         const stat = await fsp.stat(source);
         if (stat.isDirectory()) {
+            if (kind === 'cli' && destination === 'packages/platforms') {
+                pluginTools = await localQuickGameTools({ cwd: unit.root, followSymbolicLinks: false });
+            }
             const next = new Set(ancestors).add(real);
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
         } else if (stat.isFile()) {

@@ -5,8 +5,7 @@ const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, posix } = require('node:path');
 const tar = require('tar');
-const { isQuickGameCache } = require('./release-files');
-const { requiredQuickGameTool } = require('./host-tools');
+const { isQuickGameCache, requiredQuickGameTool } = require('./host-tools');
 const { mapReleaseItems } = require('./utils');
 const { downloadFromMirror } = require('./release-engine-sdk');
 const { assertPinkBuildEntries, MissingPinkEntryError } = require('./pink-build-entries.cjs');
@@ -168,8 +167,9 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
     // Dropping a cached JS module alone would leave a dangling loader entry.
     const ids = JSON.parse(await fs.readFile(join(output, moduleList), 'utf8'));
     assertEncryptedModules(ids, paths, platform);
-    const missingUnzip = requiredQuickGameTool(packaged, platform) && !packaged.dependencies?.['v-unzip'];
-    if (missingUnzip || ids.some(id => isQuickGameCache('packages/platforms/' + platform + '/' + id))) {
+    const tool = requiredQuickGameTool(packaged, platform);
+    const missingUnzip = tool && !packaged.dependencies?.['v-unzip'];
+    if (missingUnzip || ids.some(id => isQuickGameCache(id, tool))) {
         const message = missingUnzip ? 'Missing v-unzip runtime dependency in platform package: ' + platform
             : 'Unexpected game cache in platform modules: ' + platform;
         if (keyIdentity) throw new Error(message);

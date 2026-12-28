@@ -7,7 +7,7 @@ const { join, resolve } = require('node:path');
 const { assertEncryptedModules } = require('./platform-npm-record.cjs');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { foreignHostTool, hostToolArchive, requiredQuickGameTool } = require('./host-tools');
-const { isQuickGameCache } = require('./release-files');
+const { isPlatformCache } = require('./release-files');
 
 const cliRoot = resolve(__dirname, '..');
 
@@ -64,29 +64,38 @@ async function prepareReleaseFiles(options) {
     const excluded = new Set();
     const archives = [];
     const requiredEntries = new Map();
+    const pluginTools = new Map();
+    const manifests = [];
+    async function readJson(file) {
+        const source = options.target === 'cli-sdk' && file.source ? file.source : join(options.root, file.path);
+        const bytes = file.content ?? await fs.readFile(source);
+        return JSON.parse(Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, ''));
+    }
+    // A downloaded manifest can replace the local one and appear after its files.
+    for (const file of prepared.files) {
+        const match = /^packages\/platforms\/([^/]+)\/package\.json$/i.exec(file.path);
+        if (!match) continue;
+        const manifest = await readJson(file);
+        manifests.push({ file, manifest, name: match[1] });
+        const tool = requiredQuickGameTool(manifest, match[1]);
+        if (tool) pluginTools.set(match[1], tool);
+    }
     for (const file of prepared.files) {
         if (!file.path.startsWith('packages/platforms/')) continue;
         const source = file.source || join(options.root, file.path);
-        if (isQuickGameCache(file.path) || foreignHostTool(file.path, process.platform, source, file.content)) {
+        if (isPlatformCache(file.path, pluginTools) || foreignHostTool(file.path, process.platform, source, file.content)) {
             excluded.add(file);
             continue;
         }
         if (/\.zip$/i.test(file.path)) archives.push({ file, source });
         platformFiles.set(file.path, file);
     }
-    async function readJson(file) {
-        const source = options.target === 'cli-sdk' && file.source ? file.source : join(options.root, file.path);
-        const bytes = file.content ?? await fs.readFile(source);
-        return JSON.parse(Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, ''));
-    }
     // Local checkouts and release extensions can also supply plugins. Validate the final SDK inputs.
-    for (const file of platformFiles.values()) {
-        const match = /^packages\/platforms\/([^/]+)\/package\.json$/i.exec(file.path);
-        if (!match) continue;
+    for (const { file, manifest, name } of manifests) {
         const prefix = file.path.slice(0, -'package.json'.length);
-        const manifest = await readJson(file);
-        assertPinkBuildEntries(manifest, match[1], entry => platformFiles.has(prefix + entry));
-        const tool = requiredQuickGameTool(manifest, match[1]);
+        platformManifests.set(prefix.slice(0, -1), manifest);
+        assertPinkBuildEntries(manifest, name, entry => platformFiles.has(prefix + entry));
+        const tool = pluginTools.get(name);
         if (tool) {
             if (!platformFiles.has(tool.path)) throw new Error('Missing platform tool ZIP: ' + tool.path);
             requiredEntries.set(tool.path, tool.entry);
@@ -99,16 +108,15 @@ async function prepareReleaseFiles(options) {
                 Object.assign(file, { content, bytes: content.length });
             }
         }
-        platformManifests.set(prefix.slice(0, -1), manifest);
         if (Object.hasOwn(manifest, 'cocosPlatformKey')) {
-            throw new Error('Cannot use a server-managed platform package in the SDK: ' + match[1]);
+            throw new Error('Cannot use a server-managed platform package in the SDK: ' + name);
         }
         const targets = manifest.cocosPlatformTargets;
         // Single-target plugins can use the protected loader without declaring a target list.
         const { builder, pinkBuilder } = manifest.contributes ?? {};
         if (targets === undefined && platformEntryPath(builder?.config) !== 'loader/config.cjs') continue;
         if (targets !== undefined && (!Array.isArray(targets) || !targets.includes(host))) {
-            throw new Error(`Platform plugin ${match[1]} does not support ${host}`);
+            throw new Error(`Platform plugin ${name} does not support ${host}`);
         }
         const required = [`loader/${host}/platform-loader.node`, 'loader/loader.cjs', 'loader/modules.json',
             builder?.config, builder?.hooks, pinkBuilder?.customExtensionHost, pinkBuilder?.customView];
@@ -122,7 +130,7 @@ async function prepareReleaseFiles(options) {
             }
         }
         const ids = await readJson(platformFiles.get(prefix + 'loader/modules.json'));
-        assertEncryptedModules(ids, platformFiles, match[1], prefix);
+        assertEncryptedModules(ids, platformFiles, name, prefix);
     }
     for (const { file, source } of archives) {
         const content = await hostToolArchive(file.path, source, file.content, process.platform, requiredEntries.get(file.path));

@@ -120,6 +120,18 @@ test('CLI snapshot upgrades full CMake and drops stale Python directories and re
     assert.equal(records.cmake.sha256, tool.sha256);
 });
 
+test('SDK preserves a custom plugin tool with the same name as a quick-game cache', async t => {
+    const options = fixture(t);
+    const plugin = 'packages/platforms/custom/';
+    write(options.source, plugin + 'package.json', { name: 'custom', contributes: {
+        builder: { register: true, platform: 'custom-quick-game', hooks: './dist/hooks.js' },
+    } });
+    write(options.source, plugin + 'tools/huawei-rpk-tools/index.js', 'module.exports = "custom";');
+    write(options.source, plugin + 'dist/hooks.js', 'module.exports = require("../tools/huawei-rpk-tools/index.js");');
+    await packSdk(options);
+    assert.equal(require(path.join(options.output, plugin, 'dist/hooks.js')), 'custom');
+});
+
 test('CLI snapshot carries the unzipper from older OPPO manifests without modifying the checkout', async t => {
     const options = fixture(t);
     const prefix = 'packages/platforms/oppo/';
@@ -163,7 +175,14 @@ test('SDK packages the filtered platform ZIP and records the digest of the emitt
     const file = 'packages/platforms/honor/tools/honor-pack-tools.zip';
     const cached = file.slice(0, -4) + '/dist/old-game.rpk';
     write(options.source, cached, 'private');
+    const honor = 'packages/platforms/honor/';
+    write(options.source, honor + 'package.json', { name: 'honor', dependencies: { 'v-unzip': '^1.1.0' },
+        contributes: { builder: { register: true, platform: 'honor-mini-game' } } });
+    write(options.source, honor + 'node_modules/v-unzip/package.json', { name: 'v-unzip', version: '1.1.0' });
+    write(options.source, honor + 'node_modules/v-unzip/dist/index.js', 'module.exports = {};');
+    write(options.source, honor + 'node_modules/v-unzip/bin/unzip.exe', 'windows');
     const zip = new JSZip();
+    zip.file('package.json', JSON.stringify({ scripts: { build: 'pack', release: 'pack release' } }));
     for (const name of ['mac/adb', 'window/adb.exe']) {
         zip.file(base + name, name);
     }

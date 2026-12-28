@@ -200,6 +200,22 @@ function writeUnzipper(platforms, plugin) {
     write(platforms, prefix + 'bin/unzip.exe');
 }
 
+test('npm plugin hooks can load a custom tool with the same name as a quick-game cache', async t => {
+    const { root, output } = await fixture(t);
+    const platforms = temporary(t);
+    write(platforms, 'custom/package.json', { name: 'custom', contributes: {
+        builder: { register: true, platform: 'custom-quick-game', hooks: './dist/hooks.js' },
+    } });
+    write(platforms, 'custom/tools/huawei-rpk-tools/index.js', 'module.exports = "custom";');
+    write(platforms, 'custom/dist/hooks.js', 'module.exports = require("../tools/huawei-rpk-tools/index.js");');
+    await packCliComponents({ source: root, output, platforms, profile: 'pink' });
+    const index = read(path.join(output, read(path.join(output, 'index.json')).versions['1.2.3'].index));
+    const archive = index.components['platform-custom'].artifacts.any.file;
+    const dest = temporary(t);
+    await tar.extract({ file: path.join(output, archive), cwd: dest });
+    assert.equal(require(path.join(dest, 'packages/platforms/custom/dist/hooks.js')), 'custom');
+});
+
 test('OPPO game files left after a failed build never enter the plugin or its revision', async t => {
     const { root } = await fixture(t);
     const platforms = temporary(t);

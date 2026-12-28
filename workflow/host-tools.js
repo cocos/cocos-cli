@@ -11,14 +11,22 @@ const quickGameTools = new Map([
     ['huawei-quick-game', { name: 'huawei-rpk-tools', entry: 'index.js' }],
     ['honor-mini-game', { name: 'honor-pack-tools', entry: 'package.json' }],
 ]);
-const quickGameCaches = [...quickGameTools.values()].map(tool => 'tools/' + tool.name);
-// OPPO moves the game's remote assets here until RPK packaging succeeds.
-quickGameCaches.push('dist/builder/oppo-mini-game/remote');
 
 function requiredQuickGameTool(manifest, directory) {
     const builder = manifest.contributes?.builder;
     const tool = builder?.register === true && quickGameTools.get(builder.platform);
-    if (tool) return { path: 'packages/platforms/' + directory + '/tools/' + tool.name + '.zip', entry: tool.entry };
+    if (!tool) return;
+    const cache = 'tools/' + tool.name;
+    const caches = [cache];
+    // OPPO moves the game's remote assets here until RPK packaging succeeds.
+    if (builder.platform === 'oppo-mini-game') caches.push('dist/builder/oppo-mini-game/remote');
+    return { path: 'packages/platforms/' + directory + '/' + cache + '.zip', entry: tool.entry, caches };
+}
+
+function isQuickGameCache(relative, tool) {
+    if (!tool) return false;
+    const name = relative.toLowerCase();
+    return tool.caches.some(cache => name === cache || name.startsWith(cache + '/'));
 }
 
 // Check the shipped tree, not require.resolve() from the developer's checkout.
@@ -157,4 +165,4 @@ function generateToolArchive(zip, file) {
     return zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'DEFLATE' });
 }
 
-module.exports = { quickGameCaches, requiredQuickGameTool, assertQuickGameUnzip, foreignHostTool, hostToolArchive, filterArchiveAdb, generateToolArchive };
+module.exports = { isQuickGameCache, requiredQuickGameTool, assertQuickGameUnzip, foreignHostTool, hostToolArchive, filterArchiveAdb, generateToolArchive };

@@ -51,13 +51,18 @@ test('SDK requires a usable tool ZIP for registered quick-game builders even wit
 test('release inputs omit extracted partner tools and retain other runtime files', async t => {
     const input = await fixture(t);
     const tools = 'packages/platforms/honor@partner/tools/';
-    const zip = { path: tools + 'honor-pack-tools.zip', content: Buffer.from('archive') };
+    const manifest = { path: 'packages/platforms/honor@partner/package.json', content: JSON.stringify({
+        contributes: { builder: { register: true, platform: 'honor-mini-game' } },
+    }) };
+    const archive = new (require('jszip'))().file('package.json', JSON.stringify({ scripts: { build: 'pack', release: 'release' } }));
+    const zip = { path: tools + 'honor-pack-tools.zip', content: await archive.generateAsync({ type: 'nodebuffer' }) };
+    const other = { path: tools + 'huawei-rpk-tools/index.js' };
     const keep = { path: tools + 'helper.js' };
     const cache = { path: tools + 'honor-pack-tools/dist/old-game.rpk' };
-    input.files = [zip, cache, keep];
+    input.files = [zip, cache, keep, other, manifest];
     for (const dryRun of [true, false]) {
         const { files } = await prepareReleaseFiles({ ...input, dryRun });
-        assert.deepEqual(files, [zip, keep]);
+        assert.deepEqual(files, [zip, keep, other, manifest]);
     }
 });
 

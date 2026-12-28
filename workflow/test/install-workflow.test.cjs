@@ -506,6 +506,13 @@ test('release excludes packaging rules and PinK validation but keeps platform en
 test('quick-game tools come from plugins, even with a legacy CLI cache', async t => {
     const root = fixture(t);
     const obsolete = ['quickgame-toolkit', 'huawei-rpk-tools', 'xiaomi-pack-tools'];
+    const manifests = [];
+    for (const [directory, platform] of [['oppo', 'oppo-mini-game'], ['oppo@partner', 'oppo-mini-game'],
+        ['huawei', 'huawei-quick-game'], ['honor', 'honor-mini-game'], ['custom', 'custom-quick-game']]) {
+        const file = 'packages/platforms/' + directory + '/package.json';
+        write(root, file, { contributes: { builder: { register: true, platform } } });
+        manifests.push(file);
+    }
     const archives = ['oppo/tools/quickgame-toolkit.zip', 'huawei/tools/huawei-rpk-tools.zip', 'honor/tools/honor-pack-tools.zip']
         .map(file => 'packages/platforms/' + file);
     for (const file of archives) {
@@ -521,13 +528,18 @@ test('quick-game tools come from plugins, even with a legacy CLI cache', async t
     write(root, remote + '/scene.bin');
     write(root, remote + '-config.json');
     siblings.push(remote + '-config.json');
+    for (const directory of ['custom', 'oppo']) {
+        const tool = 'packages/platforms/' + directory + '/tools/huawei-rpk-tools/index.js';
+        write(root, tool, 'module.exports = "custom";');
+        siblings.push(tool);
+    }
     for (const name of obsolete) write(root, 'static/tools/' + name + '/node_modules/old/index.js');
     const manifest = Object.fromEntries(obsolete.map(name => [name, { url: 'old' }]));
     write(root, toolManifestPath, manifest);
     for (const platform of ['win32', 'darwin', 'linux']) {
         assert.ok(!getToolsForPlatform(platform).some(tool => obsolete.includes(tool.dist)));
         const release = await collectReleaseFiles(root, [], platform);
-        assert.deepEqual(release.files.sort(), [toolManifestPath, ...archives, ...siblings].sort());
+        assert.deepEqual(release.files.sort(), [toolManifestPath, ...manifests, ...archives, ...siblings].sort());
         assert.deepEqual(release.toolManifest, {});
     }
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
