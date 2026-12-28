@@ -361,7 +361,7 @@ export function startSmallFbxPreconvertIfEnabled(db: assetdb.AssetDB): void {
 }
 
 async function runSmallFbxPreconvertBatch(db: assetdb.AssetDB, files: string[], resolvers: Array<() => void>, concurrency: number, t0: number): Promise<void> {
-    const metas = await Promise.all(files.map(async (file) => {
+    const pending = files.map(async (file) => {
         try {
             const meta: any = await readJson(file + '.meta');
             if (!meta || !meta.uuid) {
@@ -376,7 +376,39 @@ async function runSmallFbxPreconvertBatch(db: assetdb.AssetDB, files: string[], 
             console.warn(`[fbx-small-preconvert] read .meta failed for ${file}, skip preconvert: ${(err as Error)?.message || String(err)}`);
             return null;
         }
-    }));
+    });
+    if (process.env.COCOS_PERF_FBX_META_PIPELINE === '1') {
+        // Keep the per-source handoff barrier. A slow Meta read only blocks its own lane.
+        const { preConvertFbxAsset } = await import('../asset-handler/assets/gltf/reader-manager');
+        let cursor = 0;
+        let eligible = 0;
+        let succeeded = 0;
+        console.log(`[fbx-small-preconvert] pipeline db=${db.options.name} candidates=${files.length} concurrency=${concurrency}`);
+        await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, async () => {
+            while (cursor < files.length) {
+                const i = cursor++;
+                try {
+                    const item = await pending[i];
+                    if (!item) continue;
+                    eligible++;
+                    await preConvertFbxAsset({
+                        source: item.file,
+                        uuid: item.uuid,
+                        userData: item.userData,
+                        _assetDB: db,
+                    }, db, undefined);
+                    succeeded++;
+                } catch (err) {
+                    console.warn(`[fbx-small-preconvert] preconvert failed for ${files[i]}, worker/main will run normal fallback: ${(err as Error)?.message || String(err)}`);
+                } finally {
+                    resolvers[i]();
+                }
+            }
+        }));
+        console.log(`[fbx-small-preconvert] db=${db.options.name} done: ${succeeded}/${eligible} ok, durationMs=${Date.now() - t0}`);
+        return;
+    }
+    const metas = await Promise.all(pending);
     const taskIndices: number[] = [];
     const items: Array<{ file: string; uuid: string; userData: Record<string, unknown> }> = [];
     for (let i = 0; i < metas.length; i++) {

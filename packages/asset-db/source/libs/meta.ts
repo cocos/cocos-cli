@@ -194,6 +194,12 @@ export function completionMeta(meta: any): Meta {
 }
 
 export class MetaManager {
+    /** Optional startup-only bridge. It shares raw UTF-8, never mutable MetaInfo or generated UUIDs. */
+    startupMetaReads?: {
+        read(path: string, load: (path: string) => Promise<string>): Promise<string>;
+        invalidate(path: string): void;
+    };
+
 
     // 资源与 meta 的映射列表
     path2meta: { [index: string]: MetaInfo } = createPathRecord<MetaInfo>();
@@ -223,6 +229,31 @@ export class MetaManager {
             return false;
         }
         return this.applyContent(path, string);
+    }
+
+    /**
+     * A worker can truncate a meta file before its asynchronous write completes.
+     * Only retry incomplete object text. Keep the usual diagnostics for persistent damage.
+     */
+    async readForReimport(path: string) {
+        this.startupMetaReads?.invalidate(path);
+        let content: string;
+        try {
+            content = readFileSync(path, 'utf8');
+        } catch {
+            this.console.debug(`read meta file failed: ${path}`);
+            return false;
+        }
+        for (const delay of [1, 4, 16]) {
+            if (content.trimEnd().endsWith('}')) break;
+            await new Promise(resolve => setTimeout(resolve, delay));
+            try {
+                content = await fsPromises.readFile(path, 'utf8');
+            } catch {
+                return this.read(path);
+            }
+        }
+        return this.applyContent(path, content);
     }
 
     /**
@@ -264,7 +295,9 @@ export class MetaManager {
                         return;
                     }
                     try {
-                        strings[i] = await readMetaUtf8(todo[i]);
+                        strings[i] = this.startupMetaReads
+                            ? await this.startupMetaReads.read(todo[i], readMetaUtf8)
+                            : await readMetaUtf8(todo[i]);
                     } catch (error) {
                         failedCount++;
                         const code = (error as NodeJS.ErrnoException)?.code;
@@ -341,6 +374,7 @@ export class MetaManager {
     }
 
     async write(path: string, options?: IAssetWriteFileOptions) {
+        this.startupMetaReads?.invalidate(path);
         const item = this.path2meta[path];
         if (!item) {
             return false;
@@ -369,6 +403,7 @@ export class MetaManager {
      * @param path
      */
     async remove(path: string, options?: IAssetDeleteOptions) {
+        this.startupMetaReads?.invalidate(path);
         delete this.path2meta[path];
         try {
             await fsDelete(path, options);
@@ -426,6 +461,8 @@ export class MetaManager {
     }
 
     move(pathA: string, pathB: string) {
+        this.startupMetaReads?.invalidate(pathA);
+        this.startupMetaReads?.invalidate(pathB);
         if (isSamePath(pathA, pathB)) {
             replacePathRecordKey(this.path2meta, pathA, pathB);
             return;
@@ -441,6 +478,8 @@ export class MetaManager {
     }
 
     updatePathCase(previousPath: string, nextPath: string) {
+        this.startupMetaReads?.invalidate(previousPath);
+        this.startupMetaReads?.invalidate(nextPath);
         replacePathRecordKey(this.path2meta, previousPath, nextPath);
     }
 }

@@ -285,7 +285,10 @@ class AssetManager extends EventEmitter {
     _onAssetAdded = async (asset: IAsset) => {
         if (assetDBManager.ready) {
             this.emit('asset-add', asset);
-            this.emit('onAssetAdded', this._extractAssetChangeInfo(asset));
+            const info = this._extractAssetChangeInfo(asset);
+            if (info?.uuid) {
+                this.emit('onAssetAdded', info);
+            }
             console.log(`asset-add ${asset.url}`);
             return;
         }
@@ -294,7 +297,10 @@ class AssetManager extends EventEmitter {
     _onAssetChanged = async (asset: IAsset) => {
         if (assetDBManager.ready) {
             this.emit('asset-change', asset);
-            this.emit('onAssetChanged', this._extractAssetChangeInfo(asset));
+            const info = this._extractAssetChangeInfo(asset);
+            if (info?.uuid) {
+                this.emit('onAssetChanged', info);
+            }
             console.log(`asset-change ${asset.url}`);
             return;
         }
@@ -305,7 +311,9 @@ class AssetManager extends EventEmitter {
             const removedInfo = this._snapshotAssetChangeInfo(asset);
             await assetHandlerManager.destroyAsset(asset);
             this.emit('asset-delete', asset);
-            this.emit('onAssetRemoved', removedInfo);
+            if (removedInfo?.uuid) {
+                this.emit('onAssetRemoved', removedInfo);
+            }
             console.log(`asset-delete ${asset.url}`);
             return;
         }

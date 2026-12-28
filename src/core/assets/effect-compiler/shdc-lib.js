@@ -28,6 +28,8 @@ let effectName = '',
     shaderName = '',
     shaderTokens = [];
 let typeCheckInterceptor = null;
+const measureBuild = process.env.COCOS_EFFECT_BUILD_DIAGNOSTICS === '1';
+let phases = null;
 const formatMsg = (msg, ln) => `${effectName}.effect - ${shaderName}` + (ln !== undefined ? ` - ${ln}: ` : ': ') + msg;
 const options = {
     throwOnError: true,
@@ -220,6 +222,7 @@ const unwindIncludes = (() => {
     };
 })();
 
+const fastFunctionalMacro = process.env.COLDSTART_SHDC_MACRO_SCAN === '1';
 const expandFunctionalMacro = (() => {
     const getMatchingParen = (string, startParen) => {
         if (string[startParen] !== '(') {
@@ -265,6 +268,9 @@ const expandFunctionalMacro = (() => {
     return (code) => {
         code = code.replace(newlineRE, '@@');
         let defineCapture = defineRE.exec(code);
+        // A macro name is a literal word. For LF sources recover the line prefix only
+        // for actual matches, rather than testing a lazy wildcard on every line.
+        const fast = fastFunctionalMacro && defineCapture && !/[\r\u2028\u2029]/.test(code);
         // loop through definitions
         while (defineCapture !== null) {
             const fnName = defineCapture[1];
@@ -272,7 +278,7 @@ const expandFunctionalMacro = (() => {
             const fnBody = defineCapture[3];
             const defStartIdx = defineCapture.index;
             const defEndIdx = defineCapture.index + defineCapture[0].length;
-            const macroRE = new RegExp('^(.*?)' + fnName + '\\s*\\(', 'gm');
+            const macroRE = new RegExp((fast ? '' : '^(.*?)') + fnName + '\\s*\\(', 'gm');
             // loop through invocations
             if (new RegExp('\\b' + fnName + '\\b').test(fnBody)) {
                 warn(`EFX2002: recursive macro processor '${fnName}'`);
@@ -280,10 +286,17 @@ const expandFunctionalMacro = (() => {
                 for (let macroCapture = macroRE.exec(code); macroCapture !== null; macroCapture = macroRE.exec(code)) {
                     const openParenIdx = macroCapture.index + macroCapture[0].length - 1;
                     if (openParenIdx > defStartIdx && openParenIdx < defEndIdx) {
+                        if (fast) {
+                            // The anchored expression resumes on the next line after '('.
+                            const newline = code.indexOf('\n', openParenIdx);
+                            if (newline === -1) break;
+                            macroRE.lastIndex = newline + 1;
+                        }
                         continue;
                     } // skip original definition
-                    const prefix = macroCapture[1];
-                    const startIdx = macroCapture.index + prefix.length;
+                    const lineStart = fast && macroCapture.index > 0 ? code.lastIndexOf('\n', macroCapture.index - 1) + 1 : macroCapture.index;
+                    const prefix = fast ? code.slice(lineStart, macroCapture.index) : macroCapture[1];
+                    const startIdx = lineStart + prefix.length;
                     const endIdx = getMatchingParen(code, openParenIdx) + 1;
                     const params = parenAwareSplit(code.slice(macroCapture.index + macroCapture[0].length, endIdx - 1));
                     if (params.length !== fnParams.length) {
@@ -325,7 +338,7 @@ const expandFunctionalMacro = (() => {
                     // replace the invocation
                     code = code.substring(0, startIdx) + body + code.substring(endIdx);
                     // move to the starting point in case the function body is actually shorter than the invocation
-                    macroRE.lastIndex -= macroCapture[0].length;
+                    macroRE.lastIndex = lineStart;
                 }
             }
             code = code.substring(0, defStartIdx) + code.substring(defEndIdx); // no longer need to be around
@@ -677,13 +690,17 @@ const eliminateDeadCode = (() => {
             error(`EFX2403: entry function '${entry}' not found.`);
             entryIdx = 0;
         }
-        for (let i = 0; i < functionsFull.length; i++) {
-            const fn = functionsFull[i];
-            const caps = getAllCaptures(code, new RegExp('\\b' + fn.name + '\\b', 'g'));
-            for (const cap of caps) {
-                const target = functionsFull.findIndex((f) => cap.index > f.beg && cap.index < f.end);
-                if (target >= 0 && target !== i) {
-                    functionsFull[target].deps.push(i);
+        if (isPerfSwitchEnabled('shaderDependencyScan')) {
+            require('./function-dependencies').collectFunctionDependencies(code, functionsFull);
+        } else {
+            for (let i = 0; i < functionsFull.length; i++) {
+                const fn = functionsFull[i];
+                const caps = getAllCaptures(code, new RegExp('\\b' + fn.name + '\\b', 'g'));
+                for (const cap of caps) {
+                    const target = functionsFull.findIndex((f) => cap.index > f.beg && cap.index < f.end);
+                    if (target >= 0 && target !== i) {
+                        functionsFull[target].deps.push(i);
+                    }
                 }
             }
         }
@@ -1843,10 +1860,14 @@ const shaderFactory = (() => {
         const functions = [];
         let code = unwindIncludes(`#include <${entryCap[1]}>`, chunks, deprecations, record);
         code = wrapEntry(code, entry, stage);
+        const expandStart = phases ? performance.now() : 0;
         code = expandSubpassInout(code);
         code = expandLiteralMacro(code);
         code = expandFunctionalMacro(code);
+        const scanStart = phases ? performance.now() : 0;
+        if (phases) phases.expandMs += scanStart - expandStart;
         code = eliminateDeadCode(code, entry, functions); // this has to be the last process, or the `functions` output won't match
+        if (phases) phases.scanMs += performance.now() - scanStart;
         return { code, record, functions };
     };
     const rateMapping = {
@@ -1899,7 +1920,9 @@ const shaderFactory = (() => {
         shaderName = name;
         const cache = { lines: [], extensions: {} };
         const { code, record, functions } = preprocess(name, chunks, deprecations, stage);
+        const tokenizeStart = phases ? performance.now() : 0;
         const tokens = (shaderTokens = tokenizer(code, tokenizerOpt));
+        if (phases) phases.tokenizeMs += performance.now() - tokenizeStart;
         // [0]: existingDefines; [1]: substituteMap
         const res = extractMacroDefinitions(code);
         cache.existingDefines = res[0];
@@ -2640,37 +2663,57 @@ const buildEffect = (name, content) => {
     return effect;
 };
 
-async function buildEffectWithLinkPool(name, content, syncHooks) {
-    const { runTypeChecksInPool } = require('./shader-type-check-pool');
+function collectEffectBuild(name, content, syncHooks) {
     const jobs = [];
-    const collectSyncBuild = () => {
-        if (syncHooks && typeof syncHooks.prepareSync === 'function') {
-            syncHooks.prepareSync();
-        }
-        const prevInterceptor = typeCheckInterceptor;
-        typeCheckInterceptor = (vert, frag, defines, vertName, fragName) => {
-            const prefix = '#version 100\n' + getDefineString(defines);
-            jobs.push({
-                input: { vertFull: prefix + vert, fragFull: prefix + frag },
-                inlineArgs: { vert, frag, defines, vertName, fragName },
-            });
-        };
-        try {
-            return buildEffect(name, content);
-        } finally {
-            typeCheckInterceptor = prevInterceptor;
-        }
+    if (syncHooks && typeof syncHooks.prepareSync === 'function') {
+        syncHooks.prepareSync();
+    }
+    const prevInterceptor = typeCheckInterceptor;
+    const prevName = effectName, prevShader = shaderName, prevTokens = shaderTokens, prevPhases = phases;
+    const start = measureBuild ? performance.now() : 0;
+    if (measureBuild) phases = { expandMs: 0, scanMs: 0, tokenizeMs: 0 };
+    typeCheckInterceptor = (vert, frag, defines, vertName, fragName) => {
+        const prefix = '#version 100\n' + getDefineString(defines);
+        jobs.push({
+            input: { vertFull: prefix + vert, fragFull: prefix + frag },
+            inlineArgs: { vert, frag, defines, vertName, fragName },
+        });
     };
-    const effect = (syncHooks && typeof syncHooks.runSyncInTurn === 'function')
-        ? await syncHooks.runSyncInTurn(collectSyncBuild)
-        : collectSyncBuild();
+    try {
+        return { effect: buildEffect(name, content), jobs };
+    } finally {
+        const sample = phases;
+        typeCheckInterceptor = prevInterceptor;
+        effectName = prevName;
+        shaderName = prevShader;
+        shaderTokens = prevTokens;
+        phases = prevPhases;
+        if (sample) console.log('[effect-build-timing] ' + JSON.stringify({ backend: 'js', name, compileMs: performance.now() - start, ...sample }));
+    }
+}
+
+async function buildEffectWithLinkPool(name, content, syncHooks) {
+    const collect = () => collectEffectBuild(name, content, syncHooks);
+    const build = (syncHooks && typeof syncHooks.runSyncInTurn === 'function')
+        ? await syncHooks.runSyncInTurn(collect)
+        : collect();
+    return finishEffectBuild(name, build);
+}
+
+async function finishEffectBuild(name, { effect, jobs }, beforeCommit) {
+    const { runTypeChecksInPool } = require('./shader-type-check-pool');
     if (!effect || jobs.length === 0) {
         return effect;
     }
+    const start = measureBuild ? performance.now() : 0;
     const results = await runTypeChecksInPool(jobs.map(j => j.input));
+    if (measureBuild) console.log('[effect-build-timing] ' + JSON.stringify({ backend: 'gl', name, jobs: jobs.length, linkMs: performance.now() - start }));
+    if (beforeCommit) await beforeCommit;
     // Any failed or fallback job is re-run through untouched synchronous finalTypeCheck on main thread
     // so error()/throw/log flow and shaderTokens handling remain 100% original.
     const savedEffectName = effectName;
+    const savedShaderName = shaderName;
+    const savedShaderTokens = shaderTokens;
     try {
         for (let i = 0; i < jobs.length; i++) {
             const r = results[i];
@@ -2682,6 +2725,8 @@ async function buildEffectWithLinkPool(name, content, syncHooks) {
         }
     } finally {
         effectName = savedEffectName;
+        shaderName = savedShaderName;
+        shaderTokens = savedShaderTokens;
     }
     return effect;
 }
@@ -2692,11 +2737,15 @@ async function buildEffectWithLinkPool(name, content, syncHooks) {
 
 const runFinalTypeCheckWithEffectName = (effectNameArg, vert, frag, defines, vertName, fragName) => {
     const savedEffectName = effectName;
+    const savedShaderName = shaderName;
+    const savedShaderTokens = shaderTokens;
     effectName = effectNameArg;
     try {
         finalTypeCheck(vert, frag, defines, vertName, fragName);
     } finally {
         effectName = savedEffectName;
+        shaderName = savedShaderName;
+        shaderTokens = savedShaderTokens;
     }
 };
 
@@ -2708,4 +2757,8 @@ module.exports = {
     buildEffectWithLinkPool,
     finalTypeCheck,
     runFinalTypeCheckWithEffectName,
+    collectEffectBuild,
+    finishEffectBuild,
+    // IPC clones these tables at dispatch. Never share mutable shader state between processes.
+    chunkState: { chunks: globalChunks, deprecations: globalDeprecations },
 };

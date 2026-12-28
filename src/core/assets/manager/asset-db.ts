@@ -1,4 +1,8 @@
 'use strict';
+import { GlobalPaths } from '../../../global';
+import { ImageStartupStage } from '../distributed/image-stage-startup';
+import { markStartup } from '../distributed/startup-trace';
+import { beginSharedMetaReads } from '../distributed/shared-meta-read';
 
 import { AssetDBRegisterInfo, IAsset, IAssetDBInfo, IAssetInfo, QueryAssetsOption } from '../@types/private';
 import * as assetdb from '@cocos/asset-db';
@@ -24,16 +28,13 @@ import { attachLargeFbxPreconvertHooks } from './fbx-large-preconvert';
 import { startEarliestFbxPreconvertIfEnabled, startSmallFbxPreconvertIfEnabled, startFbxPreconvertBeforeInternalDbs } from './fbx-earliest-preconvert';
 import { startIdleWindowScriptPackWatch } from './idle-window-script-pack';
 import { startDistributedImport, stopDistributedImport, triggerDeferredLazyUuidIndex } from '../distributed/manager';
-import { AddFilesLptAdmissionBuffer, AddTaskTarget, computeAddFilesLptScore, LptAdmissionTaskObject } from '../distributed/add-files-lpt';
+import { AddFilesLptAdmissionBuffer, AddTaskTarget, createHdrFbxAdmissionScore, computeAddFilesLptScore, imageAdmissionScore, LptAdmissionTaskObject } from '../distributed/add-files-lpt';
 import { schedulePluginScriptPrefetches } from '../asset-handler/assets/utils/plugin-babel-prefetch';
 import { prewarmShaderTypeCheckPool } from '../effect-compiler/shader-type-check-pool';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import { AssetActionEnum } from '@cocos/asset-db';
 
-const AssetDBPriority: Record<string, number> = {
-    internal: 99,
-    assets: 98,
-};
+import { compareDatabaseNames, withDatabaseOrder } from './database-priority';
 
 interface IStartupDatabaseHandleInfo {
     name: string;
@@ -147,6 +148,8 @@ class AssetDBManager extends EventEmitter {
         this.ready = false;
         await this._retryStartupCleanup();
         const assetDBNames = await this._prepareStartupDatabases();
+        const finishSharedReads = isPerfSwitchEnabled('uuidSharedRead')
+            ? beginSharedMetaReads(Object.values(this.assetDBMap).map(db => db.metaManager)) : undefined;
         try {
             resetEarlyScriptPackTracking(assetDBNames);
             scripting.setInitialScriptBuildDeferral(true);
@@ -184,6 +187,8 @@ class AssetDBManager extends EventEmitter {
             resetEarlyScriptPackTracking([]);
             await this._rollbackStartupDatabases(assetDBNames);
             throw error;
+        } finally {
+            finishSharedReads?.();
         }
         this.ready = true;
         newConsole.trackTimeEnd('asset-db:start-database', { output: true });
@@ -224,7 +229,7 @@ class AssetDBManager extends EventEmitter {
      */
     private async _start() {
         newConsole.trackMemoryStart('assets:worker-init: preStart');
-        const assetDBNames = Object.keys(this.assetDBInfo).sort((a, b) => (AssetDBPriority[b] || 0) - (AssetDBPriority[a] || 0));
+        const assetDBNames = Object.keys(this.assetDBInfo).sort(compareDatabaseNames);
         const startupDatabaseQueue: IStartupDatabaseHandleInfo[] = [];
         for (const assetDBName of assetDBNames) {
             const db = await this._createDB(this.assetDBInfo[assetDBName]);
@@ -247,7 +252,7 @@ class AssetDBManager extends EventEmitter {
      */
     private async _prepareStartupDatabases() {
         const assetDBNames = Object.keys(this.assetDBInfo)
-            .sort((a, b) => (AssetDBPriority[b] || 0) - (AssetDBPriority[a] || 0))
+            .sort(compareDatabaseNames)
             .filter((name) => !this.hasDB(name));
         const attempted: string[] = [];
         try {
@@ -320,8 +325,8 @@ class AssetDBManager extends EventEmitter {
      */
     private async _startDirectly(assetDBNames: readonly string[]) {
         if (isPerfSwitchEnabled('parallelDbStartup')) {
-            await Promise.all(assetDBNames.map(async (assetDBName) => {
-                await this._startDB(assetDBName);
+            await Promise.all(assetDBNames.map(async (assetDBName, index) => {
+                await withDatabaseOrder(this.assetDBMap[assetDBName], assetDBNames, index, () => this._startDB(assetDBName));
                 this.emit('assets:db-ready', this.assetDBInfo[assetDBName]);
             }));
             return;
@@ -520,10 +525,18 @@ class AssetDBManager extends EventEmitter {
         } else {
             (db as unknown as { preImporterHandler?: unknown }).preImporterHandler = undefined;
         }
-        const lptAdmissionBuffer = isPerfSwitchEnabled('addFilesLptAdmission')
+        const stageHdr = isPerfSwitchEnabled('stageHdr');
+        const stagePng = isPerfSwitchEnabled('stagePng');
+        const stage = name === 'assets' && (stageHdr || stagePng) && isPerfSwitchEnabled('fastDistributedImport')
+            ? new ImageStartupStage(db) : undefined;
+        const stageOrder = name === 'assets' && !!preImporterHandler && isPerfSwitchEnabled('stageOrder');
+        const hdrFbxScore = isPerfSwitchEnabled('hdrAlongsideFbx') && isPerfSwitchEnabled('fbxImportFirst')
+            ? createHdrFbxAdmissionScore() : undefined;
+        const lptAdmissionBuffer = stageOrder || hdrFbxScore || isPerfSwitchEnabled('addFilesLptAdmission')
             ? new AddFilesLptAdmissionBuffer(
                 db.taskManager as unknown as AddTaskTarget,
                 (taskObj: unknown) => {
+                    if (hdrFbxScore) return hdrFbxScore(taskObj);
                     const taskLike = taskObj as LptAdmissionTaskObject;
                     const source = taskLike && typeof taskLike.source === 'string' ? taskLike.source : '';
                     let size = 0;
@@ -534,18 +547,24 @@ class AssetDBManager extends EventEmitter {
                             console.warn(`[add-files-lpt] statSync failed for ${source}, fallback size 0: ${(err as Error)?.message || String(err)}`);
                         }
                     }
+                    if (stageOrder) return imageAdmissionScore(taskLike, size, !!stage?.hasPng(source));
                     return computeAddFilesLptScore(taskLike, size, isPerfSwitchEnabled('lptCalibratedEstimate'));
                 },
             )
             : null;
         const hooks: Record<string, Function> = {
-            afterScan,
+            afterScan: stage ? async (files: string[]) => {
+                await afterScan(files);
+                stage.start(files, GlobalPaths.staticDir, stageHdr, stagePng);
+            } : afterScan,
         };
 
         hooks.afterPreImport = async () => {
             triggerDeferredLazyUuidIndex(`preStat:${name}`);
             await afterPreImport(db);
-            notifyDbPreImportDoneForEarlyScriptPack(name);
+            // With a unified batch this hook runs before *any* scripts were
+            // registered. Only the final sync can safely release the scene.
+            if (preImporterHandler) notifyDbPreImportDoneForEarlyScriptPack(name);
             if (lptAdmissionBuffer) {
                 lptAdmissionBuffer.install();
             }
@@ -553,7 +572,7 @@ class AssetDBManager extends EventEmitter {
         if (lptAdmissionBuffer) {
             hooks.afterGenerateMeta = () => {
                 const stats = lptAdmissionBuffer.flushAndRestore();
-                console.log(`[add-files-lpt] db=${name} sortedTasks=${stats.count} scoreMs=${stats.scoreMs} totalMs=${stats.totalMs} cal=${isPerfSwitchEnabled('lptCalibratedEstimate')}`);
+                console.log(`[${hdrFbxScore ? 'hdr-fbx' : 'add-files-lpt'}] db=${name} sortedTasks=${stats.count} scoreMs=${stats.scoreMs} totalMs=${stats.totalMs} cal=${isPerfSwitchEnabled('lptCalibratedEstimate')}`);
             };
         }
         console.debug(`start asset-db(${name})...`);
@@ -566,6 +585,7 @@ class AssetDBManager extends EventEmitter {
                 hooks,
             });
         } finally {
+            if (stage) await stage.dispose();
             if (lptAdmissionBuffer) {
                 lptAdmissionBuffer.restoreMethodOnly();
             }
@@ -1103,6 +1123,9 @@ async function syncScriptsToPacker(forceBuild: boolean): Promise<void> {
         importer: assetInfo.importer,
         userData: assetInfo.meta?.userData || {},
     }));
+    if (isPerfSwitchEnabled('startupTrace')) {
+        markStartup('script-inputs', forceBuild ? 'early' : 'confirm', JSON.stringify(changes.map(change => change.uuid).sort()));
+    }
     if (changes.length > 0) {
         try {
             await scripting.compileScripts(changes, forceBuild);
@@ -1122,7 +1145,9 @@ function startEarlyScriptPackOnce(logTag: string) {
     earlyScriptPackStarted = true;
     stopIdleWatch();
     const startedAt = Date.now();
+    markStartup('script-early-start');
     earlyScriptPackPromise = syncScriptsToPacker(true).then(() => {
+        markStartup('script-early-end');
         console.log(`[${logTag}] prebuilt scripts during initial deferral window in ${Date.now() - startedAt}ms`);
     }).catch((error) => {
         // Log and continue: afterStartDB below still performs the authoritative syncScriptsToPacker(false).
@@ -1218,5 +1243,7 @@ async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
         await earlyScriptPackPromise;
         earlyScriptPackPromise = null;
     }
+    markStartup('script-confirm-start');
     await syncScriptsToPacker(false);
+    markStartup('script-confirm-end');
 }

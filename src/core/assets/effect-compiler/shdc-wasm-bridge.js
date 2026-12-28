@@ -38,6 +38,8 @@ function resolveShdcWasmEntry() {
 }
 
 function createBridge(shdcLib, mappings) {
+    const diagnostic = process.env.COCOS_EFFECT_BUILD_DIAGNOSTICS === '1';
+    const boot = diagnostic ? performance.now() : 0;
     const entry = resolveShdcWasmEntry();
     const { createShdcWasm } = require(entry);
     const yaml = require('js-yaml');
@@ -54,6 +56,11 @@ function createBridge(shdcLib, mappings) {
         tokenizer,
         parser,
     });
+
+    if (diagnostic) {
+        wasm.profEnable(true);
+        console.log('[effect-build-timing] ' + JSON.stringify({ backend: 'wasm-init', initMs: performance.now() - boot }));
+    }
 
     function optsSnapshot() {
         const o = shdcLib.options;
@@ -84,7 +91,14 @@ function createBridge(shdcLib, mappings) {
             if (syncHooks && typeof syncHooks.prepareSync === 'function') {
                 syncHooks.prepareSync();
             }
+            if (diagnostic) wasm.profReset();
+            const start = diagnostic ? performance.now() : 0;
             const { effect, jobs: rawJobs } = wasm.buildEffect(name, content, true, optsSnapshot());
+            if (diagnostic) {
+                console.log('[effect-build-timing] ' + JSON.stringify({
+                    backend: 'wasm', name, compileMs: performance.now() - start, phases: wasm.profDump(),
+                }));
+            }
             for (const rj of rawJobs) {
                 const prefix = '#version 100\n' + getDefineString(rj.defines);
                 jobs.push({
@@ -100,7 +114,9 @@ function createBridge(shdcLib, mappings) {
         if (!effect || jobs.length === 0) {
             return effect;
         }
+        const start = diagnostic ? performance.now() : 0;
         const results = await runTypeChecksInPool(jobs.map(j => j.input));
+        if (diagnostic) console.log('[effect-build-timing] ' + JSON.stringify({ backend: 'gl', name, jobs: jobs.length, linkMs: performance.now() - start }));
         for (let i = 0; i < jobs.length; i++) {
             const r = results[i];
             if (!r || !r.ok) {

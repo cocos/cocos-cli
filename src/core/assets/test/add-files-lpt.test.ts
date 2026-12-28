@@ -1,9 +1,35 @@
 import { isPerfSwitchEnabled, refreshPerfSwitchCache } from '../../base/perf-switches';
 import {
     AddFilesLptAdmissionBuffer,
+    createHdrFbxAdmissionScore,
     computeAddFilesLptScore,
     sortScoredLptEntries,
 } from '../distributed/add-files-lpt';
+
+describe('HDR admission alongside the largest FBX', () => {
+    function replay(files: string[]): string[] {
+        const admitted: string[] = [];
+        const target = { addTask: (task: unknown) => admitted.push((task as { source: string }).source) };
+        const buffer = new AddFilesLptAdmissionBuffer(target, createHdrFbxAdmissionScore());
+        const tasks = files.map(source => ({ source, task: -1 }));
+        buffer.install();
+        for (const task of tasks) target.addTask(task);
+        buffer.flushAndRestore();
+        expect(tasks.map(task => admitted[task.task - 1])).toEqual(files);
+        return admitted;
+    }
+
+    it('preserves the prefix, all FBX ordering and the remaining tasks', () => {
+        const files = ['dir', 'a.chunk', 'a.effect', 'big.FBX', 'mid.fbx', 'tex.png', 'first.HDR', 'small.fbx', 'second.hdr'];
+        expect(replay(files)).toEqual(['dir', 'a.chunk', 'a.effect', 'big.FBX', 'first.HDR', 'mid.fbx', 'tex.png', 'small.fbx', 'second.hdr']);
+    });
+
+    it('leaves batches without both asset types in their original order', () => {
+        for (const files of [['a.png', 'a.hdr'], ['a.fbx', 'b.fbx', 'a.hdr.meta'], ['a.fbx.meta', 'a.png', 'b.hdr']]) {
+            expect(replay(files)).toEqual(files);
+        }
+    });
+});
 
 describe('addFilesLptAdmission (Wave 107)', () => {
     const envKey = 'COCOS_PERF_ADD_FILES_LPT_ADMISSION';

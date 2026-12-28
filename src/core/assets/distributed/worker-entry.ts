@@ -1,3 +1,5 @@
+import { InternalSources, isEarlyInternalDirectory, matchesInternalSources } from './early-internal-db';
+import { markStartup, flushStartup } from './startup-trace';
 import fs from 'fs-extra';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { create as createAssetDB, Asset } from '@cocos/asset-db';
@@ -6,7 +8,7 @@ import { map as assetDbGlobalMap } from '@cocos/asset-db/dist/libs/manager';
 import { GlobalPaths } from '../../../global';
 import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { LazyDiskPathMap, LazyDiskStats, LazyDiskUuidMap } from './lazy-disk-prescan';
-import { LazyUuidSourceIndexFile, LazyUuidIndexTargetInput, buildLazyUuidSourceIndexInWorker, writeLazyUuidSourceIndexAtomic } from './lazy-uuid-index';
+import { readNotifiedUuidIndex, resolveWorkerUuidMap, LazyUuidSourceIndexFile, LazyUuidIndexTargetInput, buildLazyUuidSourceIndexInWorker, writeLazyUuidSourceIndexAtomic } from './lazy-uuid-index';
 import { prepareWorkerInputMeta, prepareNodeIpcMeta, prepareNodeDataEntry } from './job-meta-transfer';
 import assetDBManager from '../manager/asset-db';
 import assetHandlerManager from '../manager/asset-handler';
@@ -26,6 +28,7 @@ const workerDbs = new Map<string, WorkerDB>();
 interface JobContext { depCalls: Array<{ method: string; args: unknown[] }>; events: Array<{ event: string; targetUuid: string | null }> }
 const jobContext = new AsyncLocalStorage<JobContext>();
 const tStart = Date.now();
+markStartup('entry');
 let bootDoneAt = 0;
 const workerTiming: {
     pid?: number;
@@ -36,6 +39,7 @@ const workerTiming: {
     execMs: number;
     serializeMs: number;
     setupMs: number;
+    firstJobEpochMs?: number;
     firstJobAtMs: number;
     lastJobAtMs: number;
     maxRssMb: number;
@@ -117,32 +121,32 @@ const lazyUuidIndexNotifyPromise = new Promise<string>((resolve) => {
 let lazyUuidIndexDataPromise: Promise<LazyUuidSourceIndexFile | null> | null = null;
 
 async function loadLazyUuidSourceIndex(): Promise<LazyUuidSourceIndexFile | null> {
-    if (lazyUuidIndexDataPromise) return lazyUuidIndexDataPromise;
-    lazyUuidIndexDataPromise = (async () => {
-        let timer: NodeJS.Timeout | null = null;
-        const timeoutP = new Promise<string>((resolve) => {
-            timer = setTimeout(() => {
-                resolve('');
-            }, 15000);
-            timer.unref();
-        });
-        const filePath = await Promise.race([lazyUuidIndexNotifyPromise, timeoutP]);
-        if (timer) clearTimeout(timer);
-        if (!filePath) {
-            console.warn('[lazy-uuid-index] lazy-uuid-index notify timed out after 15s, fallback without uuid index map');
-            return null;
-        }
-        try {
-            const raw = await fs.promises.readFile(filePath, 'utf8');
-            return JSON.parse(raw) as LazyUuidSourceIndexFile;
-        } catch (err) {
-            console.warn(`[lazy-uuid-index] failed to read uuid index file ${filePath}, fallback without it: ${(err as Error)?.message || String(err)}`);
-            return null;
-        }
-    })();
+    lazyUuidIndexDataPromise ??= readNotifiedUuidIndex(lazyUuidIndexNotifyPromise);
     return lazyUuidIndexDataPromise;
 }
 let lazyDiskBootLogged = false;
+
+// No cross-launch cache: a fork owns one init and one DB setup. If the optional
+// message never arrives, the regular snapshot (including timeout recovery) wins.
+let deliverInternal!: (sources: InternalSources) => void;
+const internalNotice = new Promise<InternalSources>(resolve => { deliverInternal = resolve; });
+let earlySources: InternalSources | undefined;
+
+function canStartInternalDirectory(db: WorkerDB): boolean {
+    const registration = assetHandlerManager.name2registerInfo.directory;
+    const handler = assetHandlerManager.name2handler.directory;
+    const importer = handler?.importer;
+    // Registration metadata alone is insufficient if an extension has already
+    // installed a same-name handler or replaced its import routine.
+    if (handler) {
+        const builtin = (require('../asset-handler/assets/directory') as typeof import('../asset-handler/assets/directory')).default;
+        if (handler !== builtin || !importer || 'before' in importer || 'after' in importer) return false;
+    } else if (assetHandlerManager.name2importer.directory) return false;
+    return Object.keys(assetDbGlobalMap)[0] === 'internal' && assetDbGlobalMap.internal === db
+        && registration?.pkgName === 'cocos-cli' && registration.internal
+        && !assetHandlerManager.importer2custom.directory?.length
+        && !db.eventNames().length;
+}
 
 async function prescanDbIndex(db: WorkerDB): Promise<void> {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -157,17 +161,25 @@ async function prescanDbIndex(db: WorkerDB): Promise<void> {
     if (isPerfSwitchEnabled('workerLazyDiskPrescan')) {
         const sources = metaFiles.map((metaPath) => metaPath.slice(0, -'.meta'.length));
         const dbName = String(db.options.name);
-        const indexData = await loadLazyUuidSourceIndex();
-        const dbUuidMap = indexData && indexData.dbs && indexData.dbs[dbName] ? indexData.dbs[dbName] : undefined;
-        if (!dbUuidMap) {
-            console.warn(`[lazy-uuid-index] prebuilt uuid index missing for db ${dbName}; uuid2asset resolves only via materialized or known entries`);
-        }
-        const uuidMap = new LazyDiskUuidMap(new Map<string, string>(dbUuidMap ? Object.entries(dbUuidMap) : []));
+        const full = loadLazyUuidSourceIndex();
+        const candidate = dbName === 'internal' && isPerfSwitchEnabled('uuidEarlyDb')
+            && !isPerfSwitchEnabled('workerPrescanOverlap') && canStartInternalDirectory(db)
+            ? await Promise.race([internalNotice, full.then(() => undefined)]) : undefined;
+        const early = candidate && matchesInternalSources(sources, candidate) ? candidate : undefined;
+        const dbUuidMap = early ?? await resolveWorkerUuidMap(await full, dbName, target);
+        const uuidMap = new LazyDiskUuidMap(new Map(Object.entries(dbUuidMap)));
         const pathMap = new LazyDiskPathMap(db, uuidMap, lazyDiskWorkerStats);
         uuidMap.bindPathMap(pathMap);
         pathMap.loadSources(sources);
         (db as unknown as { path2asset: unknown }).path2asset = pathMap;
         (db as unknown as { uuid2asset: unknown }).uuid2asset = uuidMap;
+        if (early) {
+            earlySources = early;
+            markStartup('early-db-ready', dbName);
+            process.send?.({ type: 'internal-ready' });
+            // Even when only internal exists, full ready must still follow the full gate.
+            await full;
+        }
         lazyDiskWorkerStats.sourceCount = (lazyDiskWorkerStats.sourceCount || 0) + sources.length;
         if (!lazyDiskBootLogged) {
             lazyDiskBootLogged = true;
@@ -243,6 +255,7 @@ async function bootWorker(payload: DistributedWorkerInitPayload): Promise<void> 
             const tEng0 = Date.now();
             await initEngine(payload.enginePath || GlobalPaths.enginePath, payload.projectPath, undefined, { readOnly: readOnlyBoot });
             workerTiming.engineMs = Date.now() - tEng0;
+            markStartup('engine-ready');
         };
         await Promise.all([runEngine(), runPrescan()]);
         if (payload.sharpConcurrency && payload.sharpConcurrency > 0) {
@@ -267,6 +280,7 @@ async function bootWorker(payload: DistributedWorkerInitPayload): Promise<void> 
     const tEng0 = Date.now();
     await initEngine(payload.enginePath || GlobalPaths.enginePath, payload.projectPath, undefined, { readOnly: readOnlyBoot });
     workerTiming.engineMs = Date.now() - tEng0;
+    markStartup('engine-ready');
     if (payload.sharpConcurrency && payload.sharpConcurrency > 0) {
         try {
             const sharpMod = await import('sharp');
@@ -334,6 +348,14 @@ async function handleJob(job: DistributedImportJob): Promise<DistributedImportRe
     const s0 = Date.now();
     const leanIpc = isPerfSwitchEnabled('distributedIpcLean');
     const asset = new Asset(job.source, prepareWorkerInputMeta(job.meta, leanIpc, isPerfSwitchEnabled('poolMetaIpcCloneSkip')) as never, db);
+    if (job.preparedPng) {
+        const { setPreparedPng } = await import('./png-stage');
+        setPreparedPng(asset, job.preparedPng);
+    }
+    if (job.hdrBake) {
+        const { setHdrBake } = await import('./hdr-early-bake');
+        setHdrBake(asset, job.hdrBake);
+    }
     asset.imported = job.imported;
     asset.invalid = job.invalid;
     asset.versionCode = job.versionCode;
@@ -348,12 +370,17 @@ async function handleJob(job: DistributedImportJob): Promise<DistributedImportRe
     }
 
     const j0 = Date.now();
+    if (isPerfSwitchEnabled('startupTrace')) markStartup('execute', job.id, job.dbName, job.importerName);
     workerTiming.setupMs += j0 - s0;
     const ctx: JobContext = { depCalls: [], events: [] };
-    if (workerTiming.firstJobAtMs < 0) workerTiming.firstJobAtMs = j0 - tStart;
+    if (workerTiming.firstJobAtMs < 0) {
+        workerTiming.firstJobAtMs = j0 - tStart;
+        workerTiming.firstJobEpochMs = j0;
+    }
     try {
         const dirtyResult = await jobContext.run(ctx, () => TASK_MAP.import.exec(db as never, asset as never, importer as never, job.dirty));
         const j1 = Date.now();
+        if (isPerfSwitchEnabled('startupTrace')) markStartup('done', job.id);
         const execDur = j1 - j0;
         asset.init = true;
         const root = serializeNode(asset, db);
@@ -506,18 +533,22 @@ async function runAndReply(job: DistributedImportJob): Promise<void> {
 let serialJobChain: Promise<void> = Promise.resolve();
 let workerPoolConcurrency = 1;
 
-process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPayload; job?: DistributedImportJob; path?: string; dbs?: DistributedWorkerInitPayload['dbs']; inputs?: LazyUuidIndexTargetInput[] }) => {
+process.on('message', (msg: { type: string; sources?: InternalSources; payload?: DistributedWorkerInitPayload; job?: DistributedImportJob; path?: string; dbs?: DistributedWorkerInitPayload['dbs']; inputs?: LazyUuidIndexTargetInput[] }) => {
     if (msg.type === 'get-timing') {
         try {
+            flushStartup();
             process.send?.({ type: 'timing-report', timing: { ...workerTiming, pid: process.pid } });
         } catch (err) {
             console.warn(`[distributed-import] failed to send timing-report: ${(err as Error)?.message || String(err)}`);
         }
         return;
     }
-    if (msg.type === 'prescan-snapshot') {
+    if (msg.type === 'early-internal' && msg.sources && isPerfSwitchEnabled('uuidEarlyDb')) {
+        deliverInternal(msg.sources);
+    } else if (msg.type === 'prescan-snapshot') {
         resolvePrescanSnapshot(msg.path || '');
     } else if (msg.type === 'lazy-uuid-index') {
+        markStartup('index-received');
         resolveLazyUuidIndexPath(msg.path || '');
     } else if (msg.type === 'build-lazy-uuid-index') {
         const outPath = msg.path || '';
@@ -577,6 +608,7 @@ process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPaylo
                 }
                 workerTiming.prescanMs = Date.now() - tPre0;
                 workerTiming.bootMs = Date.now() - tStart;
+                markStartup('ready');
                 process.send?.({ type: 'ready' });
             } catch (err) {
                 const error = err instanceof Error ? err : new Error(String(err));
@@ -589,23 +621,34 @@ process.on('message', (msg: { type: string; payload?: DistributedWorkerInitPaylo
         bootPayload = { ...msg.payload };
         bootPromise = bootWorker(msg.payload).then(async () => {
             if (!msg.payload?.deferDbSetup) {
+                markStartup('ready');
                 process.send?.({ type: 'ready' });
             }
         }).catch((error) => {
             process.send?.({ type: 'boot-error', error: error instanceof Error ? error.stack || error.message : String(error) });
         });
-    } else if (msg.type === 'job' && msg.job) {
+    } else if ((msg.type === 'job' || msg.type === 'early-directory') && msg.job) {
         const job = msg.job;
+        const early = msg.type === 'early-directory' && earlySources && isEarlyInternalDirectory(job, earlySources)
+            && canStartInternalDirectory(workerDbs.get('internal')!);
+        if (isPerfSwitchEnabled('startupTrace')) markStartup('received', job.id);
+        if (early) markStartup('early-db-dispatch', job.id);
+        else if (msg.type === 'early-directory') {
+            // The registration changed after acknowledgement. Fall back to
+            // the existing parent execution path without touching this asset.
+            process.send?.({ type: 'result', id: job.id, result: { ok: false, error: 'Early importer eligibility changed' } });
+            return;
+        }
         if (workerPoolConcurrency > 1) {
             void (async () => {
-                if (bootPromise) await bootPromise;
+                if (!early && bootPromise) await bootPromise;
                 await runAndReply(job);
             })().catch((error) => {
                 console.error(`[distributed-import] worker job ${job.id} unexpected failure: ${(error as Error)?.message || String(error)}`);
             });
         } else {
             serialJobChain = serialJobChain.then(async () => {
-                if (bootPromise) await bootPromise;
+                if (!early && bootPromise) await bootPromise;
                 await runAndReply(job);
             }).catch((error) => {
                 console.error(`[distributed-import] worker serial job chain error for job ${job.id}: ${(error as Error)?.message || String(error)}`);

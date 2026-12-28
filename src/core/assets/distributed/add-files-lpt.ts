@@ -4,6 +4,12 @@ export interface LptAdmissionTaskObject {
     source?: string;
     meta?: {
         importer?: string;
+        userData?: {
+            hasAlpha?: boolean;
+            fixAlphaTransparencyArtifacts?: boolean;
+            flipVertical?: boolean;
+            flipGreenChannel?: boolean;
+        };
     };
     task?: number;
 }
@@ -22,6 +28,27 @@ export interface FlushLptStats {
     count: number;
     scoreMs: number;
     totalMs: number;
+}
+
+/**
+ * 每个数据库独立按入队顺序打分。fbxImportFirst 已按大小排好模型，保留首个模型及前缀，
+ * 仅把后面的首份 HDR 提至该模型之后。通过任务回放调整，不改 AssetDB 的元数据插入顺序。
+ */
+export function createHdrFbxAdmissionScore(): (task: unknown) => number {
+    let seenFbx = false;
+    let promoted = false;
+    return (task) => {
+        const source = (task as LptAdmissionTaskObject | null)?.source;
+        if (!seenFbx) {
+            if (typeof source === 'string' && /\.fbx$/i.test(source)) seenFbx = true;
+            return 2;
+        }
+        if (!promoted && typeof source === 'string' && /\.hdr$/i.test(source)) {
+            promoted = true;
+            return 1;
+        }
+        return 0;
+    };
 }
 
 export function computeAddFilesLptScore(task: LptAdmissionTaskObject, sizeBytes: number, calibrated: boolean): number {
@@ -115,4 +142,20 @@ export class AddFilesLptAdmissionBuffer {
         this.finished = true;
         this.buffered.splice(0);
     }
+}
+
+/**
+ * Feed expensive unprepared RGBA images while there are still short jobs to
+ * fill other lanes. Keep the existing age policy once admitted to the pool.
+ */
+export function imageAdmissionScore(
+    task: LptAdmissionTaskObject, bytes: number, prepared: boolean,
+): number {
+    const base = computeAddFilesLptScore(task, bytes, true);
+    if (task.meta?.importer !== 'image' || !task.source || !/\.png$/i.test(task.source)) return base;
+    if (prepared) return 8 + Math.min(32, Math.max(0, bytes) / 131072);
+    const data = task.meta.userData;
+    // User metadata may be absent on first import. Treat it as a hint only.
+    return base + (data?.fixAlphaTransparencyArtifacts && data.hasAlpha !== false ? 55 : 0)
+        + (data?.flipVertical || data?.flipGreenChannel ? 30 : 0);
 }

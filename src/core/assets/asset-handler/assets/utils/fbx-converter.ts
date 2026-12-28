@@ -6,11 +6,13 @@ import fs, { pathExists } from 'fs-extra';
 import cp from 'child_process';
 import os from 'os';
 import { i18nTranslate, linkToAssetTarget } from '../../utils';
+import { fbxConversionCache } from './fbx-conversion-cache';
+import { verifyFbxWasm } from './fbx-wasm-integrity';
 import { runFbxWasmInWorker } from './fbx-wasm-pool';
 import { I18nKeys } from '../../../../../i18n/types/generated';
 
-interface FbxWasmStats { wasmRuns: number; wasmOk: number; wasmFallback: number; wasmTotalMs: number }
-const fbxWasmStats: FbxWasmStats = { wasmRuns: 0, wasmOk: 0, wasmFallback: 0, wasmTotalMs: 0 };
+interface FbxWasmStats { cacheHits: number; wasmRuns: number; wasmOk: number; wasmFallback: number; wasmTotalMs: number }
+const fbxWasmStats: FbxWasmStats = { cacheHits: 0, wasmRuns: 0, wasmOk: 0, wasmFallback: 0, wasmTotalMs: 0 };
 export function getFbxWasmStats(): FbxWasmStats { return { ...fbxWasmStats }; }
 
 export function isFbxMainOffloadActive(): boolean {
@@ -49,6 +51,7 @@ function resolveWasmConverter(): FbxWasmModule | null {
     for (const candidate of candidates) {
         try {
             const resolvedFile = require.resolve(candidate);
+            verifyFbxWasm(resolvedFile);
             const mod = require(resolvedFile);
             if (mod && typeof mod.convertFbxWithWasm === 'function') {
                 cachedWasmModule = mod as FbxWasmModule;
@@ -93,17 +96,22 @@ export function createFbxConverter(options: {
             if (isPerfSwitchEnabled('fbxWasmConverter') && !smartMaterialEnabled && unitConversion === 'geometry-level') {
                 const wasmMod = resolveWasmConverter();
                 if (wasmMod) {
+                    const convOptions = {
+                        source: asset.source,
+                        outputDir,
+                        preferLocalTimeSpan: options.preferLocalTimeSpan ?? true,
+                        unitConversion: 'geometry-level' as const,
+                        animationBakeRate: options.animationBakeRate ?? 0,
+                        matchMeshNames: options.matchMeshNames ?? true,
+                    };
+                    const cache = fbxConversionCache(cachedWasmModulePath, convOptions);
+                    if (cache?.restore()) {
+                        fbxWasmStats.cacheHits++;
+                        return true;
+                    }
                     fbxWasmStats.wasmRuns++;
                     const t0 = Date.now();
                     try {
-                        const convOptions = {
-                            source: asset.source,
-                            outputDir,
-                            preferLocalTimeSpan: options.preferLocalTimeSpan ?? true,
-                            unitConversion,
-                            animationBakeRate: options.animationBakeRate ?? 0,
-                            matchMeshNames: options.matchMeshNames ?? true,
-                        };
                         const wasmOk = (isPerfSwitchEnabled('fbxWasmWorkers') && cachedWasmModulePath)
                             ? await runFbxWasmInWorker(cachedWasmModulePath, convOptions)
                             : await wasmMod.convertFbxWithWasm(convOptions);
@@ -111,6 +119,7 @@ export function createFbxConverter(options: {
                         const outWasm = ps.join(outputDir, outFileName);
                         if (wasmOk && await pathExists(outWasm)) {
                             fbxWasmStats.wasmOk++;
+                            cache?.publish();
                             return true;
                         }
                         console.warn(`[fbx-wasm-conv] WASM converter returned incomplete output (ok=${wasmOk}), fallback to native for ${asset.source}`);

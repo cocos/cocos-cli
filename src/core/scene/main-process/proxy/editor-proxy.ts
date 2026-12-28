@@ -25,8 +25,12 @@ function convertEditorResult(dump: any, options?: IDumpConvertOptions): ISceneIn
 
 export const EditorProxy: IEditorProxy = {
     async open(params: IOpenOptions) {
+        const start = process.env.COLDSTART_SCENE_TIMING === '1' ? performance.now() : undefined;
         const result: any = await Rpc.getInstance().request('Editor', 'open', [params]);
-        return convertEditorResult(result);
+        const returned = start !== undefined ? performance.now() : 0;
+        const converted = convertEditorResult(result);
+        if (start !== undefined) console.log('[scene-rpc] proxy', 'open', start, returned, performance.now());
+        return converted;
     },
     close(params: ICloseOptions) {
         return Rpc.getInstance().request('Editor', 'close', [params]);
@@ -41,9 +45,13 @@ export const EditorProxy: IEditorProxy = {
         return Rpc.getInstance().request('Editor', 'create', [params]);
     },
     async queryCurrent() {
+        const start = process.env.COLDSTART_SCENE_TIMING === '1' ? performance.now() : undefined;
         const result: any = await Rpc.getInstance().request('Editor', 'queryCurrent');
+        const returned = start !== undefined ? performance.now() : 0;
         if (!result) return null;
-        return convertEditorResult(result);
+        const converted = convertEditorResult(result);
+        if (start !== undefined) console.log('[scene-rpc] proxy', 'queryCurrent', start, returned, performance.now());
+        return converted;
     },
     querySceneSerializedData() {
         return Rpc.getInstance().request('Editor', 'querySceneSerializedData');

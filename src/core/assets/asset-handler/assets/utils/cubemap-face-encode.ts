@@ -1,3 +1,4 @@
+import { importCache } from '../../../distributed/import-cas';
 import sharp, { FormatEnum } from 'sharp';
 
 export interface CubemapFacePngBuffers {
@@ -44,12 +45,25 @@ export interface PreparedBakedFace {
     faceImageData: Buffer;
 }
 
+// Cache only encoded PNG bytes. UUID binding, swap space and publication stay in the caller.
+async function cachedFaces(prefix: string, mode: string, encode: () => Promise<PreparedBakedFace[]>): Promise<PreparedBakedFace[]> {
+    if (!process.env.COCOS_PERF_CAS_DIR) return encode();
+    const inputs = Array.from({ length: 6 }, (_, i) => prefix + '_' + i + '.png');
+    const lookup = () => importCache('png', inputs, [mode, sharp.versions], 6);
+    const cache = lookup();
+    const hit = cache?.read();
+    if (hit) return hit.map(faceImageData => ({ width: faceImageData.readUInt32BE(16), faceImageData }));
+    const result = await encode();
+    if (cache && lookup()?.id === cache.id) cache.publish(result.map(face => face.faceImageData));
+    return result;
+}
+
 /**
  * 预先并行计算卷积图 6 个面的宽度与 PNG 数据；调用方随后按原 faces 顺序串行执行
  * saveMipmaps / mipmapLayout / swapSpace / createSubAsset 等副作用以保持插入顺序不变。
  */
 export async function prepareBakedFacesParallel(outWithoutExtname: string, faces: readonly string[]): Promise<PreparedBakedFace[]> {
-    return Promise.all(
+    return cachedFaces(outWithoutExtname, 'parallel-' + faces.length, () => Promise.all(
         faces.map(async (_face, i) => {
             const fileName = `${outWithoutExtname}_${i}.png`;
             const imageFace = sharp(fileName);
@@ -58,5 +72,45 @@ export async function prepareBakedFacesParallel(outWithoutExtname: string, faces
             const faceImageData = await imageFace.toFormat(sharp.format.png).toBuffer();
             return { width, faceImageData };
         }),
-    );
+    ));
+}
+
+/**
+ * Keep no more than two encodes live per cubemap. The 16 MiB budget applies to
+ * in-flight input views, not to Sharp's native allocations or retained outputs.
+ * Settle the sibling before rejecting so temporary files remain valid.
+ */
+async function encodeFaces<T>(bytesPerFace: number, encode: (i: number) => Promise<T>): Promise<T[]> {
+    const width = bytesPerFace <= 8 * 1024 * 1024 ? 2 : 1;
+    const result: T[] = [];
+    for (let start = 0; start < 6; start += width) {
+        const batch = await Promise.allSettled(Array.from({ length: width }, (_, i) => encode(start + i)));
+        for (const face of batch) {
+            if (face.status === 'rejected') throw face.reason;
+            result.push(face.value);
+        }
+    }
+    return result;
+}
+
+/** The producer has completed all writes. Preserve subarray offsets when borrowing its pixels. */
+export async function encodeProjectedFacesBounded(
+    faces: readonly { data: Uint8Array }[], size: number, format: keyof FormatEnum | undefined,
+): Promise<CubemapFacePngBuffers> {
+    if (faces.length !== 6) throw new Error('Failed to resolve equirectangular projection image.');
+    const [right, left, top, bottom, front, back] = await encodeFaces(size * size * 4, async (i) => {
+        const { buffer, byteOffset, byteLength } = faces[i].data;
+        return sharp(Buffer.from(buffer, byteOffset, byteLength), { raw: { width: size, height: size, channels: 4 } })
+            .toFormat(format || 'png').toBuffer();
+    });
+    return { right, left, top, bottom, front, back };
+}
+
+/** CMFT produces six PNG atlases. Use the encoded dimensions without a separate metadata call. */
+export async function prepareBakedFacesBounded(prefix: string): Promise<PreparedBakedFace[]> {
+    // Unknown dimensions for existing project mipmaps: admit just one native pipeline.
+    return cachedFaces(prefix, 'bounded', () => encodeFaces(Infinity, async (i) => {
+        const { data, info } = await sharp(`${prefix}_${i}.png`).toFormat(sharp.format.png).toBuffer({ resolveWithObject: true });
+        return { width: info.width, faceImageData: data };
+    }));
 }

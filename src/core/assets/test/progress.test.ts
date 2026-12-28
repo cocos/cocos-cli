@@ -1,7 +1,8 @@
 'use strict';
 
 import { assetManager, assetDBManager } from '..';
-import { IAsset } from '../@types/private';
+import assetHandlerManager from '../manager/asset-handler';
+import { IAsset, IAssetInfo } from '../@types/private';
 
 const ENABLE_LOG = false;
 
@@ -143,6 +144,49 @@ describe('测试资源进度事件 (progress)', () => {
         log(`[progress.test] 状态: ${emitRecords[0].state}`);
         expect(emitRecords[0].state).toBe('failed');
         log('[progress.test] ✓ 验证通过: 状态为 failed（因 invalid）');
+    });
+
+    it.each([
+        ['_onAssetAdded', 'asset-add', 'onAssetAdded'],
+        ['_onAssetChanged', 'asset-change', 'onAssetChanged'],
+    ] as const)('%s 查询不到资源时保留内部事件，恢复后只转发有效信息', async (handler, raw, event) => {
+        assetDBManager.ready = true;
+        const asset = { url: 'db://assets/test.png', uuid: 'test-id' } as IAsset;
+        const info = { uuid: asset.uuid, url: asset.url } as IAssetInfo;
+        const query = jest.spyOn(assetManager, 'queryAssetInfo').mockReturnValueOnce(null).mockReturnValueOnce(info);
+        const internal = jest.fn();
+        const notify = jest.fn();
+        assetManager.on(raw, internal);
+        const unsubscribe = assetManager[event](notify);
+        try {
+            await manager[handler](asset);
+            expect(internal).toHaveBeenCalledWith(asset);
+            expect(notify).not.toHaveBeenCalled();
+            await manager[handler](asset);
+            expect(notify).toHaveBeenCalledTimes(1);
+            expect(notify).toHaveBeenCalledWith(info);
+            expect(emitRecords).toHaveLength(0);
+        } finally {
+            unsubscribe();
+            assetManager.removeListener(raw, internal);
+            query.mockRestore();
+        }
+    });
+
+    it('删除缺少 UUID 的资源时仍执行销毁，不发送空快照', async () => {
+        assetDBManager.ready = true;
+        const asset = { url: 'db://assets/deleted.png' } as IAsset;
+        const destroy = jest.spyOn(assetHandlerManager, 'destroyAsset').mockResolvedValue(undefined);
+        const notify = jest.fn();
+        const unsubscribe = assetManager.onAssetRemoved(notify);
+        try {
+            await manager._onAssetDeleted(asset);
+            expect(destroy).toHaveBeenCalledWith(asset);
+            expect(notify).not.toHaveBeenCalled();
+        } finally {
+            unsubscribe();
+            destroy.mockRestore();
+        }
     });
 
     it('当 assetDBManager 已经 ready 时，不应抛出 progress 事件，而是普通变动事件', () => {

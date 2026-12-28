@@ -17,6 +17,8 @@ export interface DistributedWorkerInitPayload {
 }
 
 export interface DistributedImportJob {
+    preparedPng?: import('./png-stage').PreparedPng;
+    hdrBake?: import('./hdr-early-bake').HdrBake;
     id: number;
     dbName: string;
     source: string;
@@ -54,6 +56,7 @@ export interface WorkerTimingSnapshot {
     execMs: number;
     serializeMs: number;
     setupMs: number;
+    firstJobEpochMs?: number;
     firstJobAtMs: number;
     lastJobAtMs: number;
     maxRssMb: number;

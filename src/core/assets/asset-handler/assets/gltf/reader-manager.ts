@@ -1,3 +1,5 @@
+import { PendingReaders } from './pending-readers';
+import { modelEnd, modelStart } from '../utils/model-profile';
 import { Asset } from '@cocos/asset-db';
 import { GltfpackOptions, GlTFUserData, MeshOptimizerOption } from '../../../@types/userDatas';
 import { i18nTranslate, linkToAssetTarget } from '../../utils';
@@ -17,6 +19,7 @@ import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 
 class GlTfReaderManager {
     private _map = new Map<string, GltfConverter>();
+    private _pending = new PendingReaders<Asset, Awaited<ReturnType<typeof createGlTfReader>>>();
 
     /**
      *
@@ -26,9 +29,13 @@ class GlTfReaderManager {
     public async getOrCreate(asset: Asset, importVersion: string, injectBufferDependencies = false) {
         let result = this._map.get(asset.uuid);
         if (!result) {
-            const { converter, referencedBufferFiles } = await createGlTfReader(asset, importVersion);
+            const coalesce = isPerfSwitchEnabled('gltfReaderCoalesce');
+            const { converter, referencedBufferFiles } = coalesce
+                ? await this._pending.request(asset, importVersion, () => createGlTfReader(asset, importVersion),
+                    reader => this._map.set(asset.uuid, reader.converter))
+                : await createGlTfReader(asset, importVersion);
             result = converter;
-            this._map.set(asset.uuid, result);
+            if (!coalesce) this._map.set(asset.uuid, result);
             if (injectBufferDependencies) {
                 for (const referencedBufferFile of referencedBufferFiles) {
                     asset.depend(referencedBufferFile);
@@ -39,6 +46,7 @@ class GlTfReaderManager {
     }
 
     public delete(asset: Asset) {
+        this._pending.delete(asset);
         this._map.delete(asset.uuid);
     }
 }
@@ -276,7 +284,9 @@ async function createGlTfReader(asset: Asset, importVersion: string) {
         getFileFun = getGltfFilePath;
     }
 
+    const prepStart = modelStart();
     const glTfFilePath: string = await getFileFun(asset, importVersion);
+    modelEnd(prepStart, 'prepare', asset.source, undefined, { file: glTfFilePath, version: importVersion });
 
     const isConvertedGlTf = glTfFilePath !== asset.source; // TODO: Better solution?
 
@@ -288,7 +298,10 @@ async function createGlTfReader(asset: Asset, importVersion: string) {
     }
 
     // Create.
+    const parseStart = modelStart();
     const { glTF, buffers } = await readGltf(glTfFilePath);
+    modelEnd(parseStart, 'parse', asset.source);
+    const buffersStart = modelStart();
 
     const referencedBufferFiles: string[] = [];
     const loadedBuffers = await Promise.all(
@@ -449,6 +462,10 @@ async function createGlTfReader(asset: Asset, importVersion: string) {
         }
     };
 
+    if (buffersStart !== undefined) {
+        modelEnd(buffersStart, 'buffers', asset.source, loadedBuffers.reduce((n, b) => n + b.byteLength, 0));
+    }
+    const converterStart = modelStart();
     const converter = new GltfConverter(glTF, loadedBuffers, glTfFilePath, {
         logger,
         userData: asset.userData as GlTFUserData,
@@ -456,5 +473,6 @@ async function createGlTfReader(asset: Asset, importVersion: string) {
         generateLightmapUVNode: (asset.userData as GlTFUserData)?.generateLightmapUVNode ?? false,
     });
 
+    modelEnd(converterStart, 'converter', asset.source);
     return { converter, referencedBufferFiles };
 }

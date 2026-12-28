@@ -401,6 +401,10 @@ async function main() {
         const cDst = path.join(nmDst, ...String(cPkg.name || crate).split('/'));
         fs.mkdirSync(cDst, { recursive: true });
         const mainFile = cPkg.main || 'index.cjs';
+        if (crate === 'fbx-gltf-conv-wasm') {
+            const { verifyFbxWasm } = require('../src/core/assets/asset-handler/assets/utils/fbx-wasm-integrity');
+            verifyFbxWasm(path.join(crateSrc, mainFile));
+        }
         fs.copyFileSync(path.join(crateSrc, mainFile), path.join(cDst, mainFile));
         fs.copyFileSync(path.join(crateSrc, 'package.json'), path.join(cDst, 'package.json'));
         const distDir = path.join(crateSrc, 'dist');

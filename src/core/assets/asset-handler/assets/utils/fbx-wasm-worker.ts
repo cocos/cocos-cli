@@ -9,6 +9,7 @@ export interface FbxWasmWorkerOptions {
 }
 
 interface FbxWasmWorkerJob {
+    profile?: boolean;
     id: number;
     options: FbxWasmWorkerOptions;
 }
@@ -40,7 +41,17 @@ function main(): void {
             if (!converter) {
                 converter = loadConverter(modulePath);
             }
+            const cpu = (process as NodeJS.Process & { threadCpuUsage?: (start?: NodeJS.CpuUsage) => NodeJS.CpuUsage }).threadCpuUsage;
+            const before = job.profile ? cpu?.() : undefined;
+            const start = job.profile ? performance.now() : 0;
             const ok = converter.convertFbxWithWasm(job.options);
+            if (job.profile) {
+                const workerMs = performance.now() - start;
+                const usage = before && cpu?.(before);
+                port.postMessage({ id: job.id, ok: Boolean(ok), workerMs,
+                    cpuUs: usage ? usage.user + usage.system : undefined, error: ok ? undefined : 'WASM converter returned falsy result' });
+                return;
+            }
             port.postMessage({ id: job.id, ok: Boolean(ok), error: ok ? undefined : 'WASM converter returned falsy result' });
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);

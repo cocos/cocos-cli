@@ -37,7 +37,8 @@ describe('fbxPreconvertThenDistribute switch, small preconvert pool and worker r
     const legacyKey = 'COCOS_PERF_DISTRIBUTED_IMPORT';
     const offloadKey = 'COCOS_PERF_FBX_MAIN_OFFLOAD';
     const workerEnvKey = 'COCOS_DISTRIBUTED_IMPORT_WORKER';
-    const keys = [envKey, concKey, fastKey, legacyKey, offloadKey, workerEnvKey];
+    const pipelineKey = 'COCOS_PERF_FBX_META_PIPELINE';
+    const keys = [pipelineKey, envKey, concKey, fastKey, legacyKey, offloadKey, workerEnvKey];
     let saved: Record<string, string | undefined> = {};
     let tmpDirs: string[] = [];
 
@@ -176,6 +177,37 @@ describe('fbxPreconvertThenDistribute switch, small preconvert pool and worker r
         for (const call of mockPreConvert.mock.calls) {
             expect(call[1]).toBe(db);
         }
+    });
+
+    it('pipelines small FBX without releasing a blocked source or repeating the pre-start', async () => {
+        process.env[pipelineKey] = '1';
+        process.env[concKey] = '2';
+        const dir = makeTmp();
+        const slow = writeFbx(dir, 'slow.fbx', 300, 'slow');
+        const fast = writeFbx(dir, 'fast.fbx', 200, 'fast');
+        const legacy = writeFbx(dir, 'legacy.fbx', 100, 'legacy', true);
+        const db = fakeDb(dir, makeTmp());
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const extra: typeof import('fs-extra') = jest.requireActual('fs-extra');
+        const original = extra.readJson;
+        jest.spyOn(extra, 'readJson').mockImplementationOnce(async () => {
+            await gate;
+            return original(slow + '.meta');
+        });
+        startSmallFbxPreconvertIfEnabled(db as never);
+        startSmallFbxPreconvertIfEnabled(db as never);
+        let slowReady = false;
+        const done = getSmallFbxPreconvertPromise(slow)!.then(() => { slowReady = true; });
+        try {
+            await Promise.all([getSmallFbxPreconvertPromise(fast), getSmallFbxPreconvertPromise(legacy)]);
+            expect(slowReady).toBe(false);
+            expect(mockPreConvert.mock.calls.map(call => call[0].uuid)).toEqual(['fast']);
+        } finally {
+            release();
+            await done;
+        }
+        expect(mockPreConvert.mock.calls.map(call => call[0].uuid)).toEqual(['fast', 'slow']);
     });
 
     it('isFbxMainOffloadActive disables nested offload only inside distributed import worker', () => {

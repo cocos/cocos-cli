@@ -1,6 +1,6 @@
 import { isPerfSwitchEnabled, refreshPerfSwitchCache } from '../../base/perf-switches';
 import { disposeShaderTypeCheckPool, getShaderTypeCheckPoolStats } from '../effect-compiler/shader-type-check-pool';
-import { resetEffectBuildTurnGateForTest, runSyncInIsolatedTurn } from '../effect-compiler/effect-build-turn-gate';
+import { resetEffectBuildTurnGateForTest, runSyncInIsolatedTurn, shouldYieldEffectBuild } from '../effect-compiler/effect-build-turn-gate';
 
 jest.mock('../effect-compiler/offline-mappings', () => {
     const typeMap: Record<string | number, string | number> = {};
@@ -120,19 +120,24 @@ describe('effectBuildTurnYield (Wave 103)', () => {
         resetEffectBuildTurnGateForTest();
     });
 
-    it('defaults to disabled and respects explicit 0/1 and falsy strings', () => {
+    it('limits the platform default to startup and respects explicit overrides', () => {
         delete process.env[key];
         refreshPerfSwitchCache();
-        expect(isPerfSwitchEnabled('effectBuildTurnYield')).toBe(false);
+        const platformDefault = process.platform === 'darwin' && process.arch === 'arm64';
+        expect(isPerfSwitchEnabled('effectBuildTurnYield')).toBe(platformDefault);
+        expect(shouldYieldEffectBuild(true)).toBe(platformDefault);
+        expect(shouldYieldEffectBuild(false)).toBe(false);
         for (const v of ['0', 'false', 'off', 'no']) {
             process.env[key] = v;
             refreshPerfSwitchCache();
-            expect(isPerfSwitchEnabled('effectBuildTurnYield')).toBe(false);
+            expect(shouldYieldEffectBuild(true)).toBe(false);
+            expect(shouldYieldEffectBuild(false)).toBe(false);
         }
         for (const v of ['1', 'true', 'on', 'yes']) {
             process.env[key] = v;
             refreshPerfSwitchCache();
-            expect(isPerfSwitchEnabled('effectBuildTurnYield')).toBe(true);
+            expect(shouldYieldEffectBuild(true)).toBe(true);
+            expect(shouldYieldEffectBuild(false)).toBe(true);
         }
     });
 

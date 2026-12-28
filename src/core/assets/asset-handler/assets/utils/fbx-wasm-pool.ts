@@ -1,3 +1,4 @@
+import { modelStart, modelEnd } from './model-profile';
 import { Worker } from 'node:worker_threads';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,8 @@ import { existsSync } from 'node:fs';
 import type { FbxWasmWorkerOptions } from './fbx-wasm-worker';
 
 interface QueuedJob {
+    queuedAt?: number;
+    sentAt?: number;
     id: number;
     options: FbxWasmWorkerOptions;
     resolve: (value: boolean) => void;
@@ -19,6 +22,8 @@ interface PoolSlot {
 }
 
 interface WorkerReply {
+    workerMs?: number;
+    cpuUs?: number;
     id: number;
     ok: boolean;
     error?: string;
@@ -64,6 +69,13 @@ export class FbxWasmWorkerPool {
             }
             slot.current = null;
             slot.busy = false;
+            if (job.sentAt !== undefined && job.queuedAt !== undefined) {
+                const { source, outputDir: _outputDir, ...options } = job.options;
+                modelEnd(job.sentAt, 'wasmRoundTrip', source, undefined, {
+                    queueMs: job.sentAt - job.queuedAt, workerMs: msg.workerMs, cpuUs: msg.cpuUs,
+                    id: job.id, ok: msg.ok, options,
+                });
+            }
             if (msg.ok) {
                 job.resolve(true);
             } else {
@@ -122,7 +134,8 @@ export class FbxWasmWorkerPool {
             slot.busy = true;
             slot.current = job;
             slot.worker.ref();
-            slot.worker.postMessage({ id: job.id, options: job.options });
+            job.sentAt = modelStart();
+            slot.worker.postMessage({ id: job.id, options: job.options, profile: job.sentAt !== undefined });
         }
         for (const slot of this.slots) {
             if (!slot.busy) slot.worker.unref();
@@ -134,7 +147,7 @@ export class FbxWasmWorkerPool {
             return Promise.reject(new Error('[fbx-wasm-pool] pool is closed'));
         }
         return new Promise<boolean>((resolve, reject) => {
-            this.queue.push({ id: this.nextJobId++, options, resolve, reject });
+            this.queue.push({ id: this.nextJobId++, options, resolve, reject, queuedAt: modelStart() });
             this.drain();
         });
     }

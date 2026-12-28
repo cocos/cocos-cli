@@ -15,7 +15,15 @@ import { noteFsDirEntryCacheCreated } from '@cocos/asset-db';
 
 installWasmPngFilter();
 
-export async function convertTGA(data: Buffer): Promise<{ extName: string; data: Buffer }> {
+export interface ConvertedTga {
+    extName: string;
+    data: Buffer;
+    rgba?: Buffer;
+}
+
+export async function convertTGA(
+    data: Buffer, retainPixels = false, tick?: (stage: string) => void,
+): Promise<ConvertedTga> {
     const tga = new TGA() as unknown as {
         load(buf: Buffer): void;
         header: { width: number; height: number };
@@ -25,19 +33,27 @@ export async function convertTGA(data: Buffer): Promise<{ extName: string; data:
     const width = tga.header.width;
     const height = tga.header.height;
     const imageData = tga.getImageData({ width, height, data: new Uint8ClampedArray(width * height * 4) });
+    tick?.('tga-decode');
+    // Keep a bounded view of the lossless PNG input only during this import.
+    const rgba = retainPixels && imageData.data.byteLength <= 16 * 1024 * 1024
+        ? Buffer.from(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength)
+        : undefined;
     if (isPerfSwitchEnabled('sharpTgaEncode')) {
         try {
             const pngData = await Sharp(Buffer.from(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength), {
                 raw: { width, height, channels: 4 },
             }).png({ compressionLevel: 1, adaptiveFiltering: false }).toBuffer();
-            return { extName: '.png', data: pngData };
+            tick?.('tga-encode');
+            return rgba ? { extName: '.png', data: pngData, rgba } : { extName: '.png', data: pngData };
         } catch (err) {
             console.warn(`[sharp-tga] sharp PNG encode failed, falling back to pngjs: ${(err as Error)?.message || err}`);
         }
     }
     const png = new PNG({ width: imageData.width, height: imageData.height });
     png.data = Buffer.from(imageData.data);
-    return await savePNGObject(png);
+    const result = await savePNGObject(png);
+    tick?.('tga-encode');
+    return rgba ? { ...result, rgba } : result;
 }
 
 export async function convertImageToHDR(file: string, uuid: string, temp: string) {

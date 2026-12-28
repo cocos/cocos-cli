@@ -157,6 +157,10 @@ export class RpcProxy implements SceneRpcClient {
         }
 
         const [args, options] = rest;
+        if (module === 'Editor' && (String(method) === 'open' || String(method) === 'queryCurrent')
+            && process.env.COLDSTART_SCENE_TIMING === '1') {
+            console.log('[scene-rpc] route', method, this.sharedSession ? 'session' : 'provider', performance.now());
+        }
         return (this.sharedSession ?? provider).request(
             String(module),
             String(method),

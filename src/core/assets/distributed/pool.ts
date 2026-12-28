@@ -1,3 +1,5 @@
+import { InternalSources, isEarlyInternalDirectory } from './early-internal-db';
+import { markStartup } from './startup-trace';
 import { ChildProcess, fork } from 'node:child_process';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
@@ -26,6 +28,7 @@ interface WorkerSlot {
     active: Map<number, ActiveJob>;
     broken: boolean;
     bootReady?: boolean;
+    internalReady?: boolean;
 }
 
 const JOB_TIMEOUT_MS = 240000;
@@ -46,6 +49,8 @@ export function getSerialPipelineInflightDepth(raw: string | undefined = process
 export class DistributedImportPool {
     private slots: WorkerSlot[] = [];
     private queue: PendingJob[] = [];
+    private internalSources?: InternalSources;
+    private earlyWindow?: NodeJS.Timeout;
     private pumpCursor = 0;
     private nextQueueSeq = 1;
     private agingDispatchCount = 0;
@@ -88,7 +93,10 @@ export class DistributedImportPool {
             };
             slot.ready = new Promise<void>((resolve, reject) => {
                 child.on('message', (msg: { type?: string; id?: number; error?: string; result?: DistributedImportResult; path?: string; ms?: number }) => {
-                    if (msg.type === 'ready') {
+                    if (msg.type === 'internal-ready' && this.earlyWindow && this.internalSources) {
+                        slot.internalReady = true;
+                        this.pump();
+                    } else if (msg.type === 'ready') {
                         slot.bootReady = true;
                         resolve();
                         this.pump();
@@ -100,6 +108,7 @@ export class DistributedImportPool {
                             console.warn(`[distributed-import] worker ${slot.index} boot failed: ${msg.error}`);
                             reject(err);
                             this.failSlotActive(slot, err);
+                            this.failAllIfExhausted(err);
                         }
                     } else if (msg.type === 'result' && typeof msg.id === 'number') {
                         const active = slot.active.get(msg.id);
@@ -156,12 +165,44 @@ export class DistributedImportPool {
         }
     }
 
+    /**
+     * A one-shot gate for local Effect imports only. Index publication and worker
+     * dispatch never wait on it. A late or broken child must not stall AssetDB.
+     */
+    createEffectBootGate(): () => Promise<void> {
+        const pending = this.slots.filter(slot => !slot.broken && !slot.bootReady);
+        let gate: Promise<void> | undefined;
+        return () => {
+            if (gate) return gate;
+            const workers = pending.filter(slot => !slot.broken && !slot.bootReady);
+            if (workers.length === 0) {
+                gate = Promise.resolve();
+                return gate;
+            }
+            const started = Date.now();
+            gate = new Promise<void>((resolve) => {
+                let completed = false;
+                const finish = (reason: string) => {
+                    if (completed) return;
+                    completed = true;
+                    clearTimeout(timer);
+                    console.log(`[effect-worker-ready] ${reason} waitMs=${Date.now() - started} workers=${workers.length}`);
+                    resolve();
+                };
+                const timer = setTimeout(() => finish('timeout'), 650);
+                Promise.all(workers.map(slot => slot.ready)).then(() => finish('ready'), () => finish('boot-error'));
+            });
+            return gate;
+        };
+    }
+
     runJob(job: DistributedImportJob): Promise<DistributedImportResult> {
         if (this.slots.every(s => s.broken)) {
             return Promise.reject(new Error('No healthy distributed import workers available'));
         }
         return new Promise<DistributedImportResult>((resolve, reject) => {
             const now = Date.now();
+            if (isPerfSwitchEnabled('startupTrace')) markStartup('queue', job.id, job.dbName);
             const item: PendingJob = { job, resolve, reject, seq: this.nextQueueSeq++, enqueuedAt: now };
             if (isPerfSwitchEnabled('poolAging')) {
                 this.queue.push(item);
@@ -201,6 +242,26 @@ export class DistributedImportPool {
         return isPerfSwitchEnabled('fastDistributedSerialPipeline') ? getSerialPipelineInflightDepth() : this.maxInFlightPerWorker;
     }
 
+    /** One pool owns exactly one launch. Never let an unresolved partial notification block the full gate. */
+    beginEarlyInternal(): (name: string, map: Record<string, string>) => void {
+        this.earlyWindow = setTimeout(() => this.endEarlyInternal(), 15000);
+        this.earlyWindow.unref();
+        return (name, map) => {
+            if (name !== 'internal' || !this.earlyWindow || this.internalSources) return;
+            this.internalSources = Object.freeze({ ...map });
+            markStartup('early-db-publish', name);
+            this.sendControlToAll({ type: 'early-internal', sources: this.internalSources });
+        };
+    }
+
+    endEarlyInternal(): void {
+        if (!this.earlyWindow) return;
+        clearTimeout(this.earlyWindow);
+        this.earlyWindow = undefined;
+        this.internalSources = undefined;
+        this.pump();
+    }
+
     private pump(): void {
         const maxInFlight = this.effectiveMaxInFlight();
         if (isPerfSwitchEnabled('distributedIpcLean')) {
@@ -224,7 +285,17 @@ export class DistributedImportPool {
             if (slot.broken) continue;
             while (slot.active.size < maxInFlight && this.queue.length > 0) {
                 let next: PendingJob;
-                if (useAging) {
+                if (this.earlyWindow && !slot.bootReady) {
+                    // Reserving a slot for an unready DB would head-of-line block all early jobs.
+                    const sources = this.internalSources;
+                    if (!slot.internalReady || !sources) break;
+                    const pick = this.queue.findIndex(item => isEarlyInternalDirectory(item.job, sources));
+                    if (pick < 0) break;
+                    next = this.queue.splice(pick, 1)[0];
+                    this.sendToSlot(slot, next, true);
+                    this.pumpCursor = (idx + 1) % n;
+                    continue;
+                } else if (useAging) {
                     const now = Date.now();
                     const pick = pickAgingQueueIndex(this.queue, now, agingFactor);
                     next = this.queue.splice(pick, 1)[0];
@@ -240,7 +311,7 @@ export class DistributedImportPool {
         }
     }
 
-    private sendToSlot(slot: WorkerSlot, pending: PendingJob): void {
+    private sendToSlot(slot: WorkerSlot, pending: PendingJob, early = false): void {
         const timer = setTimeout(() => {
             const active = slot.active.get(pending.job.id);
             if (active) {
@@ -256,7 +327,8 @@ export class DistributedImportPool {
                 throw new Error('Assigned worker is broken');
             }
             active.sentAt = Date.now();
-            slot.child.send({ type: 'job', job: pending.job }, (err) => {
+            if (isPerfSwitchEnabled('startupTrace')) markStartup('send', pending.job.id, slot.child.pid);
+            slot.child.send({ type: early ? 'early-directory' : 'job', job: pending.job }, (err) => {
                 if (err) {
                     clearTimeout(timer);
                     if (slot.active.delete(pending.job.id)) {
@@ -271,7 +343,7 @@ export class DistributedImportPool {
             this.failSlotActive(slot, error instanceof Error ? error : new Error(String(error)));
             this.failAllIfExhausted(error instanceof Error ? error : new Error(String(error)));
         };
-        if ((isPerfSwitchEnabled('distributedIpcLean') || isPerfSwitchEnabled('fastDistributedSerialPipeline')) && slot.bootReady) {
+        if (early || ((isPerfSwitchEnabled('distributedIpcLean') || isPerfSwitchEnabled('fastDistributedSerialPipeline')) && slot.bootReady)) {
             if (isPerfSwitchEnabled('distributedIpcLean')) this.leanSyncDispatchCount++;
             try {
                 doSend();
@@ -384,6 +456,7 @@ export class DistributedImportPool {
     async dispose(): Promise<void> {
         const slots = this.slots;
         this.slots = [];
+        this.endEarlyInternal();
         if (isPerfSwitchEnabled('poolAging')) {
             console.log('[pool-aging] ' + JSON.stringify({ dispatched: this.agingDispatchCount, maxWaitMs: this.agingMaxWaitMs, remainingQueued: this.queue.length }));
         }

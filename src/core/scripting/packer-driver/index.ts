@@ -3,7 +3,7 @@ import ps from 'path';
 import fs from 'fs-extra';
 import { fileURLToPath, pathToFileURL, URL } from 'url';
 import { performance } from 'perf_hooks';
-import { makePrerequisiteImportsMod, makeTentativePrerequisiteImports, prerequisiteImportsModURL } from './prerequisite-imports';
+import { makePrerequisiteImportsMod, makeTentativePrerequisiteImports, prerequisiteImportsModURL, orderPrerequisiteImports } from './prerequisite-imports';
 import { editorBrowserslistQuery } from '@cocos/lib-programming/dist/utils';
 import { StatsQuery } from '../../engine/stats-query';
 import { asserts } from '../utils/asserts';
@@ -58,7 +58,7 @@ import { eventEmitter, compilationState } from '../event-emitter';
 import { DBInfo } from '../@types/config-export';
 import path from 'path';
 
-const VERSION = '20';
+const VERSION = '21';
 
 const featureUnitModulePrefix = 'cce:/internal/x/cc-fu/';
 
@@ -1267,8 +1267,7 @@ class PackTarget {
     private _userImportMap: ImportMapWithURL | undefined;
 
     private async _getPrerequisiteAssetModsWithFilter() {
-        const prerequisiteAssetMods = Array.from(this._prerequisiteAssetMods).sort();
-        return prerequisiteAssetMods;
+        return orderPrerequisiteImports(this._prerequisiteAssetMods, this._dbInfos);
     }
 
     private _ensureIdle() {

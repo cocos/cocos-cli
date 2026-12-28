@@ -1,3 +1,6 @@
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
+import { meshWriteBuffer } from '../utils/model-layout';
+import { modelEnd, modelStart } from '../utils/model-profile';
 import { Asset, VirtualAsset, noteFsDirEntryCacheCreated } from '@cocos/asset-db';
 import { glTfReaderManager } from './reader-manager';
 import { getDependUUIDList } from '../../utils';
@@ -179,12 +182,20 @@ export const GltfMeshHandler: AssetHandler = {
             if (mesh.data.byteLength !== 0) {
                 // Do not create an empty file for empty binary data
                 mesh._setRawAsset('.bin');
-                await asset.saveToLibrary('.bin', Buffer.from(mesh.data));
+                const writeStart = modelStart();
+                // The worker owns this mesh until the write resolves. Do not lend data to host providers.
+                const borrow = process.env.COCOS_DISTRIBUTED_IMPORT_WORKER === '1' && isPerfSwitchEnabled('meshWriteView');
+                await asset.saveToLibrary('.bin', meshWriteBuffer(mesh.data, borrow));
+                modelEnd(writeStart, 'meshBinWrite', asset.parent.source, mesh.data.byteLength);
             }
 
             // Save the mesh asset into library
+            const serializeStart = modelStart();
             const serializeJSON = EditorExtends.serialize(mesh);
+            modelEnd(serializeStart, 'meshSerialize', asset.parent.source);
+            const saveStart = modelStart();
             await asset.saveToLibrary('.json', serializeJSON);
+            modelEnd(saveStart, 'meshJsonWrite', asset.parent.source);
 
             const depends = getDependUUIDList(serializeJSON);
             asset.setData('depends', depends);

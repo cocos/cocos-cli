@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isPerfSwitchEnabled, refreshPerfSwitchCache } from '../../base/perf-switches';
 
-jest.mock('@cocos/asset-db', () => ({ Asset: class {}, AssetDB: class {}, forEach: jest.fn() }), { virtual: true });
+jest.mock('@cocos/asset-db', () => ({ Asset: class {}, AssetDB: class {}, forEach: jest.fn() }));
 jest.mock('cc', () => ({ EffectAsset: class {} }), { virtual: true });
 jest.mock('cc/editor/custom-pipeline', () => {
     const log: string[] = [];
@@ -44,8 +44,9 @@ jest.mock('cc/editor/custom-pipeline', () => {
 }, { virtual: true });
 jest.mock('../effect-compiler', () => ({ buildEffect: jest.fn(), buildEffectWithLinkPool: jest.fn(), options: {}, addChunk: jest.fn() }));
 jest.mock('../asset-handler/utils', () => ({ getDependUUIDList: jest.fn(), openCode: jest.fn() }));
-jest.mock('../asset-config', () => ({ __esModule: true, default: { data: { tempRoot: '/tmp/mock-effect-temp' } } }), { virtual: true });
+jest.mock('../asset-config', () => ({ __esModule: true, default: { data: { tempRoot: '/tmp/mock-effect-temp' } } }));
 
+import { compareDatabaseNames } from '../manager/database-priority';
 import { buildCustomLayout } from '../asset-handler/assets/effect';
 
 const switchKey = 'COCOS_PERF_EFFECT_LAYOUT_REUSE';
@@ -100,6 +101,29 @@ describe('effectLayoutReuse single-pass effect deserialize reuse in buildCustomL
         }
     });
 
+    it('consumes concurrent reads in order and reports the earliest failed input', async () => {
+        const key = 'COCOS_PERF_EFFECT_READ_AHEAD';
+        const previous = process.env[key];
+        try {
+            process.env[key] = '1';
+            process.env[switchKey] = '1';
+            refreshPerfSwitchCache();
+            const { assets } = makeFixtures(6);
+            readJsonSpy.mockImplementationOnce(() => Promise.resolve({ id: 0 }))
+                .mockImplementationOnce(async () => {
+                    await new Promise(resolve => setTimeout(resolve, 5));
+                    throw new Error('first input');
+                })
+                .mockRejectedValueOnce(new Error('later input'));
+            await expect(buildCustomLayout(assets, {} as never)).rejects.toThrow('first input');
+            expect(readJsonSpy).toHaveBeenCalledTimes(4);
+            expect(mockCP.__log).toEqual(['merge:0']);
+        } finally {
+            if (previous === undefined) delete process.env[key];
+            else process.env[key] = previous;
+        }
+    });
+
     it('ON reads and deserializes each effect exactly once, preserving merge -> newLGInfo -> add -> build order', async () => {
         process.env[switchKey] = '1';
         refreshPerfSwitchCache();
@@ -140,5 +164,42 @@ describe('effectLayoutReuse single-pass effect deserialize reuse in buildCustomL
         expect(readJsonSpy).toHaveBeenCalledTimes(5);
         expect(fOn.deserializeMock).toHaveBeenCalledTimes(5);
         expect(lgOn.summary).toEqual(lgOff.summary);
+    });
+});
+
+it('restores internal and project priority after a cached DB opens late', () => {
+    expect(['assets', 'pipeline', 'internal', 'extra'].sort(compareDatabaseNames))
+        .toEqual(['internal', 'assets', 'pipeline', 'extra']);
+});
+
+describe('parallel database startup visibility', () => {
+    it('looks up the owning database even when a shared queue drains in another context', async () => {
+        const { hiddenEffectDatabases, withDatabaseOrder } = await import('../manager/database-priority');
+        const names = ['internal', 'assets', 'pipeline', 'extension'];
+        const owners = names.map(() => ({}));
+        const visible = (owner: object) => names.filter(name => !hiddenEffectDatabases(owner)?.has(name));
+        let unblock!: () => void;
+        const barrier = new Promise<void>(resolve => { unblock = resolve; });
+        const tasks = owners.map((owner, index) => withDatabaseOrder(owner, names, index, async () => {
+            await barrier;
+            expect(visible(owner)).toEqual(names.slice(0, index + 1));
+            expect(hiddenEffectDatabases(owner)?.has('registered-before-start')).toBe(false);
+        }));
+        expect(owners.map(visible)).toEqual(names.map((_, index) => names.slice(0, index + 1)));
+        unblock();
+        await Promise.all(tasks);
+        expect(owners.map(visible)).toEqual(owners.map(() => names));
+    });
+
+    it('clears the startup view after failure for retained callbacks', async () => {
+        const { hiddenEffectDatabases, withDatabaseOrder } = await import('../manager/database-priority');
+        const owner = {};
+        let captured: ReadonlySet<string> | undefined;
+        await expect(withDatabaseOrder(owner, ['internal', 'assets'], 0, async () => {
+            captured = hiddenEffectDatabases(owner);
+            throw new Error('open failed');
+        })).rejects.toThrow('open failed');
+        expect(captured?.size).toBe(0);
+        expect(hiddenEffectDatabases(owner)).toBeUndefined();
     });
 });

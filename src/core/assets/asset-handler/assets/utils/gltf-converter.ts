@@ -44,6 +44,8 @@ import {
     KHRDracoMeshCompression,
 } from './khr-draco-mesh-compression';
 import { PPGeometry, PPGeometryTypedArray, getGfxAttributeName } from './pp-geometry';
+import { allocateModelLayout, supportsModelLayout } from './model-layout';
+import { modelEnd, modelStart } from './model-profile';
 import { tryInterleaveAttributesWasm } from './wasm-vertex-interleave';
 import {
     Adsk3dsMaxPhysicalMaterialProperties,
@@ -543,6 +545,14 @@ export class GltfConverter {
     public createMesh(iGltfMesh: number, bGenerateLightmapUV = false, bAddVertexColor = false) {
         const processedMesh = this._processedMeshes[iGltfMesh];
         const glTFMesh = this._gltf.meshes![iGltfMesh];
+        const layoutStart = modelStart();
+        const single = processedMesh.geometries.length === 1 && glTFMesh.primitives.length === 1;
+        const sourcePrimitive = glTFMesh.primitives[0];
+        const direct = isPerfSwitchEnabled('gltfDirectLayout') && single
+            && !sourcePrimitive.extensions && !sourcePrimitive.targets && !glTFMesh.extensions
+            && processedMesh.geometries[0].jointMapIndex === undefined
+            && supportsModelLayout(sourcePrimitive.attributes, processedMesh.geometries[0].indices);
+        let combined: Uint8Array | undefined;
         const bufferBlob = new BufferBlob();
         const vertexBundles = new Array<cc.Mesh.IVertexBundle>();
 
@@ -551,19 +561,23 @@ export class GltfConverter {
                 ppGeometry,
                 bGenerateLightmapUV,
                 bAddVertexColor,
+                direct,
             );
+            const vertexBytes = vertexCount * vertexStride;
+            if (direct) combined = new Uint8Array(vertexBuffer);
 
             bufferBlob.setNextAlignment(0);
             vertexBundles.push({
                 view: {
                     offset: bufferBlob.getLength(),
-                    length: vertexBuffer.byteLength,
+                    length: vertexBytes,
                     count: vertexCount,
                     stride: vertexStride,
                 },
                 attributes: formats,
             });
-            bufferBlob.addBuffer(vertexBuffer);
+            // Keep BufferBlob as the authoritative offset calculator, even when no final copy is needed.
+            bufferBlob.addBuffer(direct ? new Uint8Array(vertexBuffer, 0, vertexBytes) : vertexBuffer);
 
             const primitive: cc.Mesh.ISubMesh = {
                 primitiveMode: ppGeometry.primitiveMode,
@@ -679,7 +693,9 @@ export class GltfConverter {
 
         const mesh = new cc.Mesh();
         mesh.name = this._getGltfXXName(GltfAssetKind.Mesh, iGltfMesh);
-        mesh.assign(meshStruct, bufferBlob.getCombined());
+        const packed = combined && combined.byteLength === bufferBlob.getLength() ? combined : bufferBlob.getCombined();
+        modelEnd(layoutStart, 'layout', this._gltfFilePath, packed.byteLength, { direct: packed === combined, mesh: iGltfMesh });
+        mesh.assign(meshStruct, packed);
         if (isPerfSwitchEnabled('fastMeshHash')) {
             const meshData = (mesh as unknown as { data?: Uint8Array }).data;
             if (meshData && meshData.byteLength > 0) {
@@ -3271,7 +3287,7 @@ function getDataviewWritterOfTypedArray(typedArray: PPGeometryTypedArray, little
     }
 }
 
-export function interleaveVertices(ppGeometry: PPGeometry, bGenerateUV = false, bAddVertexColor = false) {
+export function interleaveVertices(ppGeometry: PPGeometry, bGenerateUV = false, bAddVertexColor = false, includeIndices = false) {
     const vertexCount = ppGeometry.vertexCount;
     let hasUV1 = false;
     let hasColor = false;
@@ -3314,7 +3330,9 @@ export function interleaveVertices(ppGeometry: PPGeometry, bGenerateUV = false, 
     for (const [_, attribute] of validAttributes) {
         vertexStride += attribute.data.BYTES_PER_ELEMENT * attribute.components;
     }
-    const vertexBuffer = new ArrayBuffer(vertexCount * vertexStride);
+    const vertexBuffer = includeIndices
+        ? allocateModelLayout(vertexCount * vertexStride, ppGeometry.indices)
+        : new ArrayBuffer(vertexCount * vertexStride);
     const vertexBufferView = new DataView(vertexBuffer);
     let currentByteOffset = 0;
     const formats: any[] = [];

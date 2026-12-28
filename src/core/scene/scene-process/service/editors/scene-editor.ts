@@ -19,7 +19,9 @@ export class SceneEditor extends BaseEditor {
         if (!entity) {
             throw new Error('encode 失败，没有打开场景');
         }
+        const start = process.env.COLDSTART_SCENE_TIMING === '1' ? performance.now() : undefined;
         const scene = sceneUtils.generateNodeDump(entity.instance, options) as IScene;
+        if (start !== undefined) console.log('[scene-stage] dump ' + (performance.now() - start));
         const d = scene as any;
         d.__identifier__ = entity.identifier;
         return scene;
@@ -32,8 +34,11 @@ export class SceneEditor extends BaseEditor {
             return await this.encode(undefined, options);
         }
 
+        const start = process.env.COLDSTART_SCENE_TIMING === '1' ? performance.now() : undefined;
         const sceneAsset = await sceneUtils.loadAny<SceneAsset>(identifier.assetUuid);
+        const loaded = start !== undefined ? performance.now() : 0;
         const instance = await sceneUtils.runScene(sceneAsset);
+        if (start !== undefined) console.log('[scene-stage] load/run ' + (loaded - start) + ' ' + (performance.now() - loaded));
 
         this.setCurrentOpen({
             instance,

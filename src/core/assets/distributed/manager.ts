@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { getImageStage } from './image-stage-startup';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Asset, AssetActionEnum, VirtualAsset } from '@cocos/asset-db';
@@ -11,6 +12,7 @@ import { estimateDistributedJobMs, estimateCalibratedDistributedJobMs } from './
 import { getSmallFbxPreconvertPromise, getEarliestFbxPreconvertPromise, isSmallFbxPreconvertEnabled, isGiantFbxWorkerImportEnabled, MIN_EARLIEST_FBX_BYTES } from '../manager/fbx-earliest-preconvert';
 import { buildPrescanSnapshotEntries, writePrescanSnapshotAtomic, PrescanSnapshotData } from './prescan-snapshot';
 import { buildLazyUuidSourceIndex, writeLazyUuidSourceIndexAtomic } from './lazy-uuid-index';
+import { markStartup, flushStartup } from './startup-trace';
 import { preparePoolJobMeta } from './job-meta-transfer';
 import {
     DistributedDBInfoPayload,
@@ -63,7 +65,10 @@ export interface DistributedPoolSizing {
 
 export function getDistributedPoolSizing(fast: boolean, cpusCount: number): DistributedPoolSizing {
     const scaleWorkers = fast && isPerfSwitchEnabled('distributedWorkerScale');
-    const workerCount = scaleWorkers ? getScaledFastDistributedWorkerCount(cpusCount) : getDistributedWorkerCount(fast);
+    const workerOverride = fast ? process.env.COCOS_PERF_FAST_WORKERS : undefined;
+    const workerCount = workerOverride && /^[1-8]$/.test(workerOverride)
+        ? Math.min(Math.max(1, cpusCount), Number(workerOverride))
+        : scaleWorkers ? getScaledFastDistributedWorkerCount(cpusCount) : getDistributedWorkerCount(fast, cpusCount);
     const serialPipeline = fast && isPerfSwitchEnabled('fastDistributedSerialPipeline');
     const poolConcurrency = serialPipeline ? 1 : (fast ? getFastDistributedPoolConcurrency() : 4);
     const maxInFlightPerWorker = serialPipeline ? getSerialPipelineInflightDepth() : (fast ? poolConcurrency : 4);
@@ -104,6 +109,7 @@ function notifyWorkersLazyUuidIndex(pool: DistributedImportPool, message: { type
         return;
     }
     try {
+        markStartup(message.path ? 'index-broadcast' : 'index-build-failed');
         sender.call(pool, message);
     } catch (err) {
         console.warn(`[lazy-uuid-index] send control message threw: ${(err as Error)?.message || String(err)}`);
@@ -190,8 +196,7 @@ let lagTimer: ReturnType<typeof setInterval> | null = null;
 const loopLag = { maxMs: 0, over100MsSum: 0, samples: 0 };
 
 
-function getDistributedWorkerCount(fast: boolean): number {
-    const cpus = typeof os.cpus === 'function' ? os.cpus().length : 4;
+function getDistributedWorkerCount(fast: boolean, cpus: number): number {
     if (fast) return getFastDistributedWorkerCount(cpus);
     return Math.min(4, Math.max(2, cpus - 4));
 }
@@ -311,6 +316,7 @@ export function startDistributedImport(assetDBManager: unknown): void {
         lazyUuidIndexFileToCleanup = indexPath;
         const indexInputs = dbs.map(d => ({ name: d.name, target: String(d.options.target) }));
         if (isPerfSwitchEnabled('lazyUuidIndexBoundedIo')) {
+            markStartup('index-start');
             const tReq0 = Date.now();
             lazyUuidIndexWritePromise = new Promise<void>((resolve) => {
                 let settled = false;
@@ -356,6 +362,7 @@ export function startDistributedImport(assetDBManager: unknown): void {
             lazyUuidIndexWritePromise = new Promise<void>((resolve) => {
                 deferredLazyIndexTrigger = (reason: string) => {
                     void (async () => {
+                        markStartup('index-start');
                         const tBuild0 = Date.now();
                         try {
                             const data = await buildLazyUuidSourceIndex(indexInputs);
@@ -386,13 +393,28 @@ export function startDistributedImport(assetDBManager: unknown): void {
         } else {
             lazyUuidIndexWritePromise = (async () => {
                 try {
-                    const data = await buildLazyUuidSourceIndex(indexInputs);
+                    markStartup('index-start');
+                    const threaded = isPerfSwitchEnabled('indexThread');
+                    const publish = !threaded && !buildSnapshotOnMain && indexInputs[0]?.name === 'internal'
+                        && isPerfSwitchEnabled('uuidEarlyDb') && !isPerfSwitchEnabled('workerPrescanOverlap')
+                        && !isPerfSwitchEnabled('lazyUuidIndexBoundedConcurrency') ? pool.beginEarlyInternal() : undefined;
+                    let fromThread = threaded;
+                    const data = threaded ? await import('./index-thread').then(({ runIndexThread }) => runIndexThread(indexInputs))
+                        .catch(error => {
+                            fromThread = false;
+                            markStartup('index-thread-fallback');
+                            console.warn('[index-thread] fallback', error);
+                            return buildLazyUuidSourceIndex(indexInputs);
+                        }) : await buildLazyUuidSourceIndex(indexInputs, !!publish, publish);
                     await writeLazyUuidSourceIndexAtomic(indexPath, data);
+                    if (fromThread) console.log('[index-thread] published');
                     notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: indexPath });
                     console.log(`[lazy-uuid-index] main shared uuid-source index ready dbCount=${Object.keys(data.dbs).length}`);
                 } catch (err) {
                     console.warn(`[lazy-uuid-index] build/write failed, notifying workers to fallback without uuid index map: ${(err as Error)?.message || String(err)}`);
                     notifyWorkersLazyUuidIndex(pool, { type: 'lazy-uuid-index', path: '' });
+                } finally {
+                    if (isPerfSwitchEnabled('uuidEarlyDb')) pool.endEarlyInternal();
                 }
             })();
         }
@@ -418,12 +440,18 @@ export function startDistributedImport(assetDBManager: unknown): void {
         })();
     }
 
+    // Synchronous local Effect builds can starve IPC while the shared UUID index
+    // is being published. Yield only those builds, once per pool, before compilation.
+    const waitForEffectBoot = fast && isPerfSwitchEnabled('effectWaitWorkerReady')
+        && isPerfSwitchEnabled('workerLazyDiskPrescan') && !isPerfSwitchEnabled('effectBuildChild')
+        ? pool.createEffectBootGate() : undefined;
     setDistributedImportExecHandler(async (database, asset, importer, dirty) => {
         try {
             if (!(asset instanceof Asset)) {
                 return undefined;
             }
             if (asset.action !== AssetActionEnum.add) { distStats.skipped++; return undefined; }
+            if (waitForEffectBoot && importer.name === 'effect') await waitForEffectBoot();
             const smallFbxMode = activeMode === 'fast' && isSmallFbxPreconvertEnabled();
             const giantFbxMode = activeMode === 'fast' && isGiantFbxWorkerImportEnabled();
             const localDir = activeMode === 'fast' && isPerfSwitchEnabled('localDirectoryImport');
@@ -485,6 +513,23 @@ export function startDistributedImport(assetDBManager: unknown): void {
                 directoryPriorityBoostedCount++;
             } else {
                 job.estimatedMs = estimateFn({ importerName: job.importerName, size: job.size, source: job.source });
+                // Internal completion gates scene prewarming. Keep the directory
+                // barrier, very large models and HDR above the ordinary jobs.
+                if (fast && job.dbName === 'internal' && isPerfSwitchEnabled('internalPriority')) {
+                    job.estimatedMs += 120;
+                }
+            }
+            if (job.importerName === 'image') {
+                const stage = getImageStage(database);
+                if (stage) {
+                    job.preparedPng = stage.takePng(job.source);
+                    const pending = stage.takeHdr(job.source);
+                    if (pending) job.hdrBake = await pending;
+                }
+            }
+            if (!job.hdrBake && job.importerName === 'image' && job.source.endsWith('.hdr') && isPerfSwitchEnabled('hdrEarlyBake')) {
+                const { prepareHdrBake } = await import('./hdr-early-bake');
+                job.hdrBake = await prepareHdrBake(job, GlobalPaths.staticDir);
             }
             distStats.dispatched++;
             const r0 = Date.now();
@@ -496,8 +541,14 @@ export function startDistributedImport(assetDBManager: unknown): void {
                 console.warn(`[distributed-import] pool job failed, fallback to local import for ${asset.source}: ${(jobErr as Error)?.message || jobErr}`);
                 distStats.failedFallback++;
                 return undefined;
+            } finally {
+                if (job.hdrBake) {
+                    const { disposeHdrBake } = await import('./hdr-early-bake');
+                    disposeHdrBake(job.hdrBake);
+                }
             }
             const r1 = Date.now();
+            if (isPerfSwitchEnabled('startupTrace')) markStartup('result', job.id, job.dbName, job.importerName);
             timingStats.runJobMsSum += r1 - r0;
             timingStats.ipcMsSum += result.ipcMs || 0;
             if (!result.ok || !result.root) {
@@ -645,7 +696,7 @@ export async function stopDistributedImport(): Promise<void> {
     earlyPoolDeferringDbs = false;
     if (pool) {
         const timingOnceOnly = isPerfSwitchEnabled('workerTimingReportOnce');
-        if (isPerfSwitchEnabled('distributedIpcLean') || timingOnceOnly) {
+        if (isPerfSwitchEnabled('distributedIpcLean') || timingOnceOnly || isPerfSwitchEnabled('startupTrace')) {
             const logTag = isPerfSwitchEnabled('distributedIpcLean') ? '[distributed-ipc-lean]' : '[worker-timing-once]';
             try {
                 const timings = await pool.requestTimings(2000);
@@ -706,6 +757,7 @@ export async function stopDistributedImport(): Promise<void> {
                 }
             }
             const topImporters = Object.entries(importerAgg).sort((a, b) => b[1].ms - a[1].ms).slice(0, 20).map(([k, v]) => ({ importer: k, n: v.n, ms: v.ms }));
+            flushStartup();
             console.log('[distributed-import] ' + JSON.stringify({ mode: finishedMode, ...distStats }));
             if (directoryPriorityBoostedCount > 0 || isPerfSwitchEnabled('preImportDirectoryPriority')) console.log('[dir-prio] ' + JSON.stringify({ boostedDirectoryJobs: directoryPriorityBoostedCount }));
             if (isPerfSwitchEnabled('giantFbxWorkerImport')) console.log('[giant-fbx-worker] ' + JSON.stringify({ delegated: giantFbxDelegatedCount }));
@@ -713,6 +765,12 @@ export async function stopDistributedImport(): Promise<void> {
                 mode: finishedMode,
                 spanMs: timingStats.lastFinishAtMs - timingStats.firstDispatchAtMs,
                 firstDispatchAtMs: timingStats.firstDispatchAtMs,
+                // Worker-local firstJobAtMs uses a different origin. Rebase the wall clock for cross-process comparison.
+                firstExecutionAtMs: wts.reduce<number | undefined>((first, w) => {
+                    if (w.firstJobEpochMs === undefined) return first;
+                    const elapsed = w.firstJobEpochMs - tPoolStart;
+                    return first === undefined ? elapsed : Math.min(first, elapsed);
+                }, undefined),
                 runJobMsSum: timingStats.runJobMsSum,
                 ipcMsSum: timingStats.ipcMsSum,
                 applyMsSum: timingStats.applyMsSum,

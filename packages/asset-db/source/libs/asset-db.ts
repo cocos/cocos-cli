@@ -297,6 +297,9 @@ export class AssetDB extends EventEmitter {
                 return false;
             }
 
+            // Both local and distributed imports reset action to none. The
+            // placeholder may have reached disk while the worker was busy.
+            let persistResult = asset.action !== AssetActionEnum.none;
             switch (asset.action) {
                 case AssetActionEnum.add: {
                     this.dataManager.empty(asset);
@@ -343,13 +346,14 @@ export class AssetDB extends EventEmitter {
                 }
                 case AssetActionEnum.none: {
                     if (await TASK_MAP.import.exec(this, asset, importer, false)) {
+                        persistResult = true;
                         await asset.save();
                     }
                     break;
                 }
             }
             asset.init = true;
-            if (asset.action !== AssetActionEnum.none) {
+            if (persistResult) {
                 this.dataManager.save();
             }
             asset.action = AssetActionEnum.none;
@@ -410,7 +414,7 @@ export class AssetDB extends EventEmitter {
 
         this.console.debug(`start asset-db(${this.options.name}) with asset: ${num}`);
 
-        return new Promise((resolve) => {
+        return new Promise((resolve, reject) => {
             const step = () => {
                 setTimeout(async () => {
                     if (!this.taskManager.busy()) {
@@ -422,8 +426,16 @@ export class AssetDB extends EventEmitter {
                                 this.console.error(error);
                             }
                         }
-                        await this.save();
-                        return resolve(num);
+                        try {
+                            // The startup snapshot must be usable by a second
+                            // process as soon as start resolves, even before stop.
+                            this.dataManager.flushPending();
+                            await this.save();
+                            return resolve(num);
+                        } catch (error) {
+                            reject(error);
+                            return;
+                        }
                     }
                     this.taskManager.waitQueue().then(() => {
                         step();
@@ -634,7 +646,7 @@ export class AssetDB extends EventEmitter {
 
         // 强制重新触发查找 importer 的动作
         if (asset instanceof Asset) {
-            this.metaManager.read(asset.source + '.meta');
+            await this.metaManager.readForReimport(asset.source + '.meta');
             const oldImporter = asset.meta.importer;
             asset.meta.importer = '*';
             const importer = await this.importerManager.find(asset);
@@ -966,13 +978,18 @@ export class AssetDB extends EventEmitter {
                 return statSync(p);
             }
             if (!entry.ok) {
+                // MetaManager.get() can create a missing sidecar between prefetch and use.
+                // Read its actual mtime now, still failing if the file is absent.
+                if (p.endsWith('.meta') && (entry.error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                    return statSync(p);
+                }
                 throw entry.error;
             }
             return entry.stat;
         };
         const runStatPrefetch = async (): Promise<void> => {
             // 批量并发 stat 预取源文件与 .meta 的 mtime，消除下方循环内 statSync 串行阻塞主线程；
-            // 结果在原读取点同步消费，遇失败抛出预存的同一错误对象（未到达的读取点不抛错，保持原有惰性语义）
+            // 结果在原读取点同步消费，缺失的 .meta 可能刚被创建，其他失败沿用原错误
             const statPaths: string[] = [];
             const statSeen = new Set<string>();
             for (const file of addFiles) {

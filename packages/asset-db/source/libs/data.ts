@@ -50,6 +50,8 @@ export class DataManager {
      * 延迟保存依赖文件
      */
     save() {
+        // Import workers have no backing record. Only the owning DB persists rows.
+        if (!this.file) return;
         clearTimeout(this._saveTimer);
         this._saveTimer = setTimeout(() => {
             this.saveImmediate();
@@ -61,7 +63,12 @@ export class DataManager {
      */
     saveImmediate() {
         clearTimeout(this._saveTimer);
+        this._saveTimer = null;
         this.file && outputJSONSync(this.file, this.dataMap, { spaces: 2 });
+    }
+
+    flushPending() {
+        if (this._saveTimer) this.saveImmediate();
     }
 
     /**
@@ -92,7 +99,9 @@ export class DataManager {
      * @param asset
      */
     update(asset: VirtualAsset) {
-        if (!this.dataMap[asset.uuid]) {
+        const existing = this.dataMap[asset.uuid];
+        if (existing && existing.url === asset.url && existing.versionCode === asset.versionCode) return;
+        if (!existing) {
             this.dataMap[asset.uuid] = {
                 url: asset.url,
                 value: {},
@@ -101,6 +110,7 @@ export class DataManager {
         }
         this.dataMap[asset.uuid].url = asset.url;
         this.dataMap[asset.uuid].versionCode = asset.versionCode;
+        this.save();
     }
 
     /**

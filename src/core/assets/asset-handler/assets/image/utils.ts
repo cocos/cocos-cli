@@ -1,9 +1,11 @@
 import { Asset, VirtualAsset } from '@cocos/asset-db';
 import { IAsset, ThumbnailInfo } from '../../../@types/protected';
-import { ImageAsset, Rect } from 'cc';
+import { ImageAsset } from 'cc';
 import { existsSync, readFile } from 'fs-extra';
 import { join } from 'path';
 import Sharp from 'sharp';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
+import type { ConvertedTga } from './image-mics';
 import {
     ImageAssetUserData,
     ImageImportType,
@@ -13,9 +15,11 @@ import {
     TextureCubeAssetUserData,
 } from '../../../@types/userDatas';
 import { getDependUUIDList } from '../../utils';
-import { applyContourBleed } from '../utils/algorithm/bleeding';
+import { correctTransparentPixels } from './alpha-correction';
+import { importCache } from '../../../distributed/import-cas';
+import { consumePreparedPng } from '../../../distributed/png-stage';
 import { makeDefaultSpriteFrameBaseAssetUserData, makeDefaultTextureBaseAssetUserData } from '../texture-base';
-import { tryHasPurelyTransparentPixelWasm, tryInvertGreenChannelWasm } from './wasm-image-byte-ops';
+import { tryInvertGreenChannelWasm } from './wasm-image-byte-ops';
 
 const enum Color {
     Red = 0,
@@ -23,7 +27,6 @@ const enum Color {
     Blue,
     Alpha = 3,
 }
-const RGBChannels: Sharp.Channels = 3;
 const RGBAChannels: Sharp.Channels = 4;
 
 export function makeDefaultTextureCubeAssetUserData(): TextureCubeAssetUserData {
@@ -110,79 +113,62 @@ export function isCapableToFixAlphaTransparencyArtifacts(asset: Asset | VirtualA
     return !bannedFormatList.includes(formatName) && !userData.isRGBE;
 }
 
-export async function handleImageUserData(asset: Asset | VirtualAsset, imageDataBufferOrimagePath: Buffer | string, rawExtName: string) {
+export async function handleImageUserData(
+    asset: Asset | VirtualAsset, imageDataBufferOrimagePath: Buffer | string, rawExtName: string,
+    tick?: (stage: string) => void, tga?: ConvertedTga,
+) {
     if (typeof imageDataBufferOrimagePath === 'string') {
         imageDataBufferOrimagePath = await readFile(imageDataBufferOrimagePath);
+        tick?.('image-read');
     }
     const userData = asset.userData as ImageAssetUserData;
     const sharpResult = Sharp(imageDataBufferOrimagePath);
     const metaData = await sharpResult.metadata();
+    tick?.('image-metadata');
     userData.hasAlpha = metaData.hasAlpha;
     userData.type ||= 'texture';
     // Do flip if needed.
     const flipVertical = !!userData.flipVertical;
     if (flipVertical) {
         imageDataBufferOrimagePath = await sharpResult.flip().toBuffer();
+        tick?.('image-flip');
     }
 
     if (userData.fixAlphaTransparencyArtifacts && metaData.hasAlpha) {
         userData.fixAlphaTransparencyArtifacts = true;
-        let imgObject = await Sharp(imageDataBufferOrimagePath);
-        const meta = await imgObject.metadata();
-        // 强制 pipeline 使用 sRGB，避免线性转换 + sRGB 转换导致 16 bit 的图片在转换成 8 bit 的时候出现颜色偏差
-        if (meta.depth === 'ushort') {
-            imgObject = imgObject.pipelineColourspace('srgb').toColourspace('srgb');
-        }
-        const img = await imgObject.raw().toBuffer();
-
-        /**
-         * sharp 库获取含 alpha 通道的 png 图片的原始 buffer 的时候,会将图片展成四个通道。
-         * 部分情况下会是有透明度的使用灰度通道的 Png ,这个时候通道数量为 2 所以不能够使用原图的通道数，
-         * 因此将通道数强制设置为 4
-         */
-
-        let hasPurelyTransparentPixel = tryHasPurelyTransparentPixelWasm(img);
-        if (hasPurelyTransparentPixel === null) {
-            hasPurelyTransparentPixel = false;
-            for (let index = 0; index < img.length; index += RGBAChannels) {
-                const alpha = img[index + Color.Alpha];
-                if (alpha === 0) {
-                    hasPurelyTransparentPixel = true;
-                    break;
-                }
+        const staged = !flipVertical && rawExtName === '.png'
+            ? consumePreparedPng(asset, imageDataBufferOrimagePath) : undefined;
+        // Only cache this pure step. The caller still resolves the UUID and
+        // applies green-channel inversion, slicing and texture options below.
+        const cache = !staged && process.env.COCOS_PERF_CAS_ALPHA === '1' && !flipVertical
+            && rawExtName === '.png' && !tga && metaData.format === 'png' && metaData.depth === 'uchar'
+            && metaData.channels === 4 && (metaData.pages ?? 1) === 1
+            ? importCache('alpha', [imageDataBufferOrimagePath], ['contour-bleed-v1', Sharp.versions], 1)
+            : undefined;
+        const restored = cache?.read()?.[0];
+        if (staged || restored) {
+            imageDataBufferOrimagePath = staged ?? restored!;
+            tick?.(staged ? 'image-alpha-staged' : 'image-alpha-restored');
+        } else {
+            // A vertical flip re-encodes the input; neither its metadata nor the original pixels are reusable.
+            const reuse = !flipVertical && rawExtName === '.png' && isPerfSwitchEnabled('imageDecodeReuse');
+            let imgObject = reuse ? sharpResult : await Sharp(imageDataBufferOrimagePath);
+            const meta = reuse ? metaData : await imgObject.metadata();
+            tick?.(reuse ? 'image-alpha-metadata-reuse' : 'image-alpha-metadata');
+            // 强制 pipeline 使用 sRGB，避免线性转换 + sRGB 转换导致 16 bit 的图片在转换成 8 bit 的时候出现颜色偏差
+            if (meta.depth === 'ushort') {
+                imgObject = imgObject.pipelineColourspace('srgb').toColourspace('srgb');
             }
-        }
-        if (hasPurelyTransparentPixel) {
-            const newBuffer = Buffer.from(img as Uint8Array);
-            //   offset
-            //   . . .
-            //   . o .
-            //   . . .
-            const sampleXOffsets = [-1, 0, 1, -1, 1, -1, 0, 1];
-            const sampleYOffsets = [-1, -1, -1, 0, 0, 1, 1, 1];
-            const bufIdxOffsets: number[] = [];
-            const ditch = metaData.width! * RGBAChannels;
-            for (let j = 0; j < sampleXOffsets.length; j++) {
-                bufIdxOffsets[j] = sampleXOffsets[j] * RGBAChannels + sampleYOffsets[j] * ditch;
-            }
-            applyContourBleed(
-                newBuffer,
-                img,
-                metaData.width!,
-                new Rect(0, 0, metaData.width, metaData.height),
-                sampleXOffsets,
-                sampleYOffsets,
-                bufIdxOffsets,
-            );
-            imageDataBufferOrimagePath = await Sharp(newBuffer, {
-                raw: {
-                    channels: RGBAChannels,
-                    height: metaData.height!,
-                    width: metaData.width!,
-                },
-            })
-                .toFormat('png')
-                .toBuffer();
+            const pixels = reuse && tga?.data === imageDataBufferOrimagePath && meta.depth === 'uchar'
+                && meta.channels === RGBAChannels && tga.rgba?.length === meta.width! * meta.height! * RGBAChannels
+                ? tga.rgba : undefined;
+            const img = pixels ?? await imgObject.raw().toBuffer();
+            tick?.(pixels ? 'image-alpha-decode-reuse' : 'image-alpha-decode');
+
+            // Sharp expands a grayscale PNG with alpha to four raw channels.
+            const corrected = await correctTransparentPixels(img, metaData.width!, metaData.height!, tick);
+            if (corrected) imageDataBufferOrimagePath = corrected;
+            cache?.publish([imageDataBufferOrimagePath]);
         }
     }
 
@@ -191,6 +177,7 @@ export async function handleImageUserData(asset: Asset | VirtualAsset, imageData
         const sharpResult = await Sharp(imageDataBufferOrimagePath);
         const { width, height } = await sharpResult.metadata();
         const buffer = await sharpResult.raw().toBuffer();
+        tick?.('image-green-decode');
         const channels = (buffer.length / width! / height!) as Sharp.Channels;
         if (!tryInvertGreenChannelWasm(buffer, channels)) {
             const startIndex = Color.Green;
@@ -198,8 +185,10 @@ export async function handleImageUserData(asset: Asset | VirtualAsset, imageData
                 buffer[index] = 255 - buffer[index];
             }
         }
+        tick?.('image-green-invert');
         const opts = { raw: { width: width!, height: height!, channels: channels! } };
         imageDataBufferOrimagePath = await Sharp(buffer, opts).toFormat('png').toBuffer();
+        tick?.('image-green-encode');
     }
     return imageDataBufferOrimagePath;
 }

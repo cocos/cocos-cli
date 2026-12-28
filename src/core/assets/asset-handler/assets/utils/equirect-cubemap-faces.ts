@@ -35,9 +35,11 @@ const DEFAULT_OPTIONS = {
     isRGBE: false,
 };
 
-export async function equirectToCubemapFaces(image: Sharp, faceSize: number, options?: TransformOptions): Promise<IData[]> {
-    const meta = await image.metadata();
+export async function equirectToCubemapFaces(image: Sharp, faceSize: number, options?: TransformOptions,
+    sourceMeta?: sharp.Metadata, tick?: (stage: string) => void): Promise<IData[]> {
+    const meta = sourceMeta ?? await image.metadata();
     const imageData = await image.raw().toBuffer();
+    tick?.('projection-decode');
     let imageData4 = null;
 
     if (meta.channels === 3) {

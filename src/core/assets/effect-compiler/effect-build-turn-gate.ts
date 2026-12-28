@@ -1,5 +1,13 @@
 'use strict';
 
+import { isPerfSwitchEnabled, PERF_SWITCH_DEFINITIONS } from '../../base/perf-switches';
+
+/** Apply the platform default only during startup. Preserve explicit opt-in for reimports. */
+export function shouldYieldEffectBuild(starting: boolean): boolean {
+    return isPerfSwitchEnabled('effectBuildTurnYield')
+        && (starting || !!process.env[PERF_SWITCH_DEFINITIONS.effectBuildTurnYield.key]);
+}
+
 let gateTail: Promise<void> = Promise.resolve();
 
 /**

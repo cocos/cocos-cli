@@ -267,3 +267,48 @@ CCProgram fsU %{
         expect(offPooled.shaders.length).toBe(1);
     }, 90000);
 });
+
+// Opt-in because the standalone CLI checkout may not include the sibling Rust WASM package.
+// Unlike the public facade, createBridge rejects missing backends instead of silently falling back.
+const backendCheck = process.env.COCOS_EFFECT_BUILD_DIAGNOSTICS === '1' ? it : it.skip;
+backendCheck('compares explicit JS and Rust WASM on identical nested chunks, diagnostics and pooled GL inputs', async () => {
+    const wasm = require('../effect-compiler/shdc-wasm-bridge').createBridge(shdcLib, require('../effect-compiler/offline-mappings'));
+    const saved = { ...shdcLib.options };
+    const pool = require('../effect-compiler/shader-type-check-pool');
+    const checks = jest.spyOn(pool, 'runTypeChecksInPool');
+    try {
+        Object.assign(shdcLib.options, { throwOnWarning: true, skipParserTest: true });
+        const source = GRAPHICS_EFFECT('wave129')
+            .replace('  #pragma define USE_SCALE 2', '  #include <wave129-outer>')
+            .replace('return p * 1.5;', 'return p * wave129Scale();');
+        const chunk = (key: string, text: string) => {
+            shdcLib.addChunk(key, text);
+            wasm.addChunk(key, text);
+        };
+        chunk('wave129-outer', '#include <wave129-inner>\n');
+        for (const value of ['1.5', '2.0']) {
+            chunk('wave129-inner', `#pragma define USE_SCALE ${value}\nfloat wave129Scale() { return USE_SCALE; }\n`);
+            checks.mockClear();
+            const expected = await shdcLib.buildEffectWithLinkPool('wave129', source);
+            const actual = await wasm.buildEffectWithLinkPool('wave129', source);
+            expect(JSON.stringify(actual)).toEqual(JSON.stringify(expected));
+            expect(checks).toHaveBeenCalledTimes(2);
+            expect(checks.mock.calls[0][0]).toEqual(checks.mock.calls[1][0]);
+            expect(expected.shaders[0].glsl4.vert).toContain(value);
+        }
+        const malformed = source.replace('wave129-outer', 'wave129-missing');
+        const diagnostic = (compile: () => void) => {
+            try { compile(); } catch (err) { return String(err); }
+            throw new Error('Expected a compiler rejection');
+        };
+        const jsError = diagnostic(() => shdcLib.buildEffect('wave129-error', malformed));
+        expect(jsError).toContain('EFX2001');
+        expect(diagnostic(() => wasm.buildEffect('wave129-error', malformed))).toEqual(jsError);
+    } finally {
+        delete shdcLib.chunkState.chunks['wave129-inner'];
+        delete shdcLib.chunkState.chunks['wave129-outer'];
+        checks.mockRestore();
+        Object.assign(shdcLib.options, saved);
+        disposeShaderTypeCheckPool();
+    }
+}, 60000);

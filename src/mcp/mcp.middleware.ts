@@ -142,9 +142,14 @@ export class McpMiddleware {
                             // 这里的 prepareMethodArguments 主要是为了按顺序排列参数给 apply 使用
                             // 注意：args 是对象，prepareMethodArguments 需要处理对象
                             const methodArgs = this.prepareMethodArguments(meta, args, toolName);
+                            const measure = process.env.COLDSTART_SCENE_TIMING === '1' &&
+                                (toolName === 'scene-open' || toolName === 'scene-query-current');
+                            const started = measure ? performance.now() : 0;
                             const result = await this.callToolMethod(target, meta, methodArgs);
+                            const returned = measure ? performance.now() : 0;
 
                             const formattedResult = this.formatToolResult(meta, result);
+                            if (measure) console.log('[scene-stage] ' + toolName + ' ' + (returned - started) + ' ' + (performance.now() - returned));
 
                             let structuredContent: any;
                             if (meta.returnSchema) {

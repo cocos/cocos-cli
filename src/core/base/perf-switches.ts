@@ -176,10 +176,105 @@ export const PERF_SWITCH_DEFINITIONS = {
         defaultEnabled: true,
         description: 'effect 导入器（effect.ts 两处 async 调用点）的 finalTypeCheck GL 编译/链接校验委派给最多 4 个短生命周期独立子进程并行执行（原版 stock gl.linkProgram，不改 gl 原型），主线程并行做其它导入工作，在写 library 前 await 本批校验结果；任何子进程异常/超时/失败项都回主线程原样跑原版同步 finalTypeCheck 兜底（失败日志与 throw 行为完全一致）；空闲 2s 自动 kill 子进程不残留内存；设 0 恢复原同步 buildEffect 内联校验',
     },
+    effectWaitWorkerReady: {
+        key: 'COCOS_PERF_EFFECT_WAIT_WORKER_READY',
+        defaultEnabled: false,
+        description: '实验开关。首次同步构建 Effect 前短暂等待导入 Worker 就绪，让主进程先完成索引通知。',
+    },
+    shaderDependencyScan: {
+        key: 'COCOS_PERF_SHADER_DEPENDENCY_SCAN',
+        defaultEnabled: process.platform === 'darwin' && process.arch === 'arm64',
+        description: 'Wave 128，macOS arm64 默认开启单次扫描，保持声明顺序、重载和引用次数。设 0 恢复逐函数扫描。',
+    },
+    hdrIdleOnly: {
+        key: 'COCOS_PERF_HDR_IDLE_ONLY',
+        defaultEnabled: false,
+        description: '仅 CPU 空闲时提前启动 HDR 烘焙',
+    },
+    cubemapBoundedEncode: {
+        key: 'COCOS_PERF_CUBEMAP_BOUNDED_ENCODE',
+        defaultEnabled: false,
+        description: '有界并发编码 Cubemap 面',
+    },
+    imageStageTrace: {
+        key: 'COCOS_PERF_IMAGE_STAGE_TRACE',
+        defaultEnabled: false,
+        description: '图像处理分段诊断',
+    },
+    modelProfile: {
+        key: 'COCOS_PERF_MODEL_PROFILE',
+        defaultEnabled: false,
+        description: '模型导入分段诊断',
+    },
+    gltfReaderCoalesce: {
+        key: 'COCOS_PERF_GLTF_READER_COALESCE',
+        defaultEnabled: false,
+        description: '合并同一导入期间重复的 GLTF 读取',
+    },
+    effectReadAhead: {
+        key: 'COCOS_PERF_EFFECT_READ_AHEAD',
+        defaultEnabled: false,
+        description: '构建布局时按四份一组读取 Effect，保持反序列化与合并顺序。',
+    },
+    meshWriteView: {
+        key: 'COCOS_PERF_MESH_WRITE_VIEW',
+        defaultEnabled: false,
+        description: '分布式 Worker 写入独占 Mesh 数据时直接借用最终缓冲区。',
+    },
+    gltfDirectLayout: {
+        key: 'COCOS_PERF_GLTF_DIRECT_LAYOUT',
+        defaultEnabled: false,
+        description: 'GLTF 直接写入目标布局',
+    },
+    indexThread: {
+        key: 'COCOS_PERF_INDEX_THREAD',
+        defaultEnabled: false,
+        description: '独立线程构建冷启动 UUID 索引',
+    },
+    startupTrace: {
+        key: 'COCOS_PERF_STARTUP_TRACE',
+        defaultEnabled: false,
+        description: '输出冷启动阶段时间戳，诊断时使用',
+    },
+    hdrAlongsideFbx: {
+        key: 'COCOS_PERF_HDR_ALONGSIDE_FBX',
+        defaultEnabled: false,
+        description: '实验开关。fbxImportFirst 生效时，将同批第一份 HDR 排在最大 FBX 之后，以便两者并行导入。',
+    },
+    internalPriority: {
+        key: 'COCOS_PERF_INTERNAL_PRIORITY',
+        defaultEnabled: false,
+        description: '实验开关。提高内置库普通资源的优先级，提早释放依赖其完成的场景预热。',
+    },
+    stageOrder: {
+        key: 'COCOS_PERF_STAGE_ORDER',
+        defaultEnabled: false,
+        description: '保留预导入边界，按像素处理配置和暂存命中调整已注册项目任务入队顺序。',
+    },
+    stageHdr: {
+        key: 'COCOS_PERF_STAGE_HDR',
+        defaultEnabled: false,
+        description: '扫描后暂存首个符合条件的 HDR 卷积结果。仅在正式导入时校验和发布。',
+    },
+    stagePng: {
+        key: 'COCOS_PERF_STAGE_PNG',
+        defaultEnabled: false,
+        description: '扫描后由独立进程提前处理 RGBA8 PNG，按输入摘要在正式导入时复用。',
+    },
+    hdrEarlyBake: {
+        key: 'COCOS_PERF_HDR_EARLY_BAKE',
+        defaultEnabled: false,
+        description: '实验开关。在冷启动导入期间提前执行 HDR 卷积，仅复用本次启动匹配的结果。',
+    },
+    effectBuildChild: {
+        key: 'COCOS_PERF_EFFECT_BUILD_CHILD',
+        defaultEnabled: false,
+        description: 'Wave 126 实验。首次导入 Effect 时使用独立进程执行同步预处理和构建，主进程复用已有 GL 校验池。仅适用于普通 CLI、JS 编译器和已开启的链接池。',
+    },
     effectBuildTurnYield: {
         key: 'COCOS_PERF_EFFECT_BUILD_YIELD',
-        defaultEnabled: false,
-        description: '（实验开关，默认关，Wave 103 供同 dist A/B）effect 导入器同步 buildEffect 之间的事件循环回合让出与门闩隔离。实测依据（Wave 103 子步骤探针与 1ms CPU profile 互证）：preImport 同时混入全部 .ts/.chunk/.effect 与目录，workflow-extra ParallelQueue.start() 在单个同步 while 循环里一次启动最多 importConcurrency（fast 模式 256）个任务；effect 的 buildEffect 在首个 await 之前整段同步执行（profile 全程 buildEffect 子树 self CPU 约 0.82s 几乎全挤在一段 973.8ms 连续非 idle 窗口内：glsl300to100 宏/函数替换正则、tokenizer readtoken、eliminateDeadCode sig_match、chunk 解析与 existsSync/readFileSync 等），导致同一批已发出 fsWriteFile 的 82 个 .ts 任务的 libuv IO 回调被饿住约 1.03s 后同时放行（单任务墙钟 >=1s 共 82 个，importAsset 均值 ~304ms），拉长 preImport waitQueue/afterPreImport 与 ParallelQueue 槽位占用并推迟主批次与 worker 派发。本开关开启时：1) 仅把同步 buildEffect 段（含 prepareSync 重设当前 effect 的 closure.root/dir、typeCheckInterceptor 收集设置与 finally 恢复，全部收在单个无 await 同步闭包内）放入 FIFO 门闩 runSyncInIsolatedTurn，每次执行前 await 一个 setImmediate 完整回合，使两次同步 buildEffect 之间必然经过 libuv poll/IO 阶段及时派发 .ts 写盘、worker IPC 与定时器回调；2) 段 2 的 runTypeChecksInPool 子进程 GL 链接与失败内联兜底完全放在门闩外并行执行，前一个 effect 的子进程校验与后一个 effect 的主线程 buildEffect 以及后续 effect 入池重叠，不降低 4 个子进程槽位供给；3) effectLinkChildPool 关闭时同步 buildEffect 也经同一门闩隔离；buildEffect 算法、输入文本、include 解析规则、序列化与写盘内容全部不变。设 0/false/off/no 完全恢复原 effect 导入调度路径',
+        defaultEnabled: process.platform === 'darwin' && process.arch === 'arm64',
+        description: '（Wave 124，macOS arm64 启动时默认开，显式开启仍覆盖重导入）effect 导入器同步 buildEffect 之间的事件循环回合让出与门闩隔离。实测依据（Wave 103 子步骤探针与 1ms CPU profile 互证）：preImport 同时混入全部 .ts/.chunk/.effect 与目录，workflow-extra ParallelQueue.start() 在单个同步 while 循环里一次启动最多 importConcurrency（fast 模式 256）个任务；effect 的 buildEffect 在首个 await 之前整段同步执行（profile 全程 buildEffect 子树 self CPU 约 0.82s 几乎全挤在一段 973.8ms 连续非 idle 窗口内：glsl300to100 宏/函数替换正则、tokenizer readtoken、eliminateDeadCode sig_match、chunk 解析与 existsSync/readFileSync 等），导致同一批已发出 fsWriteFile 的 82 个 .ts 任务的 libuv IO 回调被饿住约 1.03s 后同时放行（单任务墙钟 >=1s 共 82 个，importAsset 均值 ~304ms），拉长 preImport waitQueue/afterPreImport 与 ParallelQueue 槽位占用并推迟主批次与 worker 派发。本开关开启时：1) 仅把同步 buildEffect 段（含 prepareSync 重设当前 effect 的 closure.root/dir、typeCheckInterceptor 收集设置与 finally 恢复，全部收在单个无 await 同步闭包内）放入 FIFO 门闩 runSyncInIsolatedTurn，每次执行前 await 一个 setImmediate 完整回合，使两次同步 buildEffect 之间必然经过 libuv poll/IO 阶段及时派发 .ts 写盘、worker IPC 与定时器回调；2) 段 2 的 runTypeChecksInPool 子进程 GL 链接与失败内联兜底完全放在门闩外并行执行，前一个 effect 的子进程校验与后一个 effect 的主线程 buildEffect 以及后续 effect 入池重叠，不降低 4 个子进程槽位供给；3) effectLinkChildPool 关闭时同步 buildEffect 也经同一门闩隔离；buildEffect 算法、输入文本、include 解析规则、序列化与写盘内容全部不变。设 0/false/off/no 完全恢复原 effect 导入调度路径',
     },
     shdcWasm: {
         key: 'COCOS_PERF_SHDC_WASM',
@@ -595,6 +690,36 @@ export const PERF_SWITCH_DEFINITIONS = {
         key: 'COCOS_PERF_LAZY_UUID_INDEX_AFTER_PRESTAT',
         defaultEnabled: false,
         description: '（实验开关，默认关，Wave 114 供同 dist A/B）把 lazy-uuid 共享索引构建与 DB preStat 的 MetaManager.prefetch(...,16) 从「同时启动互抢主进程 16 线程 libuv 池」改为「时序串行、先后各自独占 libuv 池」：OFF 时索引在 startDistributedImport（t≈1.74s）立即以 3×64=192 并发启动，与 preStat 16 路 .meta 预读互相排队，结果 preStat 拖到 ~3.7s、索引自身也要到 ~3.9s 才 ready（索引自身花 ~2.1s），两头都慢。开启后 startDistributedImport 只登记索引启动闭包与写盘 Promise（不立即读 .meta），在第一个 DB 的 preStat（_checkAssetsStatSync(preAddFiles)，含 .meta 预读与循环入队）完成并进入 afterPreImport 钩子的瞬间立即触发原封不动的 buildLazyUuidSourceIndex（原 Promise.all 3×64 并发参数不动）与 writeLazyUuidSourceIndexAtomic、notifyWorkersLazyUuidIndex，并打印 [lazy-uuid-index] after-preStat deferred index ready 日志（含 triggerDelayMs 与 buildWriteMs）。设计预期（由 Wave 112 addStat 2,228 个 .meta 预读仅 170ms 与离线 3,217 个 .meta 仅 ~50ms 推得）：preStat 独占 libuv 后从 ~1.7s 缩到 ~0.1～0.2s，随后索引独占 libuv 在 ~0.2s 内完成，使 preImport 派单提前 ~1s 且索引完成时刻早于 worker prescan 尾部（worker 不再等索引）。安全性：幂等单次触发（其余 DB 的 preStat 回调为 no-op）；6s 未收到 preStat 回调的 unref 兜底 timer 自动触发并 console.warn；stopDistributedImport 在 await lazyUuidIndexWritePromise 前先冲刷未触发闭包并清理 timer，保证任何路径下 Promise 不悬挂、临时索引文件清理照旧；构建/写盘失败 console.warn 并通知 path=空串回退（worker 侧原超时与回退逻辑不变）。设 0/false/off/no 完全恢复在 startDistributedImport 立即启动索引的原路径',
+    },
+    uuidSharedRead: {
+        key: 'COCOS_PERF_UUID_SHARED_SCAN',
+        defaultEnabled: false,
+        description: '同一启动周期共享经文件身份验证的 Meta 读取',
+    },
+    imageDecodeReuse: {
+        key: 'COCOS_PERF_IMAGE_DECODE_REUSE',
+        defaultEnabled: false,
+        description: '在同一导入任务内复用图片解码结果',
+    },
+    uuidBatchTrace: {
+        key: 'COCOS_PERF_UUID_BATCH_TRACE',
+        defaultEnabled: false,
+        description: '记录 UUID 批次与读取延迟',
+    },
+    uuidWindow: {
+        key: 'COCOS_PERF_UUID_WINDOW',
+        defaultEnabled: false,
+        description: '按库滑窗读取 Meta',
+    },
+    uuidStream: {
+        key: 'COCOS_PERF_UUID_STREAM',
+        defaultEnabled: false,
+        description: '枚举时并行提取 UUID',
+    },
+    uuidEarlyDb: {
+        key: 'COCOS_PERF_UUID_EARLY_DB',
+        defaultEnabled: false,
+        description: '按库提前发布完成的索引',
     },
     lazyUuidIndexBoundedConcurrency: {
         key: 'COCOS_PERF_LAZY_UUID_INDEX_BOUNDED_CONCURRENCY',

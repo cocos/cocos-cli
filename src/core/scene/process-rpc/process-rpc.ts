@@ -161,8 +161,13 @@ export class ProcessRPC<TModules extends Record<string, any>> {
             }
 
             try {
+                const trace = module === 'Editor' && (method === 'open' || method === 'queryCurrent')
+                    && typeof process !== 'undefined' && process.env?.COLDSTART_SCENE_TIMING === '1';
+                const received = trace ? performance.now() : 0;
                 const result = await target[method](...(args || []));
+                const completed = trace ? performance.now() : 0;
                 this.reply({ id, type: 'response', result });
+                if (trace) console.log('[scene-rpc] worker', method, id, received, completed, performance.now());
             } catch (e: any) {
                 this.reply({ id, type: 'response', error: e?.message || String(e) });
             }
@@ -252,7 +257,12 @@ export class ProcessRPC<TModules extends Record<string, any>> {
                 }, options.timeout)
                 : null;
 
+            const trace = req.module === 'Editor' && (req.method === 'open' || req.method === 'queryCurrent')
+                && typeof process !== 'undefined' && process.env?.COLDSTART_SCENE_TIMING === '1';
+            const begin = trace ? performance.now() : 0;
+            let sent = 0;
             this.callbacks.set(id, (res) => {
+                if (trace) console.log('[scene-rpc] host', req.method, id, begin, sent, performance.now());
                 if (timer) clearTimeout(timer);
                 if (res.error) reject(new Error(res.error));
                 else resolve(res.result);
@@ -262,6 +272,7 @@ export class ProcessRPC<TModules extends Record<string, any>> {
                 throw new Error('RPC 尚未挂载进程且未开启 Web 模式');
             }
             this.process.send?.(req);
+            if (trace) sent = performance.now();
         });
     }
 

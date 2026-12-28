@@ -1,3 +1,4 @@
+import { markStartup, flushStartup } from './assets/distributed/startup-trace';
 import { join } from 'path';
 import type { IBuildCommandOption, Platform } from './builder/@types/protected';
 import utils from './base/utils';
@@ -141,6 +142,8 @@ export default class Launcher {
             await startServer(port);
             // 构建、场景
             await this.startPacks(SERVICE_PACKS, { scene: { allowedOrigins: options.allowedOrigins } });
+            markStartup('services-ready');
+            flushStartup();
             if (options.publishReady !== false) await this.ownership!.publish({ state: 'ready' });
         } catch (error) {
             await this.cleanup().catch(cleanupError => console.error('[Backend] Startup cleanup failed; ownership retained:', cleanupError));
@@ -149,29 +152,32 @@ export default class Launcher {
     }
 
     private async startupWithScenePrewarm(port?: number, options: { allowedOrigins?: string[]; publishReady?: boolean } = {}) {
+        markStartup('import-start');
         const importP = this.import();
         importP.catch(err => console.error('[Scene prewarm] asset import rejected:', err));
         let released = false;
         let gameRunReleased = false;
         const twoStageGate = isPerfSwitchEnabled('sceneTwoStageGate');
         const { startScenePrewarm, releaseScenePrewarm, init: initScene } = await import('./scene/index');
-        const releaseOnce = async (): Promise<void> => {
+        const releaseOnce = async (reason: string): Promise<void> => {
             if (released) return;
             released = true;
             await releaseScenePrewarm();
+            markStartup('prewarm-release', reason);
         };
-        const releaseGameRunOnce = async (): Promise<void> => {
+        const releaseGameRunOnce = async (reason: string): Promise<void> => {
             if (gameRunReleased) return;
             gameRunReleased = true;
             const { sceneWorker } = await import('./scene/main-process/scene-worker');
             sceneWorker.releaseGameRunGate();
+            markStartup('game-run-release', reason);
         };
         try {
             this.serverStarted = true;
             await startServer(port);
             startScenePrewarm(GlobalPaths.enginePath, this.projectPath);
 
-            if (twoStageGate) {
+            if (twoStageGate && !isPerfSwitchEnabled('unifyPreImportBatch')) {
                 const stageOneStartedAt = Date.now();
                 const scriptsBudgetMs = getStageOneScriptsBudgetMs();
                 console.log(`[stage-one-gate] scripts budget=${scriptsBudgetMs} ms`);
@@ -214,37 +220,40 @@ export default class Launcher {
                     await initScene();
                     if (released) return;
                     console.log(`[Scene two-stage gate] stage-1 gate released after ${Date.now() - stageOneStartedAt}ms (early script pack settled + internal db startup)`);
-                    await releaseOnce();
+                    await releaseOnce('early-scripts-internal');
                 })().catch(err => {
                     console.warn(`[Scene two-stage gate] early stage-1 release failed, fallback to normal release: ${(err as Error)?.message || String(err)}`);
                 });
             }
 
             await importP;
+            markStartup('import-complete');
             if (twoStageGate) {
-                await releaseGameRunOnce();
+                await releaseGameRunOnce('import-complete');
             }
             const preScenePacks = resolvePackOrder(SERVICE_PACKS).filter(name => name !== 'scene');
             const gateBeforeBuildCore = isPerfSwitchEnabled('sceneGateBeforeBuildCore') && !twoStageGate;
             if (gateBeforeBuildCore) {
                 await initScene();
-                await releaseOnce();
+                await releaseOnce('before-packs');
                 console.log('[scene-gate-before-build-core] released prewarm gate before preScenePacks after importP');
                 await this.startPacks(preScenePacks, { scene: { allowedOrigins: options.allowedOrigins } });
             } else {
                 await this.startPacks(preScenePacks, { scene: { allowedOrigins: options.allowedOrigins } });
                 await initScene();
 
-                await releaseOnce();
+                await releaseOnce('after-packs');
             }
             if (twoStageGate) {
-                await releaseGameRunOnce();
+                await releaseGameRunOnce('after-packs');
             }
             await this.startPacks(SERVICE_PACKS, { scene: { allowedOrigins: options.allowedOrigins } });
+            markStartup('services-ready');
+            flushStartup();
             if (options.publishReady !== false) await this.ownership!.publish({ state: 'ready' });
         } catch (error) {
-            await releaseOnce().catch(re => console.error('[Scene prewarm] release on error failed:', re));
-            await releaseGameRunOnce().catch(re => console.error('[Scene prewarm] game-run gate release on error failed:', re));
+            await releaseOnce('error').catch(re => console.error('[Scene prewarm] release on error failed:', re));
+            await releaseGameRunOnce('error').catch(re => console.error('[Scene prewarm] game-run gate release on error failed:', re));
             await this.cleanup().catch(cleanupError => console.error('[Backend] Startup cleanup failed; ownership retained:', cleanupError));
             throw error;
         }
