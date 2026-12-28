@@ -99,8 +99,6 @@ test('goal management is opt-in, preserves frozen criteria, pauses, and rejects 
 test('only an explicit continuation of the last bound game goal carries over in the same session', t => {
     const { root, write } = fixture(t);
     const web = require('../web-playtest/request-hook.cjs');
-    const db = web.state(root);
-    t.after(() => db.close());
     function prompt(text, session = 'one') {
         const result = web.event(db, root, { hook_event_name: 'UserPromptSubmit', session_id: session, prompt: text });
         if (db.isTransaction) db.exec('COMMIT');
@@ -111,20 +109,24 @@ test('only an explicit continuation of the last bound game goal carries over in 
         web.bind(db, root, id, ['fire']);
         db.exec('COMMIT');
     }
-    const first = command(root, 'set');
-    associate();
-    assert.match(prompt('继续修复', 'other'), /playtest bind/);
-    assert.match(prompt('继续修复'), /沿用上轮/);
-    assert.match(prompt('continue.'), /沿用上轮/);
-    assert.match(prompt('继续修复，换一种玩法'), /playtest bind/);
-    assert.match(prompt('继续'), /playtest bind/);
-    associate();
-    command(root, 'clear', first.goal);
-    command(root, 'set');
-    assert.match(prompt('继续修复'), /playtest bind/);
-    associate();
-    write('settings/game-agent-playtest.json', { ...plan, intent: 'fire again' });
-    assert.match(prompt('继续修复'), /playtest bind/);
+    // Windows requires the database to be closed before fixture cleanup runs.
+    const db = web.state(root);
+    try {
+        const first = command(root, 'set');
+        associate();
+        assert.match(prompt('继续修复', 'other'), /playtest bind/);
+        assert.match(prompt('继续修复'), /沿用上轮/);
+        assert.match(prompt('continue.'), /沿用上轮/);
+        assert.match(prompt('继续修复，换一种玩法'), /playtest bind/);
+        assert.match(prompt('继续'), /playtest bind/);
+        associate();
+        command(root, 'clear', first.goal);
+        command(root, 'set');
+        assert.match(prompt('继续修复'), /playtest bind/);
+        associate();
+        write('settings/game-agent-playtest.json', { ...plan, intent: 'fire again' });
+        assert.match(prompt('继续修复'), /playtest bind/);
+    } finally { db.close(); }
 });
 
 test('goal rejects a bare PASS and distinguishes execution failure from missing evidence', t => {
