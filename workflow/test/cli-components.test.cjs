@@ -975,6 +975,8 @@ test('each platform plugin becomes a component of its own, with its own node_mod
     write(plugins, 'WeChat/node_modules/legacy/lib/typescript.js');
     write(plugins, 'WeChat/node_modules/typescript/package.json', { name: 'other', version: '1.0.0' });
     write(plugins, 'WeChat/node_modules/typescript/lib/tsserver.js');
+    write(plugins, 'WeChat/tools/node_modules/typescript/package.json', { name: 'typescript' });
+    write(plugins, 'WeChat/tools/node_modules/typescript/lib/tsserver.js');
     write(plugins, 'WeChat/node_modules/native-opt/package.json', { name: 'native-opt', version: '1.0.0', os: ['darwin'], cpu: ['arm64'] });
     write(plugins, 'WeChat/node_modules/native-opt/README.md', 'darwin');
     write(plugins, 'not-a-plugin/readme.md');
@@ -997,6 +999,8 @@ test('each platform plugin becomes a component of its own, with its own node_mod
         'packages/platforms/WeChat/node_modules/typescript/lib/tsserver.js',
         'packages/platforms/WeChat/node_modules/typescript/package.json',
         'packages/platforms/WeChat/package.json',
+        'packages/platforms/WeChat/tools/node_modules/typescript/lib/tsserver.js',
+        'packages/platforms/WeChat/tools/node_modules/typescript/package.json',
     ]);
     const unpacked = temporary(t);
     await tar.extract({ file: pluginArchive, cwd: unpacked });

@@ -737,7 +737,7 @@ test('release trims installed TypeScript editor files and launchers without foll
     const external = path.join(root, 'external');
     const manifest = 'node_modules/typescript/package.json';
     const bin = { tsc: 'bin/tsc', tsserver: 'bin/tsserver' };
-    for (const prefix of ['packages/engine/', 'node_modules/other/']) {
+    for (const prefix of ['packages/engine/', 'static/tools/xiaomi-pack-tools/', 'packages/platforms/foo/tools/', 'node_modules/other/']) {
         write(dir, prefix + 'node_modules/typescript/package.json', { name: 'typescript' });
     }
     const original = write(external, manifest, { name: 'typescript', bin });
@@ -750,6 +750,8 @@ test('release trims installed TypeScript editor files and launchers without foll
     const keep = [
         write(external, 'node_modules/typescript/lib/tsserver.js'),
         write(dir, 'packages/engine/node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'static/tools/xiaomi-pack-tools/node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'packages/platforms/foo/tools/node_modules/typescript/lib/tsserver.js'),
         write(dir, 'node_modules/other/lib/tsserver.js'),
         write(dir, 'node_modules/typescript/lib/_tsc.js'),
         write(dir, 'node_modules/.bin/tsc.cmd'),

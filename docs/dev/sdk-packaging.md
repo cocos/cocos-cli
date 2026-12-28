@@ -38,7 +38,7 @@ Actions 在测试通过后、生成 ZIP 前会再次检查引擎提交、工作�
 
 `pack:cli-sdk` 和 `npm run release` 都保留小游戏平台的运行文件和工具 ZIP，排除平台根目录下的 `adapter/`、`scripts/` 及构建产物中的源码映射。
 
-CLI 发布包、独立 CLI SDK 和 npm 组件保留各依赖所需的 `typescript` 和 `@cocos/typescript` 版本，包括编译器 API、`tsc`、类型声明和本地化诊断信息。打包时排除 `tsserver`、`typingsInstaller` 等编辑器服务文件。需要语言服务的编辑器应使用自己的 TypeScript 安装。开发目录和 Engine SDK 不受影响。
+CLI 发布包、独立 CLI SDK 和 npm 组件保留各依赖所需的 `typescript` 和 `@cocos/typescript` 版本，包括编译器 API、`tsc`、类型声明和本地化诊断信息。打包时排除 `tsserver`、`typingsInstaller` 等编辑器服务文件，并同步移除对应的 `tsserver` 命令声明。需要语言服务的编辑器应使用自己的 TypeScript 安装。开发目录、Engine SDK 和独立工具自带的依赖不受此裁剪影响。
 
 ### 从 CDN 使用已发布的平台插件
 

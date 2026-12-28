@@ -53,6 +53,8 @@ async function planTypeScriptTrim(sources) {
     const omit = new Set();
     const manifests = new Map();
     for (const file of sources.keys()) {
+        // Standalone tools ship with their own dependencies and installation digests.
+        if (!/^(?:packages\/(?:platforms\/)?[^/]+\/)?node_modules\//.test(file)) continue;
         const match = /(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/]+\/((?:lib|bin|loc)\/.+)$/.exec(file);
         if (!match || !isTypeScriptEditorFile(match[1])) continue;
         const root = file.slice(0, -match[1].length);
@@ -81,7 +83,7 @@ async function pruneTypeScriptEditorFiles(dir) {
         '**/node_modules/.bin/tsserver{,.cmd,.ps1}',
     ], {
         cwd: dir, dot: true, onlyFiles: false, objectMode: true, followSymbolicLinks: false,
-        expandDirectories: false, ignore: ['packages/engine/**'],
+        expandDirectories: false, ignore: ['packages/engine/**', 'static/tools/**', 'packages/platforms/*/tools/**'],
     });
     const sources = new Map(entries.filter(entry => entry.dirent.isFile()).map(entry => [entry.path, path.join(dir, entry.path)]));
     const { omit, manifests } = await planTypeScriptTrim(sources);
