@@ -31,7 +31,7 @@ const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent, planTypeScriptTrim } = require('./release-files');
-const { foreignHostTool, hostToolArchive } = require('./host-tools');
+const { isQuickGameCache, foreignHostTool, hostToolArchive, requiredQuickGameTool, assertQuickGameUnzip } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
 const { mapReleaseItems } = require('./utils');
@@ -307,15 +307,21 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         const realRoot = await fsp.realpath(root);
         const candidates = [];
         const filteredTools = [];
+        const tool = requiredQuickGameTool(manifest, entry);
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
             if (name === '.bin' || isExcludedName(name)) return;
+            if (isQuickGameCache(relative.slice(1), tool)) return;
             const real = await fsp.realpath(source).catch(error => {
                 // Local plugins may contain dangling links. Every staged release file is required.
                 if (platformLockSha256 || error.code !== 'ENOENT') throw error;
             });
             if (!real) return; // 断掉的链接
             if (!within(realRoot, real)) throw new Error(`Platform plugin link escapes its directory: ${source} -> ${real}`);
+            // A junction can expose the extracted toolchain again under a different name.
+            if (tool && real !== source && isQuickGameCache(path.relative(realRoot, real).split(path.sep).join('/'), tool)) {
+                throw new Error('Platform plugin link targets a quick-game cache: ' + source);
+            }
             if (isExcludedName(path.basename(real))) return; // 换个名字指向私有文件的链接
             const stat = await fsp.stat(real);
             if (stat.isDirectory()) {
@@ -329,7 +335,8 @@ async function planPlatformPlugins(directory, platformLockSha256) {
                     filteredTools.push(destination);
                     return;
                 }
-                const archive = await hostToolArchive(destination, real);
+                const requiredTool = destination === tool?.path ? tool : undefined;
+                const archive = await hostToolArchive(destination, real, undefined, process.platform, requiredTool);
                 const content = archive ?? await platformRuntimeContent(real, destination);
                 // Mac signing can change any tool ZIP. The release lock covers its original bytes.
                 const hostArchive = Boolean(archive || (platformLockSha256 && /^\/tools\/.+\.zip$/i.test(relative)));
@@ -345,6 +352,8 @@ async function planPlatformPlugins(directory, platformLockSha256) {
             if (content) Object.assign(file, { content, bytes: content.length });
         }
         const paths = new Set(files.map(file => file.path));
+        if (tool && !paths.has(tool.path)) throw new Error('Missing platform tool ZIP: ' + tool.path);
+        if (tool) assertQuickGameUnzip(PLATFORMS_DIR + '/' + entry, file => paths.has(file));
         assertPinkBuildEntries(manifest, entry, file => paths.has(`${PLATFORMS_DIR}/${entry}/${file}`));
         plugins.push({ component, platform, filteredTools, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
     }
@@ -385,7 +394,8 @@ async function markHostFiles(files, hostFiles, filteredTools = []) {
 
 /** dryRun：只看不改。真正打包（不是 dry-run）时和 CLI SDK 一样核对、必要时重新取一遍本机已装的工具 */
 async function planCliComponents({ source, platforms, dryRun = true, preparedRelease = false, platformLockSha256 }) {
-    const plan = await planSdk({ kind: 'cli', source, dryRun, preparedRelease });
+    // npm plugins come exclusively from the selected platforms directory, with their own node_modules.
+    const plan = await planSdk({ kind: 'cli', source, dryRun, preparedRelease, includePlatforms: false });
     const root = plan.root;
     // 入口靠命令清单认命令；清单和实际的命令对不上，装出来的入口就会认错命令
     const { generateCommandManifest, serialize } = require('./generate-command-manifest');
@@ -399,8 +409,7 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
     const packOf = createPackResolver(packs);
     const ruleOf = createFileResolver(catalog);
 
-    // 平台插件不走 SDK 那套规则（它会丢掉插件自带的 node_modules），单独处理
-    const files = plan.files.filter(file => !file.path.startsWith(`${PLATFORMS_DIR}/`));
+    const files = plan.files;
     const assigned = new Map();
     const unassigned = [];
     for (const file of files) {
