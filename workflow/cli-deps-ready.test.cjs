@@ -18,6 +18,8 @@ test('cached CLI dependencies and build outputs are reused only when required fi
         'node_modules/ts-jest/package.json',
         'node_modules/typescript/package.json',
         'node_modules/tsx/package.json',
+        'packages/asset-db/node_modules/fs-extra/package.json',
+        'packages/asset-db/node_modules/universalify/package.json',
         'dist/cli.js',
         'dist/index.js',
         'dist/entry/cli.js',

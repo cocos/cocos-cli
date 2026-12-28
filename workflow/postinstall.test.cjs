@@ -156,7 +156,12 @@ test('CI restores downloads before installation and caches tools after successfu
         assert.ok(save > (id === 'tools-cache' ? build : install));
         assert.equal(steps[save].with.path, steps[restore].with.path);
         const cacheMiss = `steps.${id}.outputs.cache-hit != 'true'`;
-        assert.equal(steps[save].if, id === 'tools-cache' ? `${preparesEngineSource} && inputs.build-profile != 'dts' && ${cacheMiss}` : cacheMiss);
+        const expectedIf = id === 'tools-cache'
+            ? `${preparesEngineSource} && inputs.build-profile != 'dts' && ${cacheMiss}`
+            : id === 'cli-deps-cache'
+                ? `${cacheMiss} || steps.cli-deps-ready.outputs.ready != 'true'`
+                : cacheMiss;
+        assert.equal(steps[save].if, expectedIf);
         if (id === 'tools-cache') assert.equal(steps[restore].if, "inputs.build-profile != 'dts'");
     }
     const toolsCache = steps.find(step => step.id === 'tools-cache');
@@ -211,6 +216,7 @@ test('quick compilation cache is exact, validated and never skips the CLI build'
     assert.equal(skipDtsCli.if, "inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts != 'true'");
     const dtsBuild = steps.find(step => step.run?.includes('npx tsc -b') && step.run?.includes('workflow/prepare-dts.js'));
     assert.equal(dtsBuild.if, "inputs.prepare-engine-source == 'true' && inputs.build-profile == 'dts'");
+    assert.match(dtsBuild.run, /node workflow\/build-cc-module\.js/);
     assert.equal(hit.env.COCOS_STRICT_TOOL_DOWNLOADS, 'true');
     assert.match(hit.run, /tsc -p packages\/engine-compiler[\s\S]+restore-engine-adapters\.cjs[\s\S]+npm run setup:cli -- --force/);
     assert.equal(save.with.path, restore.with.path);
@@ -248,14 +254,17 @@ test('PR Test splits serial unit files across three shards', () => {
     const rest = workflow.jobs['pr-test-serial'].steps.find(step => step.run === 'npm run test:quiet -- --serial-only --serial-shard=${{ matrix.shard }}/3 --exclude-isolated');
     assert.ok(first);
     assert.ok(rest);
-    assert.deepEqual(workflow.jobs['pr-test-serial'].strategy.matrix.os, ['windows-2022', 'macos-latest']);
+    assert.deepEqual(workflow.jobs['pr-test-serial'].strategy.matrix.os, ['windows-2022']);
     assert.deepEqual(workflow.jobs['pr-test-serial'].strategy.matrix.shard, [2, 3]);
     assert.equal(workflow.jobs['pr-test-serial'].needs, 'check-changes');
+    assert.equal(workflow.jobs['pr-test-serial-macos']['runs-on'], 'macos-latest');
+    assert.match(workflow.jobs['pr-test-serial-macos'].steps.find(step => step.name === 'Run serial unit tests').run, /--serial-shard=2\/3[\s\S]*--serial-shard=3\/3/);
     const setup = workflow.jobs['pr-test-serial'].steps.find(step => step.uses === './.github/actions/setup-env');
     assert.equal(setup.with['run-workflow-tests'], 'false');
-    assert.equal(setup.with['generate-dts'], 'false');
+    assert.equal(setup.with['generate-dts'], undefined);
     const mainSetup = workflow.jobs['pr-test'].steps.find(step => step.uses === './.github/actions/setup-env');
-    assert.equal(mainSetup.with['generate-dts'], 'false');
+    assert.equal(mainSetup.with['generate-dts'], undefined);
+    assert.equal(workflow.defaults.run.shell, 'bash');
     assert.equal(workflow.jobs['pr-test'].steps.some(step => step.name === 'Run E2E tests'), false);
     const e2e = workflow.jobs['pr-test-e2e'];
     assert.equal(e2e.needs, 'check-changes');
@@ -266,8 +275,12 @@ test('PR Test splits serial unit files across three shards', () => {
     assert.ok(e2e.steps.some(step => step.name === 'Check E2E coverage'));
     assert.equal(e2e.steps.find(step => step.name === 'Run E2E tests').with['jest-args'], '--testPathIgnorePatterns=builder-desktop.e2e --testPathIgnorePatterns=builder-mobile.e2e --testPathIgnorePatterns=cli/build.e2e --testPathIgnorePatterns=build-windows.e2e');
     const builder = workflow.jobs['pr-test-e2e-builder'];
-    assert.deepEqual(builder.strategy.matrix.platform, ['desktop', 'mobile']);
-    assert.equal(builder.steps.find(step => step.name === 'Run E2E tests').with['jest-args'], '--testPathPattern=builder-${{ matrix.platform }}.e2e');
+    assert.deepEqual(builder.strategy.matrix.include.map(entry => [entry.os, entry.platform]), [
+        ['windows-2022', 'desktop'],
+        ['windows-2022', 'mobile'],
+        ['macos-latest', 'desktop-mobile'],
+    ]);
+    assert.equal(builder.steps.find(step => step.name === 'Run E2E tests').with['jest-args'], '${{ matrix.jest_args }}');
     assert.equal(workflow.jobs['pr-test-e2e-cli-build'].steps.find(step => step.name === 'Run E2E tests').with['jest-args'], '--testPathPattern=cli/build.e2e');
     assert.equal(workflow.jobs['pr-test-e2e-windows-build']['runs-on'], 'windows-2022');
     assert.equal(workflow.jobs['pr-test-e2e-windows-build'].steps.find(step => step.name === 'Run E2E tests').with['jest-args'], '--testPathPattern=build-windows.e2e');
@@ -276,15 +289,19 @@ test('PR Test splits serial unit files across three shards', () => {
     assert.ok(setupAction.runs.steps.some(step => step.name === 'Restore engine library'));
     assert.ok(workflow.jobs['pr-test-serial'].steps.some(step => step.name === 'Save engine library'));
     assert.ok(workflow.jobs['pr-test-e2e'].steps.some(step => step.name === 'Save engine library'));
-    assert.equal(workflow.jobs['pr-test-agent-install'].steps.some(step => step.run?.includes('tests/agent-install-contracts.test.ts')), false);
+    assert.equal(workflow.jobs['pr-test-agent-install'].steps.find(step => step.name === 'Run agent install tests').run.includes('tests/agent-install-contracts.test.ts'), false);
+    assert.equal(workflow.jobs['pr-test-agent-install'].steps.find(step => step.name === 'Run remaining agent install tests').if, "runner.os == 'macOS'");
     assert.equal(workflow.jobs['pr-test-agent-install'].steps.find(step => step.name === 'Run agent install tests').env.COCOS_TEST_CLI, 'dist');
+    assert.equal(workflow.jobs['pr-test-agent-install-contracts']['runs-on'], 'windows-2022');
     assert.ok(workflow.jobs['pr-test-agent-install-contracts'].steps.some(step => step.run?.includes('tests/agent-install-contracts.test.ts')));
     assert.equal(workflow.jobs['pr-test-agent-install-contracts'].steps.find(step => step.name === 'Run agent install contract tests').env.COCOS_TEST_CLI, 'dist');
     assert.equal(workflow.jobs['pr-test-agent-install-contracts'].steps.some(step => step.run?.includes('client.test.cjs')), false);
     assert.ok(workflow.jobs['pr-test-agent-install-contracts'].steps.some(step => step.name === 'Save engine library'));
+    assert.equal(workflow.jobs['pr-test-agent-install-web-client']['runs-on'], 'windows-2022');
     assert.ok(workflow.jobs['pr-test-agent-install-web-client'].steps.some(step => step.run?.includes('web-playtest/client.test.cjs')));
     assert.equal(workflow.jobs['pr-test-agent-install-web-client'].steps.find(step => step.name === 'Run agent install Web client tests').env.COCOS_TEST_CLI, 'dist');
     assert.ok(workflow.jobs['pr-test-agent-install-web-client'].steps.some(step => step.name === 'Save engine library'));
+    assert.equal(workflow.jobs['pr-test-checks'].steps.find(step => step.uses === './.github/actions/setup-env').with['generate-dts'], undefined);
     assert.ok(workflow.jobs['pr-test-checks'].steps.some(step => step.run === 'npm run test:cli-components' || step.run?.includes('npm run test:cli-components')));
     assert.equal(workflow.jobs['pr-test'].steps.some(step => step.run?.includes('test:cli-components')), false);
 });

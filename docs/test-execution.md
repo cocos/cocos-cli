@@ -7,7 +7,7 @@
 1. parallel：`maxWorkers: 2`，关闭 `detectOpenHandles`，不加载项目清理钩子。
 2. serial：等待 parallel 进程退出后，以 `--runInBand` 执行其余测试。
 
-PR Test 把串行文件拆成三片：主任务跑 `--serial-shard=1/3 --exclude-isolated`，`pr-test-serial` 跑 `--serial-only --serial-shard=2/3` 和 `3/3`，同样排除独立文件。安装测试在 `pr-test-agent-install` 里用 3 个 worker 跑，合同测试单独放在 `pr-test-agent-install-contracts`，Web 试玩客户端合同再放到 `pr-test-agent-install-web-client`。这三个作业都设置 `COCOS_TEST_CLI=dist`。安装和合同作业走已经编译好的 `dist/cli.js`。Web 客户端作业直接跑 `client.test.cjs`。本地默认仍用 `tsx` 跑 `src/cli.ts`，并由 `tests/agent-install-web-client.test.ts` 调用同一份客户端合同。合同测试内部的 Node 用例用 `--test-concurrency=4`。分片按 `workflow/serial-durations.json` 里的耗时装箱，避免慢文件挤在同一片。E2E 拆成 `pr-test-e2e`、`pr-test-e2e-builder`、`pr-test-e2e-cli-build`，Windows 另有 `pr-test-e2e-windows-build`。构建用例再按 web-desktop 和 web-mobile 分到两个作业，避免两次真实构建排在同一台机器上。类型检查、CLI 组件和模拟器构建在 `pr-test-checks`。同一进程里对已构建 CLI 的 dry-run 规划会复用第一次结果。模拟器运行时按引擎和构建脚本缓存，命中且产物完整时跳过重编。引擎内部资源库 `packages/engine/editor/library` 按引擎提交缓存，命中后场景和 E2E 启动不再重新导入这批内部资源。本地默认仍一次跑完全部串行文件。
+PR Test 把串行文件拆成三片：主任务跑 `--serial-shard=1/3 --exclude-isolated`，Windows 的 `pr-test-serial` 跑 `--serial-only --serial-shard=2/3` 和 `3/3`，macOS 由 `pr-test-serial-macos` 顺序跑这两片，同样排除独立文件。安装测试在 `pr-test-agent-install` 里用 3 个 worker 跑。Windows 把合同测试和 Web 试玩客户端合同分别放到 `pr-test-agent-install-contracts` 与 `pr-test-agent-install-web-client`；macOS 在同一个安装作业里继续跑这两项，避免托管 runner 排队被取消。这些作业都设置 `COCOS_TEST_CLI=dist`。安装和合同作业走已经编译好的 `dist/cli.js`。Web 客户端直接跑 `client.test.cjs`。本地默认仍用 `tsx` 跑 `src/cli.ts`，并由 `tests/agent-install-web-client.test.ts` 调用同一份客户端合同。合同测试内部的 Node 用例用 `--test-concurrency=4`。分片按 `workflow/serial-durations.json` 里的耗时装箱，避免慢文件挤在同一片。E2E 拆成 `pr-test-e2e`、`pr-test-e2e-builder`、`pr-test-e2e-cli-build`，Windows 另有 `pr-test-e2e-windows-build`。Windows 构建用例再按 web-desktop 和 web-mobile 分到两个作业；macOS 在一个构建作业里跑完这两个平台。类型检查、CLI 组件和模拟器构建在 `pr-test-checks`。同一进程里对已构建 CLI 的 dry-run 规划会复用第一次结果。模拟器运行时按引擎和构建脚本缓存，命中且产物完整时跳过重编。引擎内部资源库 `packages/engine/editor/library` 按引擎提交缓存，命中后场景和 E2E 启动不再重新导入这批内部资源。本地默认仍一次跑完全部串行文件。Windows 作业使用 bash，这样 `npm run` 后面的分片参数能传到 `workflow/test.js`。
 
 普通 `test/it` 在同一文件内仍顺序执行。第一组测试失败后继续执行第二组，最终返回失败；进程启动失败或被中断则停止。
 
@@ -64,9 +64,9 @@ E2E 仍以单 worker 执行。共享服务中的当前场景和资源状态不�
 
 共享 setup 缓存 npm 下载目录和 `static/tools`，安装与构建步骤仍每次执行。npm 缓存按系统、架构、Node 版本、根 lockfile 和 `repo.json` 区分；依赖变化时可以复用同平台的已下载包。工具缓存按系统、架构、minimal 模式和下载脚本内容精确匹配，不回退到旧版本工具。
 
-CI 工具下载失败会终止安装，缓存仅在安装成功后保存，并在测试开始前完成保存。PR 检查会缓存引擎源码和引擎依赖；命中后用 `workflow/engine-source-ready.js` 核对 tag 与 `node_modules`，一致则跳过重新 fetch 和 `install:engine`。编译产物仍按 Editor/Web 快速编译缓存复用。PR 检查还会缓存 CLI 的 `node_modules` 和 `dist` 等构建产物；命中后仍重新执行构建，只保留已有输出做增量编译。测试项目不缓存。首次运行填充缓存，后续命中时才可评估收益；比较环境准备总耗时时需包含缓存恢复与保存的时间。
+CI 工具下载失败会终止安装，缓存仅在安装成功后保存，并在测试开始前完成保存。PR 检查会缓存引擎源码和引擎依赖；命中后用 `workflow/engine-source-ready.js` 核对 tag 与 `node_modules`，一致则跳过重新 fetch 和 `install:engine`。编译产物仍按 Editor/Web 快速编译缓存复用。PR 检查还会缓存 CLI 的 `node_modules`、`packages/asset-db/node_modules` 和 `dist` 等构建产物；命中后仍重新执行构建，只保留已有输出做增量编译。测试项目不缓存。首次运行填充缓存，后续命中时才可评估收益；比较环境准备总耗时时需包含缓存恢复与保存的时间。
 
-PR Test 的环境准备不再生成公开 DTS，声明文件只由 Check DTS 生成和核对。Check DTS 使用 `build-profile: dts`：安装引擎声明并编译 TypeScript，跳过引擎快速编译、工具下载和引擎选择测试。仅文档变更时，`workflow/ci-pr-changes.js` 会跳过 PR Test 和 Check DTS；`static/` 下的运行时说明仍会跑全量检查。仅 DTS 文件变更时仍跳过 PR Test，Check DTS 继续运行。
+单元测试、串行分片和 `pr-test-checks` 会生成公开 DTS，因为这些作业要核对 `packages/cocos-cli-types`。E2E 和安装作业跳过公开 DTS。Check DTS 使用 `build-profile: dts`：安装引擎声明、生成 cc-module 类型并编译 TypeScript，跳过引擎快速编译、工具下载和引擎选择测试。仅文档变更时，`workflow/ci-pr-changes.js` 会跳过 PR Test 和 Check DTS；`static/` 下的运行时说明仍会跑全量检查。仅 DTS 文件变更时仍跳过 PR Test，Check DTS 继续运行。
 
 ## 耗时对比
 

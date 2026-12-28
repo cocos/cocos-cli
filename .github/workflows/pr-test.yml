@@ -14,6 +14,11 @@ concurrency:
     format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: true
 
+# Windows PowerShell does not forward npm `--` args, so shard flags never reach test.js.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check-changes:
     # 检查是否有需要运行 pr-test 的文件变更
@@ -85,7 +90,6 @@ jobs:
         uses: ./.github/actions/setup-env
         with:
           cache-engine-compile: 'true'
-          generate-dts: 'false'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
 
@@ -123,7 +127,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-latest]
+        os: [windows-2022]
         shard: [2, 3]
 
     runs-on: ${{matrix.os}}
@@ -149,7 +153,6 @@ jobs:
         with:
           cache-engine-compile: 'true'
           run-workflow-tests: 'false'
-          generate-dts: 'false'
           test-engine-selection: 'false'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
@@ -163,6 +166,61 @@ jobs:
             jest-v1-${{ runner.os }}-${{ runner.arch }}-node22.17.0-${{ hashFiles('package-lock.json', 'repo.json', 'jest*.ts', 'tsconfig*.json') }}-
       - name: Run serial unit tests
         run: npm run test:quiet -- --serial-only --serial-shard=${{ matrix.shard }}/3 --exclude-isolated
+      - name: Save Jest cache
+        if: steps.jest-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/jest
+          key: ${{ steps.jest-cache.outputs.cache-primary-key }}
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
+
+  # Keep one macOS serial job so hosted arm64 runners are not exhausted by extra shards.
+  pr-test-serial-macos:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+    runs-on: macos-latest
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Restore Jest cache
+        id: jest-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/jest
+          key: jest-v1-${{ runner.os }}-${{ runner.arch }}-node22.17.0-${{ hashFiles('package-lock.json', 'repo.json', 'jest*.ts', 'tsconfig*.json') }}-${{ github.sha }}
+          restore-keys: |
+            jest-v1-${{ runner.os }}-${{ runner.arch }}-node22.17.0-${{ hashFiles('package-lock.json', 'repo.json', 'jest*.ts', 'tsconfig*.json') }}-
+      - name: Run serial unit tests
+        run: |
+          npm run test:quiet -- --serial-only --serial-shard=2/3 --exclude-isolated
+          npm run test:quiet -- --serial-only --serial-shard=3/3 --exclude-isolated
       - name: Save Jest cache
         if: steps.jest-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -216,6 +274,13 @@ jobs:
         env:
           COCOS_TEST_CLI: dist
         run: npx jest --config jest.serial.config.ts --maxWorkers=3 tests/agent-install.test.ts tests/agent-install-upgrade.test.ts tests/agent-install-preview.test.ts tests/agent-install-engine.test.ts
+      - name: Run remaining agent install tests
+        if: runner.os == 'macOS'
+        env:
+          COCOS_TEST_CLI: dist
+        run: |
+          npx jest --config jest.serial.config.ts --runInBand tests/agent-install-contracts.test.ts
+          node --disable-warning=ExperimentalWarning --test static/game-tools/cocos-game-development/web-playtest/client.test.cjs
       - name: Save engine library
         if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
         uses: ./.github/actions/save-engine-library
@@ -227,12 +292,7 @@ jobs:
     needs: check-changes
     if: needs.check-changes.outputs.should_run == 'true'
 
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, macos-latest]
-
-    runs-on: ${{matrix.os}}
+    runs-on: windows-2022
 
     env:
       NODE_OPTIONS: --max-old-space-size=8192
@@ -274,12 +334,7 @@ jobs:
     needs: check-changes
     if: needs.check-changes.outputs.should_run == 'true'
 
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, macos-latest]
-
-    runs-on: ${{matrix.os}}
+    runs-on: windows-2022
 
     env:
       NODE_OPTIONS: --max-old-space-size=8192
@@ -349,7 +404,6 @@ jobs:
         with:
           cache-engine-compile: 'true'
           run-workflow-tests: 'false'
-          generate-dts: 'false'
           test-engine-selection: 'false'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
@@ -463,8 +517,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-latest]
-        platform: [desktop, mobile]
+        include:
+          - os: windows-2022
+            platform: desktop
+            jest_args: '--testPathPattern=builder-desktop.e2e'
+          - os: windows-2022
+            platform: mobile
+            jest_args: '--testPathPattern=builder-mobile.e2e'
+          - os: macos-latest
+            platform: desktop-mobile
+            jest_args: '--testPathPattern=builder-(desktop|mobile)\\.e2e'
 
     runs-on: ${{matrix.os}}
 
@@ -503,7 +565,7 @@ jobs:
         uses: ./.github/actions/run-e2e-tests
         with:
           report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
-          jest-args: '--testPathPattern=builder-${{ matrix.platform }}.e2e'
+          jest-args: ${{ matrix.jest_args }}
       - name: Save engine library
         if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
         uses: ./.github/actions/save-engine-library

@@ -8,6 +8,8 @@ const required = [
     'node_modules/ts-jest/package.json',
     'node_modules/typescript/package.json',
     'node_modules/tsx/package.json',
+    'packages/asset-db/node_modules/fs-extra/package.json',
+    'packages/asset-db/node_modules/universalify/package.json',
 ];
 
 function cliDepsReady(base = root) {

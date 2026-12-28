@@ -60,8 +60,10 @@ runs:
       id: cli-deps-cache
       uses: actions/cache/restore@v4
       with:
-        path: node_modules
-        key: cli-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.npm-config.outputs.node }}-${{ hashFiles('package-lock.json') }}
+        path: |
+          node_modules
+          packages/asset-db/node_modules
+        key: cli-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.npm-config.outputs.node }}-${{ hashFiles('package-lock.json') }}
 
     - name: Check restored CLI dependencies
       id: cli-deps-ready
@@ -87,10 +89,12 @@ runs:
       run: npm ci
 
     - name: Save CLI dependencies
-      if: steps.cli-deps-cache.outputs.cache-hit != 'true'
+      if: steps.cli-deps-cache.outputs.cache-hit != 'true' || steps.cli-deps-ready.outputs.ready != 'true'
       uses: actions/cache/save@v4
       with:
-        path: node_modules
+        path: |
+          node_modules
+          packages/asset-db/node_modules
         key: ${{ steps.cli-deps-cache.outputs.cache-primary-key }}
 
     - name: Save npm downloads
@@ -190,6 +194,8 @@ runs:
       env:
         COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
       run: |
+        # cc-module declarations are generated, not committed. tsc -b crashes without them.
+        node workflow/build-cc-module.js
         npm run build:asset-db
         node workflow/prepare-dts.js
         npx tsc -b
