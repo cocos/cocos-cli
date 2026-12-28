@@ -11,6 +11,7 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const { mcpTypesReady, writeMcpTypesStamp } = require('../../workflow/mcp-types-ready');
 
 // 解析命令行参数
 const args = process.argv.slice(2);
@@ -66,7 +67,10 @@ if (cliPath) {
 }
 
 // 3. 决定是否生成 MCP types（默认全部生成，除非明确指定 --skip-mcp-types）
-if (!shouldSkipMcpTypes) {
+if (!shouldSkipMcpTypes && mcpTypesReady()) {
+    console.log(`⏭️  MCP types 已与当前 dist 匹配，跳过生成`);
+    runJest();
+} else if (!shouldSkipMcpTypes) {
     // 默认生成 MCP types
     console.log(`📋 生成 MCP types...`);
     
@@ -93,12 +97,12 @@ if (!shouldSkipMcpTypes) {
             process.exit(1);
         });
 
-        // 添加超时保护（120秒）
+        // 添加超时保护。Windows 上生成可能超过 2 分钟。
         const timeout = setTimeout(() => {
-            console.error('❌ MCP types 生成超时（120秒），强制终止');
+            console.error('❌ MCP types 生成超时（240秒），强制终止');
             generateTypes.kill('SIGKILL');
             handleFailure();
-        }, 120000);
+        }, 240000);
 
         generateTypes.on('close', (code) => {
             clearTimeout(timeout);
@@ -106,6 +110,7 @@ if (!shouldSkipMcpTypes) {
                 console.error(`❌ MCP types 生成失败，退出码: ${code}`);
                 handleFailure();
             } else {
+                writeMcpTypesStamp();
                 // 成功，继续执行 Jest
                 runJest();
             }

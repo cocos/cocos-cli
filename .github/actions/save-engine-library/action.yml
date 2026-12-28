@@ -1,0 +1,33 @@
+name: 'Save Engine Library'
+description: '测试导入过引擎内部资源后，保存 editor/library 供后续作业复用'
+
+inputs:
+  cache-hit:
+    description: Whether setup already restored a matching library cache
+    required: false
+    default: ''
+  cache-key:
+    description: Cache key produced by setup-env
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Check engine library
+      id: ready
+      if: inputs.cache-hit != 'true' && inputs.cache-key != ''
+      shell: bash
+      run: |
+        if node workflow/engine-library-ready.js; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Engine library is incomplete, skip saving."
+        fi
+
+    - name: Save engine library
+      if: steps.ready.outputs.ready == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: packages/engine/editor/library
+        key: ${{ inputs.cache-key }}

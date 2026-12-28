@@ -1,5 +1,5 @@
 import {
-    cli, cliWithEnv, copyEngineResolver, createHash, docsDir, existsSync, expectLegacyTools, expectSamePath,
+    cli, cliWithEnv, copyEngineResolver, createHash, dirname, docsDir, existsSync, expectLegacyTools, expectSamePath,
     fx, installedHashes, isAbsolute, join, legacyTools, mkdirSync, observedEngine, readdirSync, readFileSync,
     realpathSync, relative, renameSync, resolve, rmSync, root, run, runNode, seedLegacyInstall, seedLegacyTools,
     sep, setup, spawnSync, testEnvironment, toolDir, unpackedCli, useAgentInstallFixture, webTools, writeEngine,

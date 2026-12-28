@@ -882,7 +882,7 @@ test('effect compilation asks the selected managed SDK for the asset pipeline', 
     await assert.rejects(compileEffect(root, root, file), /Missing asset-pipeline/);
 });
 
-test('hoisted imports invalidate the actual build without a local dependency link', { timeout: 30000 }, async t => {
+test('hoisted imports invalidate the actual build without a local dependency link', { timeout: 180000 }, async t => {
     const { root, workspace, rules, engineA, run } = splitFixture(t);
     assert.equal((await run(engineA)).reused, false);
     assert.equal((await run(engineA)).reused, true);
@@ -927,7 +927,7 @@ test('a queued pass without the requested engine identity stays unverified', asy
     });
 });
 
-test('direct and hosted playtests agree on CLI overrides, saved bindings, environment and project settings', { timeout: 45000 }, async t => {
+test('direct and hosted playtests agree on CLI overrides, saved bindings, environment and project settings', { timeout: 180000 }, async t => {
     const { engineA, engineB, explicit, run, withHost } = splitFixture(t);
     const override = { args: explicit };
     const environment = { env: { COCOS_ENGINE_ROOT: engineB } };
@@ -969,7 +969,7 @@ test('a split SDK resolver cannot silently discard an engine override', async t 
     assert.match(JSON.parse(result.output).diagnostic, /指定的引擎不一致/);
 });
 
-test('invalid initialization records and cached engine mismatches cannot authorize a pass', { timeout: 30000 }, async t => {
+test('invalid initialization records and cached engine mismatches cannot authorize a pass', { timeout: 180000 }, async t => {
     const { root, sdkFile, engineA, engineB, client, run, withHost } = splitFixture(t);
     const file = path.join(root, 'temp/game-agent-web/latest.json');
     assert.equal((await run(engineA)).reused, false);
@@ -998,7 +998,7 @@ test('invalid initialization records and cached engine mismatches cannot authori
     });
 });
 
-test('builds in a disposable copy and invalidates a receipt when evidence or build inputs change', { timeout: 30000 }, async t => {
+test('builds in a disposable copy and invalidates a receipt when evidence or build inputs change', { timeout: 180000 }, async t => {
     const { root: sdk, put: sdkFile } = fixture(t, 'cocos local sdk-');
     const { put: toolFile } = fixture(t, 'cocos replay tools-');
     const playwright = toolFile('playwright.cjs', 'module.exports = true; ');

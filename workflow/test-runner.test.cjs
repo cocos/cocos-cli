@@ -103,7 +103,9 @@ function e2eArgs(args) {
     vm.runInNewContext(fs.readFileSync(entry, 'utf8'), {
         require: name => name === 'child_process' ? {
             spawn: (_exe, forwarded) => { calls.push(forwarded); return { on() {} }; },
-        } : name === 'fs' ? { existsSync: () => true } : require(name),
+        } : name === 'fs' ? { existsSync: () => true }
+            : name.includes('mcp-types-ready') ? { mcpTypesReady: () => true, writeMcpTypesStamp() {} }
+            : require(name),
         __dirname: path.dirname(entry),
         process: { argv: ['node', entry, ...args], env, platform: process.platform, cwd: () => process.cwd() },
         console: { log() {}, error() {} },

@@ -99,8 +99,12 @@ async function buildSimulatorRuntime(enginePath, options = {}) {
     }
 
     const engineDir = normalizeEngineDir(resolveEngineDir(enginePath));
-    const { beginSimulatorBuild, writeArtifactManifest } = require('./simulator-artifact');
+    const { beginSimulatorBuild, writeArtifactManifest, simulatorRuntimeReady } = require('./simulator-artifact');
     const staticDir = getSimulatorStaticDir(engineDir);
+    if (simulatorRuntimeReady(engineDir)) {
+        console.log(`Simulator runtime already matches ${engineDir}`);
+        return;
+    }
     const initialCommit = await beginSimulatorBuild(staticDir, engineDir);
     const engineOutput = path.join(engineDir, 'bin', 'native-preview');
 

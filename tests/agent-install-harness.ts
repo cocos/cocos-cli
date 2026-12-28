@@ -24,10 +24,20 @@ export const fx = { dir: '', game: '', sdk: '' };
         return cliWithEnv(cwd, {}, ...args);
     }
 
+    function useBuiltCli() {
+        return process.env.COCOS_TEST_CLI === 'dist' && existsSync(join(root, 'dist/cli.js'));
+    }
+
+    function cliArgs(...args: string[]) {
+        return useBuiltCli()
+            ? [join(root, 'dist/cli.js'), ...args]
+            : ['--require', require.resolve('tsx/cjs'), join(root, 'src/cli.ts'), ...args];
+    }
+
     function cliWithEnv(cwd: string, overrides: NodeJS.ProcessEnv, ...args: string[]) {
-        return spawnSync(process.execPath, [
-            '--require', require.resolve('tsx/cjs'), join(root, 'src/cli.ts'), ...args,
-        ], { cwd, env: { ...testEnvironment(), ...overrides }, encoding: 'utf8' });
+        return spawnSync(process.execPath, cliArgs(...args), {
+            cwd, env: { ...testEnvironment(), ...overrides }, encoding: 'utf8',
+        });
     }
 
     function run(cwd: string, ...args: string[]) {
@@ -114,11 +124,15 @@ export const fx = { dir: '', game: '', sdk: '' };
         mkdirSync(join(running, 'dist'));
         const entry = join(running, 'dist/cli.js');
         // Run the real command registry with a small unpacked SDK in place of the development checkout.
-        writeFileSync(entry, `
+        const built = useBuiltCli();
+        writeFileSync(entry, built ? `
+            require(${JSON.stringify(join(root, 'dist/global.js'))}).GlobalPaths.workspace = require('node:path').resolve(__dirname, '..');
+            require(${JSON.stringify(join(root, 'dist/cli.js'))});
+        ` : `
             require(${JSON.stringify(join(root, 'src/global.ts'))}).GlobalPaths.workspace = require('node:path').resolve(__dirname, '..');
             require(${JSON.stringify(join(root, 'src/cli.ts'))});
         `);
-        const invoke = (...args: string[]) => spawnSync(process.execPath, ['--require', require.resolve('tsx/cjs'), entry, ...args], {
+        const invoke = (...args: string[]) => spawnSync(process.execPath, built ? [entry, ...args] : ['--require', require.resolve('tsx/cjs'), entry, ...args], {
             cwd: fx.game, env: { ...testEnvironment(), PATH: '' }, encoding: 'utf8',
         });
         return { running, invoke };

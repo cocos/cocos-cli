@@ -7,7 +7,6 @@ import {
 } from '../helpers/test-utils';
 import { TestProject } from '../helpers/project-manager';
 import { resolve, join } from 'path';
-import { platform } from 'os';
 
 function logCliFailure(context: string, result: { exitCode: number | null; stdout?: string; stderr?: string; error?: Error }) {
     if (result.exitCode === 0 && !result.error) {
@@ -106,26 +105,6 @@ describe('cocos build command', () => {
         //     expect(buildExists).toBe(true);
         // }, E2E_TIMEOUTS.BUILD_OPERATION);
     });
-
-    if (platform() ===  'win32') {
-        describe('windows platform', () => {
-            test('should build windows project successfully', async () => {
-                const result = await cliRunner.build({
-                    project: testProject.path,
-                    platform: 'windows',
-                });
-                logCliFailure('build windows', result);
-    
-                expect(result.error).toBe(undefined);
-                expect(result.exitCode).toBe(0);
-    
-                const buildPath = join(testProject.path, 'build', 'windows');
-                const buildExists = await checkPathExists(buildPath);
-                expect(buildExists).toBe(true);
-            }, E2E_TIMEOUTS.BUILD_OPERATION);
-        });
-    }
-
 
     describe('build config file', () => {
         test('should fail when config file does not exist', async () => {

@@ -21,6 +21,14 @@ inputs:
     description: Run engine selection checks after setup
     default: 'true'
 
+outputs:
+  engine-library-cache-hit:
+    description: Whether the engine editor library cache was restored
+    value: ${{ steps.engine-library-cache.outputs.cache-hit }}
+  engine-library-cache-key:
+    description: Cache key for the engine editor library
+    value: ${{ steps.engine-library-cache.outputs.cache-primary-key }}
+
 runs:
   using: 'composite'
   steps:
@@ -289,6 +297,32 @@ runs:
       if: inputs.prepare-engine-source != 'true'
       shell: bash
       run: npm run build:asset-db
+
+    - name: Resolve engine library cache inputs
+      id: engine-library-inputs
+      if: inputs.prepare-engine-source == 'true' && inputs.build-profile != 'dts'
+      shell: bash
+      run: |
+        echo "revision=$(git -C packages/engine rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore engine library
+      id: engine-library-cache
+      if: steps.engine-library-inputs.outputs.revision != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: packages/engine/editor/library
+        key: engine-library-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.engine-library-inputs.outputs.revision }}
+
+    - name: Check restored engine library
+      id: engine-library-ready
+      if: steps.engine-library-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if node workflow/engine-library-ready.js; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Cached engine library needs a rebuild."
+        fi
 
     - name: Test engine selection
       if: inputs.build-profile != 'dts' && inputs.test-engine-selection == 'true'

@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { cliDepsReady } = require('./cli-deps-ready');
 const { cliBuildReady } = require('./cli-build-ready');
+const { simulatorRuntimeReady } = require('./simulator-artifact');
+const { engineLibraryReady } = require('./engine-library-ready');
 
 test('cached CLI dependencies and build outputs are reused only when required files exist', t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-ready-'));
@@ -30,4 +32,6 @@ test('cached CLI dependencies and build outputs are reused only when required fi
     }
     assert.equal(cliDepsReady(root), true);
     assert.equal(cliBuildReady(root), true);
+    assert.equal(simulatorRuntimeReady(path.join(root, 'engine')), false);
+    assert.equal(engineLibraryReady(root), false);
 });

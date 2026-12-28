@@ -112,11 +112,13 @@ npm run test:e2e -- --cli $(which cocos)
 e2e/
 ├── cli/                          # CLI 命令测试
 │   ├── build.e2e.test.ts        # 测试 cocos build 命令
+│   ├── build-windows.e2e.test.ts # Windows 上测试原生 windows 构建
 │   └── create.e2e.test.ts       # 测试 cocos create 命令
 ├── mcp/                          # MCP 服务器测试
 │   ├── server.e2e.test.ts       # 测试 MCP 服务器启动和错误处理
 │   └── api/                      # API 接口测试
-│       ├── builder.e2e.test.ts  # 测试构建 API
+│       ├── builder-desktop.e2e.test.ts  # 测试 web-desktop 构建 API
+│       ├── builder-mobile.e2e.test.ts   # 测试 web-mobile 构建 API
 │       └── assets/              # 资源 API 测试（按功能拆分）
 │           ├── operation.e2e.test.ts  # 资源操作（创建、删除、移动、保存、重命名、刷新）
 │           ├── query.e2e.test.ts      # 资源查询

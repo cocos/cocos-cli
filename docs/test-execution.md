@@ -7,7 +7,7 @@
 1. parallel：`maxWorkers: 2`，关闭 `detectOpenHandles`，不加载项目清理钩子。
 2. serial：等待 parallel 进程退出后，以 `--runInBand` 执行其余测试。
 
-PR Test 把串行文件拆成三片：主任务跑 `--serial-shard=1/3 --exclude-isolated`，`pr-test-serial` 跑 `--serial-only --serial-shard=2/3` 和 `3/3`，同样排除独立文件。`tests/agent-install*.test.ts` 在 `pr-test-agent-install` 里用 3 个 worker 跑。分片按 `workflow/serial-durations.json` 里的耗时装箱，避免慢文件挤在同一片。E2E 拆成 `pr-test-e2e` 和 `pr-test-e2e-builder`，构建用例单独跑。类型检查、CLI 组件和模拟器构建在 `pr-test-checks`。本地默认仍一次跑完全部串行文件。
+PR Test 把串行文件拆成三片：主任务跑 `--serial-shard=1/3 --exclude-isolated`，`pr-test-serial` 跑 `--serial-only --serial-shard=2/3` 和 `3/3`，同样排除独立文件。安装测试在 `pr-test-agent-install` 里用 3 个 worker 跑，合同测试单独放在 `pr-test-agent-install-contracts`，Web 试玩客户端合同再放到 `pr-test-agent-install-web-client`。这三个作业都设置 `COCOS_TEST_CLI=dist`。安装和合同作业走已经编译好的 `dist/cli.js`。Web 客户端作业直接跑 `client.test.cjs`。本地默认仍用 `tsx` 跑 `src/cli.ts`，并由 `tests/agent-install-web-client.test.ts` 调用同一份客户端合同。合同测试内部的 Node 用例用 `--test-concurrency=4`。分片按 `workflow/serial-durations.json` 里的耗时装箱，避免慢文件挤在同一片。E2E 拆成 `pr-test-e2e`、`pr-test-e2e-builder`、`pr-test-e2e-cli-build`，Windows 另有 `pr-test-e2e-windows-build`。构建用例再按 web-desktop 和 web-mobile 分到两个作业，避免两次真实构建排在同一台机器上。类型检查、CLI 组件和模拟器构建在 `pr-test-checks`。同一进程里对已构建 CLI 的 dry-run 规划会复用第一次结果。模拟器运行时按引擎和构建脚本缓存，命中且产物完整时跳过重编。引擎内部资源库 `packages/engine/editor/library` 按引擎提交缓存，命中后场景和 E2E 启动不再重新导入这批内部资源。本地默认仍一次跑完全部串行文件。
 
 普通 `test/it` 在同一文件内仍顺序执行。第一组测试失败后继续执行第二组，最终返回失败；进程启动失败或被中断则停止。
 
@@ -74,7 +74,7 @@ PR Test 在 unit 执行前恢复 `.cache/jest`，测试成功后保存。缓存�
 
 该缓存包含 Jest 转换结果，不包含测试项目或引擎运行状态，也不跳过类型检查。当前 ts-jest 的缓存键包含依赖文件修改时间，重新检出和安装依赖可能降低命中率。评估收益应包含恢复、测试和保存三个步骤；本地连续运行的热缓存收益不能直接代表 CI。
 
-使用相同 Node 版本、构建产物和缓存条件，对比步骤墙钟时间、测试文件/用例数量及失败、跳过情况。Windows E2E 比 macOS 多一个原生 Windows 构建用例，不能直接视为相同工作量。
+使用相同 Node 版本、构建产物和缓存条件，对比步骤墙钟时间、测试文件/用例数量及失败、跳过情况。Windows 原生构建在单独的 `pr-test-e2e-windows-build` 作业里，不能和 macOS 的 CLI 构建作业直接对比。
 
 调度器输出每组墙钟时间。需要文件级耗时和堆使用量时，分别生成报告：
 
