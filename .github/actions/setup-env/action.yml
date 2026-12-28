@@ -8,6 +8,26 @@ inputs:
   cache-engine-compile:
     description: Reuse Editor and Web quick compilation outputs for PR checks
     default: 'false'
+  run-workflow-tests:
+    description: Run SDK workflow suites during setup
+    default: 'true'
+  generate-dts:
+    description: Generate public DTS during the CLI build
+    default: 'true'
+  build-profile:
+    description: full prepares engine compile, CLI, and tools; dts prepares engine declarations and TypeScript outputs only
+    default: 'full'
+  test-engine-selection:
+    description: Run engine selection checks after setup
+    default: 'true'
+
+outputs:
+  engine-library-cache-hit:
+    description: Whether the engine editor library cache was restored
+    value: ${{ steps.engine-library-cache.outputs.cache-hit }}
+  engine-library-cache-key:
+    description: Cache key for the engine editor library
+    value: ${{ steps.engine-library-cache.outputs.cache-primary-key }}
 
 runs:
   using: 'composite'
@@ -30,20 +50,52 @@ runs:
 
     - name: Restore platform tools
       id: tools-cache
+      if: inputs.build-profile != 'dts'
       uses: actions/cache/restore@v4
       with:
         path: static/tools
         key: tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.MINIMAL_DOWNLOAD_TOOLS || 'false' }}-${{ hashFiles('workflow/download-tools.js') }}
+
+    - name: Restore CLI dependencies
+      id: cli-deps-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          node_modules
+          packages/asset-db/node_modules
+        key: cli-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.npm-config.outputs.node }}-${{ hashFiles('package-lock.json') }}
+
+    - name: Check restored CLI dependencies
+      id: cli-deps-ready
+      if: steps.cli-deps-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if node workflow/cli-deps-ready.js; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Cached CLI dependencies need a reinstall."
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Install node-gyp
       shell: bash
       run: npm i -g node-gyp
 
     - name: Install dependencies
+      if: steps.cli-deps-ready.outputs.ready != 'true'
       shell: bash
       env:
         COCOS_SKIP_POSTINSTALL_PREPARE: 'true'
       run: npm ci
+
+    - name: Save CLI dependencies
+      if: steps.cli-deps-cache.outputs.cache-hit != 'true' || steps.cli-deps-ready.outputs.ready != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          node_modules
+          packages/asset-db/node_modules
+        key: ${{ steps.cli-deps-cache.outputs.cache-primary-key }}
 
     - name: Save npm downloads
       if: steps.npm-cache.outputs.cache-hit != 'true'
@@ -52,10 +104,31 @@ runs:
         path: ${{ steps.npm-config.outputs.path }}
         key: ${{ steps.npm-cache.outputs.cache-primary-key }}
 
+    - name: Restore engine source
+      id: engine-source-cache
+      if: inputs.prepare-engine-source == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: packages/engine
+        key: engine-source-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.npm-config.outputs.node }}-${{ hashFiles('repo.json', 'workflow/update-repo.js', 'workflow/install-engine.js') }}
+
+    - name: Check restored engine source
+      id: engine-source-ready
+      if: steps.engine-source-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if node workflow/engine-source-ready.js; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Cached engine source needs a refresh."
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Test SDK workflows and fetch PR engine source
       shell: bash
       env:
-        FETCH_IN_PARALLEL: ${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' }}
+        FETCH_IN_PARALLEL: ${{ inputs.prepare-engine-source == 'true' && github.event_name == 'pull_request' && steps.engine-source-ready.outputs.ready != 'true' }}
+        RUN_WORKFLOW_TESTS: ${{ inputs.run-workflow-tests }}
       run: |
         # These suites use isolated fixtures. Do not install engine dependencies until both finish.
         if [[ "$FETCH_IN_PARALLEL" == true ]]; then
@@ -63,29 +136,73 @@ runs:
           fetch_pid=$!
         fi
         tests=0
-        npm run test:install-workflow &&
-          npm run test:pack-sdk &&
-          npm run test:engine-compatibility &&
-          npm run test:pack-boundaries &&
-          npm run test:engine-parts || tests=$?
+        if [[ "$RUN_WORKFLOW_TESTS" == true ]]; then
+          npm run test:install-workflow &&
+            npm run test:pack-sdk &&
+            npm run test:engine-compatibility &&
+            npm run test:pack-boundaries &&
+            npm run test:engine-parts || tests=$?
+        fi
         if [[ "$FETCH_IN_PARALLEL" == true ]]; then
           wait "$fetch_pid" || exit $?
         fi
         exit "$tests"
 
     - name: Fetch engine source explicitly
-      if: inputs.prepare-engine-source == 'true' && github.event_name != 'pull_request'
+      if: inputs.prepare-engine-source == 'true' && github.event_name != 'pull_request' && steps.engine-source-ready.outputs.ready != 'true'
       shell: bash
       run: npm run update:repos
 
     - name: Install engine source dependencies explicitly
-      if: inputs.prepare-engine-source == 'true'
+      if: inputs.prepare-engine-source == 'true' && steps.engine-source-ready.outputs.ready != 'true'
       shell: bash
       run: npm run install:engine
 
+    - name: Save engine source
+      if: inputs.prepare-engine-source == 'true' && steps.engine-source-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: packages/engine
+        key: ${{ steps.engine-source-cache.outputs.cache-primary-key }}
+
+    - name: Restore CLI build outputs
+      id: cli-build-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          dist
+          packages/asset-db/dist
+          packages/engine-compiler/dist
+          src/core/builder/platforms/*/dist
+        key: cli-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.npm-config.outputs.node }}-${{ inputs.build-profile }}-${{ hashFiles('src/**', 'tsconfig.json', 'package.json', 'package-lock.json', 'workflow/**', 'packages/asset-db/**', 'packages/engine-compiler/**') }}
+
+    - name: Check restored CLI build outputs
+      id: cli-build-ready
+      if: steps.cli-build-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if node workflow/cli-build-ready.js; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Cached CLI build outputs need a rebuild."
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Build TypeScript declarations for DTS checks
+      if: inputs.prepare-engine-source == 'true' && inputs.build-profile == 'dts'
+      shell: bash
+      env:
+        COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
+      run: |
+        # cc-module declarations are generated, not committed. tsc -b crashes without them.
+        node workflow/build-cc-module.js
+        npm run build:asset-db
+        node workflow/prepare-dts.js
+        npx tsc -b
+
     - name: Resolve engine compilation inputs
       id: engine-inputs
-      if: inputs.prepare-engine-source == 'true' && inputs.cache-engine-compile == 'true'
+      if: inputs.prepare-engine-source == 'true' && inputs.cache-engine-compile == 'true' && inputs.build-profile != 'dts'
       shell: bash
       run: |
         # Tags can move. Use both resolved commits and the lockfile after engine installation.
@@ -118,22 +235,55 @@ runs:
         echo "ready=true" >> "$GITHUB_OUTPUT"
 
     - name: Prepare engine and CLI explicitly
-      if: inputs.prepare-engine-source == 'true' && steps.engine-ready.outputs.ready != 'true'
+      if: inputs.prepare-engine-source == 'true' && inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts == 'true'
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+        COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
       run: npm run setup:dev -- --force
 
-    - name: Prepare CLI with precompiled engine
-      if: steps.engine-ready.outputs.ready == 'true'
+    - name: Prepare engine and CLI without generating DTS
+      if: inputs.prepare-engine-source == 'true' && inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready != 'true' && inputs.generate-dts != 'true'
       shell: bash
       env:
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+        COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
+      run: npm run setup:dev -- --force --skip-dts
+
+    - name: Prepare CLI with precompiled engine
+      if: inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts == 'true'
+      shell: bash
+      env:
+        COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+        COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
       run: |
         # The CLI also ships the compiler itself. Only skip its two QuickCompiler invocations.
         node node_modules/typescript/bin/tsc -p packages/engine-compiler
         node .github/actions/setup-env/restore-engine-adapters.cjs
         npm run setup:cli -- --force
+
+    - name: Prepare CLI with precompiled engine without generating DTS
+      if: inputs.build-profile != 'dts' && steps.engine-ready.outputs.ready == 'true' && inputs.generate-dts != 'true'
+      shell: bash
+      env:
+        COCOS_STRICT_TOOL_DOWNLOADS: 'true'
+        COCOS_KEEP_DIST: ${{ steps.cli-build-ready.outputs.ready == 'true' }}
+      run: |
+        # The CLI also ships the compiler itself. Only skip its two QuickCompiler invocations.
+        node node_modules/typescript/bin/tsc -p packages/engine-compiler
+        node .github/actions/setup-env/restore-engine-adapters.cjs
+        npm run setup:cli -- --force --skip-dts
+
+    - name: Save CLI build outputs
+      if: steps.cli-build-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          dist
+          packages/asset-db/dist
+          packages/engine-compiler/dist
+          src/core/builder/platforms/*/dist
+        key: ${{ steps.cli-build-cache.outputs.cache-primary-key }}
 
     - name: Save engine compilation
       if: steps.engine-inputs.outputs.revision != '' && steps.engine-cache.outputs.cache-hit != 'true'
@@ -143,7 +293,7 @@ runs:
         key: ${{ steps.engine-cache.outputs.cache-primary-key }}
 
     - name: Save platform tools
-      if: inputs.prepare-engine-source == 'true' && steps.tools-cache.outputs.cache-hit != 'true'
+      if: inputs.prepare-engine-source == 'true' && inputs.build-profile != 'dts' && steps.tools-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: static/tools
@@ -154,7 +304,34 @@ runs:
       shell: bash
       run: npm run build:asset-db
 
+    - name: Resolve engine library cache inputs
+      id: engine-library-inputs
+      if: inputs.prepare-engine-source == 'true' && inputs.build-profile != 'dts'
+      shell: bash
+      run: |
+        echo "revision=$(git -C packages/engine rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore engine library
+      id: engine-library-cache
+      if: steps.engine-library-inputs.outputs.revision != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: packages/engine/editor/library
+        key: engine-library-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.engine-library-inputs.outputs.revision }}
+
+    - name: Check restored engine library
+      id: engine-library-ready
+      if: steps.engine-library-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if node workflow/engine-library-ready.js; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Cached engine library needs a rebuild."
+        fi
+
     - name: Test engine selection
+      if: inputs.build-profile != 'dts' && inputs.test-engine-selection == 'true'
       shell: bash
       run: |
         npm run test:engine-selection

@@ -18,3 +18,4 @@ server/.publish
 
 # auto generated files
 types/mcp-tools.generated.ts
+types/mcp-tools.generated.stamp

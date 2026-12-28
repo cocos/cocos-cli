@@ -13,10 +13,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check-changes:
+    if: github.event.action != 'edited' || github.event.changes.title || github.event.changes.base
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.filter.outputs.should_run }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check changed files
+        id: filter
+        shell: bash
+        run: git diff --name-only "origin/${{ github.base_ref }}"...HEAD | node workflow/ci-pr-changes.js --job check-dts
+
   check-dts:
+    needs: check-changes
     # A description edit must not replace a previous check-dts result with a skipped check.
     name: ${{ (github.event.action != 'edited' || github.event.changes.title || github.event.changes.base) && 'check-dts' || 'Ignore PR description edit' }}
-    if: github.event.action != 'edited' || github.event.changes.title || github.event.changes.base
+    if: (github.event.action != 'edited' || github.event.changes.title || github.event.changes.base) && needs.check-changes.outputs.should_run == 'true'
     runs-on: windows-latest
 
     steps:
@@ -35,7 +52,9 @@ jobs:
       - name: Setup environment
         uses: ./.github/actions/setup-env
         with:
-          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          generate-dts: 'false'
+          build-profile: 'dts'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
 

@@ -369,7 +369,7 @@ test('automatic source matrix keeps the latest prerelease per core without a dup
     assert.equal(selectRefs(withBeta, [policy], config, '4.0.0-alpha.33')[0].version, '4.0.0-alpha.33');
 });
 
-test('PR tests prepare once per platform and run unit before E2E', () => {
+test('PR tests prepare once per platform and run unit beside E2E', () => {
     const yaml = require('js-yaml');
     const workflow = yaml.load(fs.readFileSync(path.join(root, '.github/workflows/pr-test.yml'), 'utf8'));
     assert.equal(workflow.jobs['suite-test'], undefined);
@@ -380,13 +380,18 @@ test('PR tests prepare once per platform and run unit before E2E', () => {
     assert.equal(job.steps.filter(step => step.name === 'Setup environment').length, 1);
     const setup = job.steps.findIndex(step => step.name === 'Setup environment');
     const unit = job.steps.findIndex(step => step.name === 'Run unit tests');
-    const e2e = job.steps.findIndex(step => step.name === 'Run E2E tests');
-    assert(setup < unit && unit < e2e);
+    assert(setup < unit);
     assert.equal(job.steps[setup].env.MINIMAL_DOWNLOAD_TOOLS, 'true');
     assert.equal(job.steps[unit].if, undefined);
-    assert.equal(job.steps[e2e].if, undefined);
     assert(job.steps.some(step => step.name === 'Restore Jest cache'));
-    assert(job.steps.some(step => step.name === 'Check E2E coverage'));
+    assert.equal(job.steps.some(step => step.name === 'Run E2E tests'), false);
+    const e2e = workflow.jobs['pr-test-e2e'];
+    assert.equal(e2e.needs, 'check-changes');
+    assert.deepEqual(e2e.strategy.matrix.os, ['windows-2022', 'macos-latest']);
+    assert.equal(e2e.steps.filter(step => step.name === 'Setup environment').length, 1);
+    assert(e2e.steps.some(step => step.name === 'Run E2E tests'));
+    assert(e2e.steps.some(step => step.name === 'Check E2E coverage'));
+    assert(workflow.jobs['pr-test-e2e-builder'].steps.some(step => step.name === 'Run E2E tests'));
 });
 
 test('source shard enables prepared SDK caching without skipping full verification', () => {

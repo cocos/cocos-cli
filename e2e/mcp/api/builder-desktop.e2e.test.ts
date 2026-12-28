@@ -2,12 +2,12 @@ import { setupMCPTestEnvironment, teardownMCPTestEnvironment, MCPTestContext, E2
 import { join } from 'path';
 import { pathExists } from 'fs-extra';
 
-describe('MCP Builder API', () => {
+describe('MCP Builder API web-desktop', () => {
     let context: MCPTestContext;
 
     beforeAll(async () => {
         // Builds need a fresh engine process, independent of scene editing tests.
-        context = await setupMCPTestEnvironment(undefined, 'mcp-e2e-builder');
+        context = await setupMCPTestEnvironment(undefined, 'mcp-e2e-builder-desktop');
     });
 
     afterAll(async () => {
@@ -44,30 +44,6 @@ describe('MCP Builder API', () => {
                 expect(result.data.dest).toBe('project://build-mcp-test/web-desktop');
             }
         }, E2E_TIMEOUTS.BUILD_OPERATION);
-
-        test('should build web-mobile project', async () => {
-            const result = await context.mcpClient.callTool('builder-build', {
-                platform: 'web-mobile',
-                options: {
-                    outputName: 'web-mobile',
-                    debug: true,
-                    buildPath: 'project://build',
-                    useCacheConfig: {
-                        autoAtlas: false,
-                        textureCompress: false,
-                        serializeData: false,
-                    }
-                },
-            });
-
-            expect(result.reason).toBe(undefined);
-            expect(result.code).toBe(200);
-            expect(result.data).toBeDefined();
-            if (result.data) {
-                expect(result.data.code).toBe(0);
-                expect(result.data.dest).toBe('project://build/web-mobile');
-            }
-        }, E2E_TIMEOUTS.BUILD_OPERATION);
     });
 
     describe('builder-query-default-build-config', () => {
@@ -93,23 +69,6 @@ describe('MCP Builder API', () => {
                 if (result.data.buildPath) {
                     expect(typeof result.data.buildPath).toBe('string');
                 }
-            }
-        });
-
-        test('should query web-mobile default config', async () => {
-            const result = await context.mcpClient.callTool('builder-query-default-build-config', {
-                platform: 'web-mobile',
-            });
-            expect(result.reason).toBe(undefined);
-            expect(result.code).toBe(200);
-            expect(result.data).toBeDefined();
-
-            if (result.data) {
-                expect(result.data.platform).toBe('web-mobile');
-
-                // web-mobile 应该有相同的基本配置
-                expect(result.data).toHaveProperty('debug');
-                expect(result.data).toHaveProperty('md5Cache');
             }
         });
 
@@ -164,9 +123,9 @@ describe('MCP Builder API', () => {
         //     const result = await mcpClient.callTool('builder-run', {
         //         dest: 'project://build-run-test/web-desktop',
         //     });
-
+        //
         //     expect(result.code).toBe(200);
-
+        //
         //     if (result.data) {
         //         // 应该返回预览 URL
         //         expect(typeof result.data).toBe('string');

@@ -1,0 +1,21 @@
+{
+    "tests/agent-install.test.ts": 309,
+    "src/core/scene/test/scene.test.ts": 130,
+    "src/core/assets/test/operation.test.ts": 36,
+    "src/core/assets/test/animation-graph-service.test.ts": 30,
+    "src/core/scene/test/particle-inspector-metadata.e2e.test.ts": 22,
+    "src/core/scene/test/particle-reset.e2e.test.ts": 22,
+    "src/core/scene/test/serialized-node-data.test.ts": 17,
+    "src/core/scene/test/prefab-asset-refresh-undo.e2e.test.ts": 17,
+    "src/core/scene/test/prefab-child-undo.e2e.test.ts": 16,
+    "src/core/assets/test/serialized-data.test.ts": 15,
+    "src/core/assets/test/material-service.test.ts": 14,
+    "src/core/assets/test/importer.test.ts": 14,
+    "src/core/configuration/test/metadata.test.ts": 14,
+    "src/core/scene/test/node-property-preview.e2e.test.ts": 14,
+    "src/core/assets/test/query.test.ts": 13,
+    "src/core/engine/test/engine-parts.test.ts": 11,
+    "tests/public-editor-types.test.ts": 7,
+    "src/core/scripting/test/script-manager.test.ts": 6,
+    "src/core/assets/test/config-sync.test.ts": 6
+}

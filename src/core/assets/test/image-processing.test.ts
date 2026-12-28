@@ -1,5 +1,7 @@
 export {};
 
+import { copyFileSync, mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 
 jest.mock('sharp', () => ({
@@ -11,15 +13,29 @@ const mockSharp = require('sharp').default as jest.Mock;
 const imageProcessingModule = () => require('../image-processing') as typeof import('../image-processing');
 
 describe('asset image processing', () => {
+    let libraryDir = '';
+    let libraryImage = '';
+
+    beforeAll(() => {
+        libraryDir = mkdtempSync(join(tmpdir(), 'image-processing-'));
+        libraryImage = join(libraryDir, 'b5929d2c-caf4-4454-8f7e-4e84cb5ce144.png');
+        copyFileSync(
+            join(__dirname, '../../../../tests/fixtures/projects/asset-operation/assets/default_btn_normal.png'),
+            libraryImage,
+        );
+    });
+
+    afterAll(() => {
+        if (libraryDir) {
+            rmSync(libraryDir, { recursive: true, force: true });
+        }
+    });
+
     beforeEach(() => {
         mockSharp.mockReset();
     });
 
     it('prefers an existing imported library image over the source extension', () => {
-        const libraryImage = join(
-            __dirname,
-            '../../../../tests/fixtures/projects/asset-operation/library/b5/b5929d2c-caf4-4454-8f7e-4e84cb5ce144.png',
-        );
         const asset = {
             source: 'D:/project/assets/image.tga',
             library: libraryImage.slice(0, -4),
@@ -32,10 +48,6 @@ describe('asset image processing', () => {
     });
 
     it('resolves an image library output through a virtual image subasset', () => {
-        const libraryImage = join(
-            __dirname,
-            '../../../../tests/fixtures/projects/asset-operation/library/b5/b5929d2c-caf4-4454-8f7e-4e84cb5ce144.png',
-        );
         const parent = {
             source: 'D:/project/assets/image.png',
             library: libraryImage.slice(0, -4),

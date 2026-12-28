@@ -130,14 +130,21 @@ async function scanUnit(unit, kind) {
     const packageName = unit.dependency ? unit.manifest?.name : undefined;
     async function walk(source, relative, ancestors) {
         if (excluded(unit.dependency ? relative : slash(path.join(unit.destination, relative)), kind, unit.dependency, packageName)) return;
-        const real = await fsp.realpath(source);
-        if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
         const destination = slash(path.join(unit.destination, relative));
-        if (!unit.dependency && kind === 'cli' && isPlatformPath(destination) && real !== source) {
-            throw new Error('Platform SDK inputs must not include symbolic links: ' + source);
+        const link = await fsp.lstat(source);
+        // Regular files cannot redirect the walk. Resolve directories and links so a junction
+        // still fails the escape and platform-link checks without realpath on every file.
+        let real = source;
+        let stat = link;
+        if (link.isSymbolicLink() || link.isDirectory()) {
+            real = await fsp.realpath(source);
+            if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
+            if (!unit.dependency && kind === 'cli' && isPlatformPath(destination) && real !== source) {
+                throw new Error('Platform SDK inputs must not include symbolic links: ' + source);
+            }
+            if (ancestors.has(real)) throw new Error(`Circular link: ${source}`);
+            if (link.isSymbolicLink()) stat = await fsp.stat(source);
         }
-        if (ancestors.has(real)) throw new Error(`Circular link: ${source}`);
-        const stat = await fsp.stat(source);
         if (stat.isDirectory()) {
             const next = new Set(ancestors).add(real);
             for (const entry of await fsp.readdir(source)) await walk(path.join(source, entry), relative ? `${relative}/${entry}` : entry, next);
@@ -567,5 +574,5 @@ async function main() {
     }), null, 2));
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { isPrivateConfigName, isExcludedName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED,
+module.exports = { isPrivateConfigName, isExcludedName, portableCcDeclarations, MAX_CLI_RELATIVE_PATH_LENGTH, assertCliPathLengths, packSdk, planSdk, dependencies, REQUIRED, CLI_ROOTS,
     buildEngineSimulator, validateEngineOutputs, simulatorDirectories, SIMULATOR_BUILD_DEPENDENCIES, missingSimulatorDependencies, supplementSimulatorDependencies };

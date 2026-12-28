@@ -1,0 +1,8 @@
+[
+    "tests/agent-install.test.ts",
+    "tests/agent-install-upgrade.test.ts",
+    "tests/agent-install-preview.test.ts",
+    "tests/agent-install-engine.test.ts",
+    "tests/agent-install-contracts.test.ts",
+    "tests/agent-install-web-client.test.ts"
+]

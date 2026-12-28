@@ -10,6 +10,10 @@ inputs:
     description: '是否以 debug 模式运行 E2E 测试（使用 npm run test:e2e:debug）'
     required: false
     default: 'false'
+  jest-args:
+    description: 'Extra Jest arguments forwarded to the E2E runner'
+    required: false
+    default: ''
 
 outputs:
   report_exists:
@@ -28,6 +32,14 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    - name: Restore MCP types
+      id: mcp-types-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          e2e/types/mcp-tools.generated.ts
+          e2e/types/mcp-tools.generated.stamp
+        key: mcp-types-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dist/**', 'e2e/scripts/generate-mcp-types.ts', 'workflow/mcp-types-ready.js') }}
     - name: Run E2E tests
       id: run-tests
       shell: bash
@@ -39,7 +51,7 @@ runs:
           npm run test:e2e:debug
         else
           echo "Running E2E tests in normal mode..."
-          npm run test:e2e
+          npm run test:e2e -- ${{ inputs.jest-args }}
         fi
     
     - name: Archive E2E logs
@@ -62,6 +74,15 @@ runs:
       if: always()
       run: node .github/scripts/find-test-report.js
     
+    - name: Save MCP types
+      if: steps.mcp-types-cache.outputs.cache-hit != 'true' && steps.run-tests.outcome == 'success'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          e2e/types/mcp-tools.generated.ts
+          e2e/types/mcp-tools.generated.stamp
+        key: ${{ steps.mcp-types-cache.outputs.cache-primary-key }}
+
     - name: Check test result
       shell: bash
       # 如果测试失败，在找到报告后再标记失败

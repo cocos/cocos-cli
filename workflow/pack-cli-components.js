@@ -29,7 +29,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
-const { planSdk, isExcludedName } = require('./pack-sdk');
+const { planSdk, isExcludedName, CLI_ROOTS } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
@@ -187,6 +187,7 @@ function missingHostTools(catalog, files) {
 }
 
 const MAGIC = ['feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe', '7f454c46'];
+const TEXT_FILE = /\.(?:[cm]?js|d\.[cm]?ts|json|map|md|txt|css|html|svg|ya?ml|xml|plist|ts|tsx|jsx)$/i;
 /**
  * 原生模块、动态库、可执行文件：换一种机器就不能用。
  * 只看扩展名和文件开头的几个字节，不看可执行权限：Windows 上任何文件都不报这个权限，
@@ -195,6 +196,7 @@ const MAGIC = ['feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe', '7f45
 function isHostBinary(file) {
     if (/\.(node|dylib|so|dll|exe)$/i.test(file.path) || /\.so\.\d/.test(file.path)) return true;
     if (!file.source || file.bytes < 4) return false;
+    if (TEXT_FILE.test(file.path)) return false;
     const header = Buffer.alloc(4);
     const descriptor = fs.openSync(file.source, 'r');
     try { fs.readSync(descriptor, header, 0, 4, 0); } finally { fs.closeSync(descriptor); }
@@ -358,8 +360,92 @@ function markHostGenerated(files, hostFiles) {
     }
 }
 
+const dryPlanCache = new Map();
+const builtCliStamp = new Map();
+const builtCliRoot = fs.realpathSync.native(path.join(__dirname, '..'));
+
+function stampEntry(hash, root, relative) {
+    const target = path.join(root, relative);
+    let stat;
+    try { stat = fs.lstatSync(target); } catch { hash.update(`missing:${relative}\n`); return; }
+    if (stat.isDirectory()) {
+        for (const name of fs.readdirSync(target).sort()) stampEntry(hash, root, path.join(relative, name));
+        return;
+    }
+    hash.update(`${relative.split(path.sep).join('/')}:${stat.size}:${stat.mtimeMs}\n`);
+}
+
+function stampBuiltCli(hash, root) {
+    for (const relative of ['package.json', 'package-lock.json', 'node_modules']) {
+        const target = path.join(root, relative);
+        let stat;
+        try { stat = fs.lstatSync(target); } catch { hash.update(`missing:${relative}\n`); continue; }
+        hash.update(`${relative}:${stat.size}:${stat.mtimeMs}\n`);
+    }
+    for (const relative of CLI_ROOTS) {
+        if (relative !== 'static') {
+            stampEntry(hash, root, relative);
+            continue;
+        }
+        const staticRoot = path.join(root, 'static');
+        let names = [];
+        try { names = fs.readdirSync(staticRoot).sort(); } catch { hash.update('missing:static\n'); continue; }
+        for (const name of names) {
+            if (name !== 'tools') {
+                stampEntry(hash, root, path.join('static', name));
+                continue;
+            }
+            stampEntry(hash, root, path.join('static', 'tools', 'manifest.json'));
+            const toolsRoot = path.join(staticRoot, 'tools');
+            let tools = [];
+            try { tools = fs.readdirSync(toolsRoot).sort(); } catch { hash.update('missing:static/tools\n'); continue; }
+            for (const tool of tools) {
+                if (tool === 'manifest.json') continue;
+                const toolPath = path.join(toolsRoot, tool);
+                let stat;
+                try { stat = fs.lstatSync(toolPath); } catch { hash.update(`missing:static/tools/${tool}\n`); continue; }
+                hash.update(`static/tools/${tool}:${stat.size}:${stat.mtimeMs}\n`);
+            }
+        }
+    }
+}
+
+function cliPlanStamp(source) {
+    const root = fs.realpathSync.native(source);
+    // The built CLI is planned repeatedly in one process. Walking static/tools and node_modules
+    // on the first lookup costs more on Windows than the plan itself, and this tree is not mutated mid-run.
+    if (root === builtCliRoot && builtCliStamp.has(root)) return builtCliStamp.get(root);
+    const hash = crypto.createHash('sha256');
+    if (root === builtCliRoot) stampBuiltCli(hash, root);
+    else for (const relative of [...CLI_ROOTS, 'node_modules', 'package.json']) stampEntry(hash, root, relative);
+    const stamp = hash.digest('hex');
+    if (root === builtCliRoot) builtCliStamp.set(root, stamp);
+    return stamp;
+}
+
+function dryPlanKey({ source, platforms, preparedRelease, platformLockSha256 }) {
+    return JSON.stringify({
+        source: fs.realpathSync.native(source),
+        platforms: platforms || null,
+        preparedRelease: Boolean(preparedRelease),
+        platformLockSha256: platformLockSha256 || null,
+        stamp: cliPlanStamp(source),
+    });
+}
+
 /** dryRun：只看不改。真正打包（不是 dry-run）时和 CLI SDK 一样核对、必要时重新取一遍本机已装的工具 */
-async function planCliComponents({ source, platforms, dryRun = true, preparedRelease = false, platformLockSha256 }) {
+async function planCliComponents(options) {
+    const { dryRun = true } = options;
+    if (!dryRun) return planCliComponentsUncached(options);
+    const key = dryPlanKey(options);
+    const cached = dryPlanCache.get(key);
+    if (cached) return cached;
+    const planned = await planCliComponentsUncached(options);
+    dryPlanCache.set(key, planned);
+    return planned;
+}
+
+async function planCliComponentsUncached({ source, platforms, dryRun = true, preparedRelease = false, platformLockSha256 }) {
     const plan = await planSdk({ kind: 'cli', source, dryRun, preparedRelease });
     const root = plan.root;
     // 入口靠命令清单认命令；清单和实际的命令对不上，装出来的入口就会认错命令
@@ -882,4 +968,8 @@ if (require.main === module) main().catch(error => { console.error(error.message
 module.exports = {
     packCliComponents, planCliComponents, resolveComponents, createPackResolver, PUBLIC_COMPONENTS,
     cliRevision, packEntry, requirePublishedRevision, writeJson, readJson,
+    clearCliComponentPlanCache: () => {
+        dryPlanCache.clear();
+        builtCliStamp.clear();
+    },
 };

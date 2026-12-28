@@ -14,6 +14,11 @@ concurrency:
     format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: true
 
+# Windows PowerShell does not forward npm `--` args, so shard flags never reach test.js.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check-changes:
     # 检查是否有需要运行 pr-test 的文件变更
@@ -41,27 +46,7 @@ jobs:
             exit 0
           fi
 
-          BASE_REF="origin/${{ github.base_ref }}"
-          CHANGED_FILES=$(git diff --name-only "$BASE_REF"...HEAD)
-
-          # 仅 dts/snapshot 相关文件变更时跳过 pr-test
-          DTS_ONLY=true
-          while IFS= read -r file; do
-            case "$file" in
-              .github/workflows/check-dts.yml|\
-              .github/workflows/publish-dts.yml|\
-              packages/cocos-cli-types/*|\
-              packages/cocos-cli-types/**/*) ;;
-              *) DTS_ONLY=false; break ;;
-            esac
-          done <<< "$CHANGED_FILES"
-
-          if [ "$DTS_ONLY" = "true" ]; then
-            echo "Only dts-related files changed, skipping pr-test."
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-          fi
+          git diff --name-only "origin/${{ github.base_ref }}"...HEAD | node workflow/ci-pr-changes.js --job pr-test
 
   pr-test:
     needs: check-changes
@@ -101,34 +86,12 @@ jobs:
           feishu-webhook-url: ${{ secrets.FEISHU_WEBHOOK_URL }}
       
       - name: Setup environment
+        id: setup-env
         uses: ./.github/actions/setup-env
         with:
           cache-engine-compile: 'true'
         env:
           MINIMAL_DOWNLOAD_TOOLS: 'true'
-
-      - name: Type check
-        id: type-check
-        run: npx tsc -b
-
-      - name: Test the command entry and CLI components
-        run: |
-          npm run generate:commands
-          npm run test:cli-components
-
-      - name: Build simulator runtime artifacts
-        run: npm run build:simulator:runtime
-
-      - name: Verify test scheduling
-        run: |
-          node --test workflow/test-runner.test.cjs workflow/postinstall.test.cjs
-          npm run test:groups
-
-      - name: Verify editor hook entries
-        run: node --test workflow/test/platform-editor-hooks.test.cjs
-
-      - name: Verify release script compression
-        run: npm run test:terser
 
       - name: Restore Jest cache
         id: jest-cache
@@ -141,7 +104,7 @@ jobs:
 
       - name: Run unit tests
         id: unit-tests
-        run: npm run test:quiet
+        run: npm run test:quiet -- --serial-shard=1/3 --exclude-isolated
 
       - name: Save Jest cache
         if: steps.jest-cache.outputs.cache-hit != 'true'
@@ -150,21 +113,565 @@ jobs:
           path: .cache/jest
           key: ${{ steps.jest-cache.outputs.cache-primary-key }}
 
-      # pull_request 与 issue_comment 的 PR 标题字段不同，取当前事件中存在的标题进行检测。
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
+
+  pr-test-serial:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022]
+        shard: [2, 3]
+
+    runs-on: ${{matrix.os}}
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Restore Jest cache
+        id: jest-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/jest
+          key: jest-v1-${{ runner.os }}-${{ runner.arch }}-node22.17.0-${{ hashFiles('package-lock.json', 'repo.json', 'jest*.ts', 'tsconfig*.json') }}-${{ github.sha }}
+          restore-keys: |
+            jest-v1-${{ runner.os }}-${{ runner.arch }}-node22.17.0-${{ hashFiles('package-lock.json', 'repo.json', 'jest*.ts', 'tsconfig*.json') }}-
+      - name: Run serial unit tests
+        run: npm run test:quiet -- --serial-only --serial-shard=${{ matrix.shard }}/3 --exclude-isolated
+      - name: Save Jest cache
+        if: steps.jest-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/jest
+          key: ${{ steps.jest-cache.outputs.cache-primary-key }}
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
+
+  # Keep one macOS serial job so hosted arm64 runners are not exhausted by extra shards.
+  pr-test-serial-macos:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+    runs-on: macos-latest
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Restore Jest cache
+        id: jest-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/jest
+          key: jest-v1-${{ runner.os }}-${{ runner.arch }}-node22.17.0-${{ hashFiles('package-lock.json', 'repo.json', 'jest*.ts', 'tsconfig*.json') }}-${{ github.sha }}
+          restore-keys: |
+            jest-v1-${{ runner.os }}-${{ runner.arch }}-node22.17.0-${{ hashFiles('package-lock.json', 'repo.json', 'jest*.ts', 'tsconfig*.json') }}-
+      - name: Run serial unit tests
+        run: |
+          npm run test:quiet -- --serial-only --serial-shard=2/3 --exclude-isolated
+          npm run test:quiet -- --serial-only --serial-shard=3/3 --exclude-isolated
+      - name: Save Jest cache
+        if: steps.jest-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/jest
+          key: ${{ steps.jest-cache.outputs.cache-primary-key }}
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
+
+  pr-test-agent-install:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-latest]
+
+    runs-on: ${{matrix.os}}
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          generate-dts: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Run agent install tests
+        env:
+          COCOS_TEST_CLI: dist
+        run: npx jest --config jest.serial.config.ts --maxWorkers=3 tests/agent-install.test.ts tests/agent-install-upgrade.test.ts tests/agent-install-preview.test.ts tests/agent-install-engine.test.ts
+      - name: Run remaining agent install tests
+        if: runner.os == 'macOS'
+        env:
+          COCOS_TEST_CLI: dist
+        run: |
+          npx jest --config jest.serial.config.ts --runInBand tests/agent-install-contracts.test.ts
+          node --disable-warning=ExperimentalWarning --test static/game-tools/cocos-game-development/web-playtest/client.test.cjs
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
+
+  pr-test-agent-install-contracts:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    runs-on: windows-2022
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          generate-dts: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Run agent install contract tests
+        env:
+          COCOS_TEST_CLI: dist
+        run: npx jest --config jest.serial.config.ts --runInBand tests/agent-install-contracts.test.ts
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
+
+  pr-test-agent-install-web-client:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    runs-on: windows-2022
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          generate-dts: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Run agent install Web client tests
+        env:
+          COCOS_TEST_CLI: dist
+        run: node --disable-warning=ExperimentalWarning --test static/game-tools/cocos-game-development/web-playtest/client.test.cjs
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
+
+  pr-test-checks:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-latest]
+
+    runs-on: ${{matrix.os}}
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Type check
+        run: npx tsc -b
+      - name: Test the command entry and CLI components
+        run: |
+          npm run generate:commands
+          npm run test:cli-components
+      - name: Restore simulator runtime
+        id: simulator-runtime-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            packages/engine/bin/simulator
+            packages/engine/bin/native-preview
+          key: simulator-runtime-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('repo.json', 'workflow/build-simulator-runtime.js', 'workflow/simulator-artifact.js', 'workflow/build-simulator.js') }}
+      - name: Build simulator runtime artifacts
+        run: npm run build:simulator:runtime
+      - name: Save simulator runtime
+        if: steps.simulator-runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            packages/engine/bin/simulator
+            packages/engine/bin/native-preview
+          key: ${{ steps.simulator-runtime-cache.outputs.cache-primary-key }}
+      - name: Verify test scheduling
+        run: |
+          node --test workflow/test-runner.test.cjs workflow/postinstall.test.cjs workflow/ci-pr-changes.test.cjs workflow/engine-source-ready.test.cjs workflow/cli-deps-ready.test.cjs
+          npm run test:groups
+      - name: Verify editor hook entries
+        run: node --test workflow/test/platform-editor-hooks.test.cjs
+      - name: Verify release script compression
+        run: npm run test:terser
       - name: Run AssetDB package tests
         if: runner.os == 'Windows' && contains(github.event.pull_request.title || github.event.issue.title, 'asset-db')
         run: npm run test:asset-db
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
 
+  pr-test-e2e:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-latest]
+
+    runs-on: ${{matrix.os}}
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup configuration
+        id: setup-config
+        uses: ./.github/actions/setup-config
+        with:
+          feishu-webhook-url: ${{ secrets.FEISHU_WEBHOOK_URL }}
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          generate-dts: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
       - name: Run E2E tests
         id: e2e-tests
         uses: ./.github/actions/run-e2e-tests
         with:
           report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
+          jest-args: '--testPathIgnorePatterns=builder-desktop.e2e --testPathIgnorePatterns=builder-mobile.e2e --testPathIgnorePatterns=cli/build.e2e --testPathIgnorePatterns=build-windows.e2e'
           # 如果是评论触发且包含 "rerun pr test:debug"，则以 debug 模式运行 E2E
           debug: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, 'rerun pr test:debug') }}
-      
       - name: Check E2E coverage
         id: coverage
         uses: ./.github/actions/check-e2e-coverage
         with:
           report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
+
+  pr-test-e2e-builder:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: desktop
+            jest_args: '--testPathPattern=builder-desktop.e2e'
+          - os: windows-2022
+            platform: mobile
+            jest_args: '--testPathPattern=builder-mobile.e2e'
+          - os: macos-latest
+            platform: desktop-mobile
+            jest_args: '--testPathPattern=builder-(desktop|mobile)\\.e2e'
+
+    runs-on: ${{matrix.os}}
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup configuration
+        id: setup-config
+        uses: ./.github/actions/setup-config
+        with:
+          feishu-webhook-url: ${{ secrets.FEISHU_WEBHOOK_URL }}
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          generate-dts: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Run E2E tests
+        id: e2e-tests
+        uses: ./.github/actions/run-e2e-tests
+        with:
+          report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
+          jest-args: ${{ matrix.jest_args }}
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
+
+  pr-test-e2e-cli-build:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-latest]
+
+    runs-on: ${{matrix.os}}
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup configuration
+        id: setup-config
+        uses: ./.github/actions/setup-config
+        with:
+          feishu-webhook-url: ${{ secrets.FEISHU_WEBHOOK_URL }}
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          generate-dts: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Run E2E tests
+        id: e2e-tests
+        uses: ./.github/actions/run-e2e-tests
+        with:
+          report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
+          jest-args: '--testPathPattern=cli/build.e2e'
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}
+
+  pr-test-e2e-windows-build:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+
+    runs-on: windows-2022
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: false
+          persist-credentials: true
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.ref }}
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - name: Setup configuration
+        id: setup-config
+        uses: ./.github/actions/setup-config
+        with:
+          feishu-webhook-url: ${{ secrets.FEISHU_WEBHOOK_URL }}
+      - name: Setup environment
+        id: setup-env
+        uses: ./.github/actions/setup-env
+        with:
+          cache-engine-compile: 'true'
+          run-workflow-tests: 'false'
+          generate-dts: 'false'
+          test-engine-selection: 'false'
+        env:
+          MINIMAL_DOWNLOAD_TOOLS: 'true'
+      - name: Run E2E tests
+        id: e2e-tests
+        uses: ./.github/actions/run-e2e-tests
+        with:
+          report-server-url: ${{ steps.setup-config.outputs.REPORT_SERVER_URL }}
+          jest-args: '--testPathPattern=build-windows.e2e'
+      - name: Save engine library
+        if: always() && steps.setup-env.outputs.engine-library-cache-hit != 'true'
+        uses: ./.github/actions/save-engine-library
+        with:
+          cache-hit: ${{ steps.setup-env.outputs.engine-library-cache-hit }}
+          cache-key: ${{ steps.setup-env.outputs.engine-library-cache-key }}

@@ -53,8 +53,11 @@ test('agent install prepares only core in the selected cold SDK, while inspectio
         TSX_TSCONFIG_PATH: path.join(repository, 'tsconfig.json') };
     delete env.COCOS_ENGINE_ROOT;
     // The setup process and its resolver have to use --sdk rather than the calling CLI.
-    const cli = (overrides, ...args) => spawnSync(process.execPath, ['--require', require.resolve('tsx/cjs'),
-        path.join(repository, 'src/cli.ts'), ...args], {
+    const builtCli = path.join(repository, 'dist/cli.js');
+    const useBuiltCli = process.env.COCOS_TEST_CLI === 'dist' && fs.existsSync(builtCli);
+    const cli = (overrides, ...args) => spawnSync(process.execPath, useBuiltCli
+        ? [builtCli, ...args]
+        : ['--require', require.resolve('tsx/cjs'), path.join(repository, 'src/cli.ts'), ...args], {
         cwd: game, env: { ...env, ...overrides }, encoding: 'utf8', timeout: 30000,
     });
     const install = (overrides, ...options) => cli(overrides, ...options, 'agent', 'install', '--sdk', sdk);

@@ -68,6 +68,9 @@ test('simulator runtime command exits after writing artifacts even if a dependen
         const marker = path.join(engine, directory, 'simulator-artifact.json');
         assert.equal(run(entry, '1').status, 0);
         assert.ok(fs.existsSync(marker));
+        // A matching runtime artifact is reused; drop one required file so the
+        // failure injection still rebuilds and can clear the stale marker.
+        if (entry === script) fs.rmSync(path.join(engine, 'bin/simulator/system.bundle.js'), { force: true });
         const failed = run(entry);
         assert.ifError(failed.error);
         assert.notEqual(failed.status, 0);

@@ -1,6 +1,5 @@
 import { Asset, VirtualAsset } from '@cocos/asset-db';
 import { IAsset, ThumbnailInfo } from '../../../@types/protected';
-import { ImageAsset, Rect } from 'cc';
 import { existsSync, readFile } from 'fs-extra';
 import { join } from 'path';
 import Sharp from 'sharp';
@@ -24,6 +23,13 @@ const enum Color {
 }
 const RGBChannels: Sharp.Channels = 3;
 const RGBAChannels: Sharp.Channels = 4;
+
+// Resolve engine constructors at call time. Serial Jest workers can load this
+// module while `cc` is still the empty stub, then reuse the cached module after
+// EngineLoader installs the real engine.
+function loadEngineModule(): typeof import('cc') {
+    return require('cc');
+}
 
 export function makeDefaultTextureCubeAssetUserData(): TextureCubeAssetUserData {
     const userData = makeDefaultTextureBaseAssetUserData() as TextureCubeAssetUserData;
@@ -81,7 +87,7 @@ export async function saveImageAsset(
         await asset.saveToLibrary(extName, imageDataBufferOrimagePath);
     }
     // Create the image asset.
-    const image = new ImageAsset();
+    const image = new (loadEngineModule().ImageAsset)();
     image.name = displayName;
     image._setRawAsset(extName);
 
@@ -165,7 +171,7 @@ export async function handleImageUserData(asset: Asset | VirtualAsset, imageData
                 newBuffer,
                 img,
                 metaData.width!,
-                new Rect(0, 0, metaData.width, metaData.height),
+                new (loadEngineModule().Rect)(0, 0, metaData.width, metaData.height),
                 sampleXOffsets,
                 sampleYOffsets,
                 bufIdxOffsets,
