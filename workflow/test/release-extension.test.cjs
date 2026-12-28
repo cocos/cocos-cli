@@ -48,6 +48,33 @@ test('SDK requires a usable tool ZIP for registered quick-game builders even wit
     assert.equal(files[0].content, original);
 });
 
+test('quick-game ZIP validation reads the file each release target actually copies', async t => {
+    const input = await fixture(t);
+    const prefix = 'packages/platforms/huawei/';
+    const manifest = { path: prefix + 'package.json', content: JSON.stringify({
+        contributes: { builder: { register: true, platform: 'huawei-quick-game' } },
+    }) };
+    const path = prefix + 'tools/huawei-rpk-tools.zip';
+    const source = join(input.root, 'replacement.zip');
+    const valid = await new (require('jszip'))().file('index.js', 'run()').generateAsync({ type: 'nodebuffer' });
+    await fs.mkdir(join(input.root, prefix, 'tools'), { recursive: true });
+    input.files = [manifest, { path, source }];
+
+    await fs.writeFile(source, valid);
+    await fs.writeFile(join(input.root, path), 'broken');
+    await assert.rejects(prepareReleaseFiles(input), /Invalid platform tool ZIP .*huawei-rpk-tools/);
+    await prepareReleaseFiles({ ...input, target: 'cli-sdk' });
+
+    await fs.writeFile(source, 'broken');
+    await fs.writeFile(join(input.root, path), valid);
+    await prepareReleaseFiles(input);
+    await assert.rejects(prepareReleaseFiles({ ...input, target: 'cli-sdk' }), /Invalid platform tool ZIP .*huawei-rpk-tools/);
+    await fs.writeFile(join(input.root, path), 'broken');
+    input.files[1].content = valid;
+    await prepareReleaseFiles(input);
+    await prepareReleaseFiles({ ...input, target: 'cli-sdk' });
+});
+
 test('release inputs omit extracted partner tools and retain other runtime files', async t => {
     const input = await fixture(t);
     const tools = 'packages/platforms/honor@partner/tools/';

@@ -66,9 +66,12 @@ async function prepareReleaseFiles(options) {
     const requiredEntries = new Map();
     const pluginTools = new Map();
     const manifests = [];
+    // release.js copies from the checkout. Only pack-sdk.js follows an extension's source override.
+    function sourceOf(file) {
+        return options.target === 'cli-sdk' && file.source ? file.source : join(options.root, file.path);
+    }
     async function readJson(file) {
-        const source = options.target === 'cli-sdk' && file.source ? file.source : join(options.root, file.path);
-        const bytes = file.content ?? await fs.readFile(source);
+        const bytes = file.content ?? await fs.readFile(sourceOf(file));
         return JSON.parse(Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, ''));
     }
     // A downloaded manifest can replace the local one and appear after its files.
@@ -82,7 +85,7 @@ async function prepareReleaseFiles(options) {
     }
     for (const file of prepared.files) {
         if (!file.path.startsWith('packages/platforms/')) continue;
-        const source = file.source || join(options.root, file.path);
+        const source = sourceOf(file);
         if (isPlatformCache(file.path, pluginTools) || foreignHostTool(file.path, process.platform, source, file.content)) {
             excluded.add(file);
             continue;
