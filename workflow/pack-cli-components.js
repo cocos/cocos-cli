@@ -30,7 +30,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
-const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
+const { platformRuntimePath, platformRuntimeContent, planTypeScriptTrim } = require('./release-files');
 const { foreignHostTool, hostToolArchive } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
@@ -44,7 +44,7 @@ const EXTRAS = 'extras';
 const PLATFORMS_DIR = 'packages/platforms';
 /** 公开发布：游戏预览 + MCP。不含 simulator / native / sdk / extras 等 PinK 全量组件 */
 const PUBLIC_COMPONENTS = ['project', 'assets', 'build-base', 'preview', 'mcp', 'scene', 'build-web'];
-const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 const hostKey = () => `${process.platform}-${process.arch}`;
 const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
 
@@ -305,7 +305,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         }
         const component = `platform-${entry.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
         const realRoot = await fsp.realpath(root);
-        const files = [];
+        const candidates = [];
         const filteredTools = [];
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
@@ -333,11 +333,17 @@ async function planPlatformPlugins(directory, platformLockSha256) {
                 const content = archive ?? await platformRuntimeContent(real, destination);
                 // Mac signing can change any tool ZIP. The release lock covers its original bytes.
                 const hostArchive = Boolean(archive || (platformLockSha256 && /^\/tools\/.+\.zip$/i.test(relative)));
-                files.push({ source: real, path: destination, content, hostArchive,
+                candidates.push({ source: real, path: destination, content, hostArchive,
                     bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
             }
         };
         await walk(root, '', new Set());
+        const { omit, manifests } = await planTypeScriptTrim(new Map(candidates.map(file => [file.path, file.source])));
+        const files = candidates.filter(file => !omit.has(file.path));
+        for (const file of files) {
+            const content = manifests.get(file.path);
+            if (content) Object.assign(file, { content, bytes: content.length });
+        }
         const paths = new Set(files.map(file => file.path));
         assertPinkBuildEntries(manifest, entry, file => paths.has(`${PLATFORMS_DIR}/${entry}/${file}`));
         plugins.push({ component, platform, filteredTools, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
@@ -456,7 +462,7 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
         for (const file of plugin.files) {
             if (!file.path.endsWith('/package.json')) continue;
             let manifest;
-            try { manifest = JSON.parse(fs.readFileSync(file.source, 'utf8')); } catch { continue; }
+            try { manifest = readJson(file.source); } catch { continue; }
             if (!manifest || typeof manifest !== 'object' || (!manifest.os && !manifest.cpu)) continue;
             restrictedRoots.add(file.path.slice(0, -'/package.json'.length));
         }

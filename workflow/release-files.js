@@ -26,6 +26,121 @@ function isPlatformPath(file) {
     return file === platformsDir || file.startsWith(`${platformsDir}/`);
 }
 
+// CLI builds use the compiler API and tsc, including version-specific copies nested
+// under build tools. Only drop editor entry points, not declarations or diagnostics.
+function isTypeScriptPackage(name) {
+    return name === 'typescript' || name === '@cocos/typescript';
+}
+
+function isTypeScriptEditorFile(relative) {
+    return relative === 'bin/tsserver' || relative === 'loc/lcl' || relative.startsWith('loc/lcl/')
+        || /^lib\/(?:_?tsserver|tsserverlibrary|typescriptServices|_?typingsInstaller|watchGuard|cancellationToken)\.js$/.test(relative);
+}
+
+// Bin entries are relative to the package. Do not advertise a removed launcher
+// or mutate the installed manifest used to resolve the dependency graph.
+function typeScriptRuntimeManifest(manifest) {
+    if (!['bin/tsserver', './bin/tsserver'].includes(manifest.bin?.tsserver)) return;
+    const bin = { ...manifest.bin };
+    delete bin.tsserver;
+    return Buffer.from(JSON.stringify({ ...manifest, bin }, null, 2) + '\n');
+}
+
+// npm aliases change the install path in either direction. For file-based scans,
+// only read manifests already validated by the caller, once per candidate package.
+async function planTypeScriptTrim(sources) {
+    const packages = new Map();
+    const omit = new Set();
+    const manifests = new Map();
+    for (const file of sources.keys()) {
+        // Standalone tools ship with their own dependencies and installation digests.
+        if (!/^(?:packages\/(?:platforms\/)?[^/]+\/)?node_modules\//.test(file)) continue;
+        // Start at the innermost package, even under another package's lib/node_modules.
+        const match = /^(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+\/((?:lib|bin|loc)\/.+)$/.exec(file);
+        if (!match) continue;
+        // Some plugin packages already omit the editor files but still advertise tsserver.
+        const editorFile = isTypeScriptEditorFile(match[1]);
+        if (!editorFile && match[1] !== 'lib/typescript.js') continue;
+        const root = file.slice(0, -match[1].length);
+        const fileName = root + 'package.json';
+        const source = sources.get(fileName);
+        if (!source) continue;
+        if (!packages.has(root)) {
+            const manifest = JSON.parse((await fs.readFile(source, 'utf8')).replace(/^\uFEFF/, ''));
+            const trim = isTypeScriptPackage(manifest.name);
+            packages.set(root, trim);
+            if (trim) {
+                // Also match stale npm shims whose target was stripped upstream.
+                omit.add(root + 'bin/tsserver');
+                const content = typeScriptRuntimeManifest(manifest);
+                if (content) manifests.set(fileName, content);
+            }
+        }
+        if (editorFile && packages.get(root)) omit.add(file);
+    }
+    return { omit, manifests };
+}
+
+// npm creates the launchers after the release input scan. Include Unix symlinks
+// as well as Windows shims, without following links into the developer workspace.
+async function pruneTypeScriptEditorFiles(dir) {
+    const entries = await globby([
+        '**/node_modules/{*,@*/*}/{package.json,bin/tsserver,lib/*.js,loc/lcl/**}',
+        '**/node_modules/.bin/tsserver{,.cmd,.ps1}',
+    ], {
+        cwd: dir, dot: true, onlyFiles: false, objectMode: true, followSymbolicLinks: false,
+        expandDirectories: false, ignore: ['packages/engine/**', 'static/tools/**', 'packages/platforms/*/tools/**'],
+    });
+    const sources = new Map();
+    for (const { path: file, dirent } of entries) {
+        if (dirent.isFile() || (dirent.isDirectory() && /\/loc\/lcl(?:\/|$)/.test(file))) {
+            sources.set(file, path.join(dir, file));
+        }
+    }
+    const { omit, manifests } = await planTypeScriptTrim(sources);
+    // A different package can own the tsserver command. Only remove launchers
+    // pointing at a bin/tsserver that we are actually removing.
+    for (const { path: file, dirent } of entries) {
+        if (!/\/\.bin\/tsserver(?:\.cmd|\.ps1)?$/.test(file) || dirent.isDirectory()) continue;
+        const launcher = path.join(dir, file);
+        if (dirent.isSymbolicLink()) {
+            const target = path.resolve(path.dirname(launcher), await fs.readlink(launcher));
+            if (omit.has(path.relative(dir, target).split(path.sep).join('/'))) omit.add(file);
+        } else if (dirent.isFile()) {
+            const shim = (await fs.readFile(launcher, 'utf8')).replaceAll('\\', '/');
+            // A shim may point to a hoisted package several levels up.
+            const target = /"(?:%dp0%\/|%~dp0\/?|\$basedir\/)(\.\.\/[^"\r\n]+\/bin\/tsserver)"/.exec(shim);
+            if (target && omit.has(path.posix.join(path.posix.dirname(file), target[1]))) omit.add(file);
+        }
+    }
+    // Both ZIP backends can preserve empty directories. Only remove empty
+    // ancestors of the omitted localization files, leaving other resources intact.
+    const directories = new Set();
+    for (const { path: file, dirent } of entries) {
+        if (!omit.has(file)) continue;
+        if (dirent.isDirectory()) {
+            directories.add(file);
+            if (file.endsWith('/loc/lcl')) directories.add(path.posix.dirname(file));
+        } else {
+            await fs.unlink(path.join(dir, file));
+        }
+    }
+    for (const relative of [...directories].sort((a, b) => b.length - a.length)) {
+        try {
+            await fs.rmdir(path.join(dir, relative));
+        } catch (error) {
+            if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
+        }
+    }
+    for (const [file, content] of manifests) {
+        // Replace the staged file so hard-linked source manifests stay intact.
+        const target = sources.get(file);
+        const { mode } = await fs.stat(target);
+        await fs.unlink(target);
+        await fs.writeFile(target, content, { flag: 'wx', mode: mode & 0o777 });
+    }
+}
+
 function platformRuntimePath(file, { includeDependencies = false, includeDirectories = false, target = process.platform + '-' + process.arch } = {}) {
     const [, , , area, ...children] = file.split('/');
     if (!area) return true;
@@ -223,4 +338,5 @@ async function installPlatformDependencies(root, platforms) {
 }
 
 module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
+    isTypeScriptPackage, isTypeScriptEditorFile, typeScriptRuntimeManifest, planTypeScriptTrim, pruneTypeScriptEditorFiles,
     refreshSignedToolDigests, removeForeignDependencyTools, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };

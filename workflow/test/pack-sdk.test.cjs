@@ -709,6 +709,67 @@ test('repacking a prepared SDK verifies the original manifest before inheriting 
     assert(!fs.existsSync(modified.output));
 });
 
+test('CLI snapshots keep each TypeScript compiler but omit the editor services from the manifest and output', async t => {
+    const { source, output, kind } = fixture(t);
+    write(source, 'package.json', { name: 'cli', version: '4.0.0', dependencies: { tool: '*', '@cocos/typescript': '*' } });
+    write(source, 'node_modules/tool/package.json', { name: 'tool', version: '1.0.0', dependencies: { typescript: '*' } });
+    write(source, 'node_modules/tool/lib/tsserver.js', 'unrelated');
+    const packages = ['node_modules/@cocos/typescript', 'node_modules/tool/node_modules/typescript'];
+    const keep = ['lib/typescript.js', 'lib/typescript.d.ts', 'lib/lib.es5.d.ts', 'lib/tsc.js', 'lib/_tsc.js',
+        'bin/tsc', 'lib/zh-cn/diagnosticMessages.generated.json', 'LICENSE.txt'];
+    const omit = ['lib/tsserver.js', 'lib/_tsserver.js', 'lib/tsserverlibrary.js', 'lib/typescriptServices.js',
+        'lib/typingsInstaller.js', 'lib/_typingsInstaller.js', 'bin/tsserver', 'lib/watchGuard.js', 'lib/cancellationToken.js'];
+    const bin = { tsc: './bin/tsc', tsserver: './bin/tsserver' };
+    for (const dir of packages) {
+        write(source, dir + '/package.json', { name: dir.split('node_modules/').at(-1), version: '4.9.5', bin });
+        for (const file of [...keep, ...omit]) write(source, dir + '/' + file, file);
+    }
+    const preview = await packSdk({ source, output, kind, dryRun: true });
+    const packed = await packSdk({ source, output, kind });
+    assert.equal(preview.bytes, packed.bytes);
+    const files = new Map(JSON.parse(fs.readFileSync(path.join(output, 'cli-sdk.json'))).files.map(file => [file.path, file]));
+    assert.ok(files.has('node_modules/tool/lib/tsserver.js'));
+    for (const dir of packages) {
+        const manifest = dir + '/package.json';
+        const bytes = fs.readFileSync(path.join(output, manifest));
+        assert.deepEqual(JSON.parse(bytes).bin, { tsc: './bin/tsc' });
+        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(source, manifest))).bin, bin);
+        assert.equal(files.get(manifest).bytes, bytes.length);
+        assert.equal(files.get(manifest).sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
+        for (const file of [...keep, ...omit]) {
+            const relative = dir + '/' + file;
+            assert.equal(files.has(relative), keep.includes(file), relative);
+            assert.equal(fs.existsSync(path.join(output, relative)), keep.includes(file), relative);
+            assert.ok(fs.existsSync(path.join(source, relative)), relative);
+        }
+    }
+});
+
+test('CLI SDK identifies aliased TypeScript by manifest before checking platform path lengths', async t => {
+    const options = fixture(t);
+    const plugin = 'packages/platforms/wechat-mini-program';
+    const legacy = plugin + '/node_modules/typescript-legacy';
+    const other = plugin + '/node_modules/typescript';
+    const long = legacy + '/loc/lcl/CHS/TypeScriptLanguageService/Microsoft.CodeAnalysis.TypeScript.EditorFeatures.dll.lcl';
+    assert.ok(long.length > 160);
+    write(options.source, plugin + '/package.json', {
+        name: 'wechat-mini-program', dependencies: { 'typescript-legacy': 'npm:typescript@3.9.10', typescript: 'npm:other@1.0.0' },
+    });
+    write(options.source, legacy + '/package.json', '\uFEFF' + JSON.stringify({ name: 'typescript', version: '3.9.10' }));
+    write(options.source, legacy + '/lib/typescript.js', 'compiler');
+    write(options.source, legacy + '/lib/tsserver.js', 'editor');
+    write(options.source, long, 'editor');
+    write(options.source, other + '/package.json', { name: 'other', version: '1.0.0' });
+    write(options.source, other + '/lib/tsserver.js', 'runtime');
+
+    await packSdk(options);
+    const files = new Set(JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json'))).files.map(file => file.path));
+    assert.ok(files.has(legacy + '/lib/typescript.js'));
+    assert.ok(files.has(other + '/lib/tsserver.js'));
+    assert.ok(!files.has(legacy + '/lib/tsserver.js'));
+    assert.ok(!files.has(long));
+});
+
 test('CLI snapshot prunes dependency source maps and TypeScript loc/lcl files, and rejects overly long paths', async t => {
     const options = fixture(t);
     write(options.source, 'package.json', { name: 'test-cli', version: '4.0.0', dependencies: { typescript: '5.0.0', dep: '1.0.0' } });

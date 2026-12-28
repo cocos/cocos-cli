@@ -962,12 +962,23 @@ test('a file that no component claims, and a stale command manifest, stop packin
     assert.ok(!fs.existsSync(output));
 });
 
-test('each platform plugin becomes a component of its own, with its own node_modules', needsBuild, async t => {
+test('each platform plugin becomes a component of its own, with its own node_modules', async t => {
     const { root, output } = await fixture(t);
     const plugins = path.join(root, 'plugins');
     write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
     write(plugins, 'WeChat/dist/hooks.js');
     write(plugins, 'WeChat/node_modules/dep/index.js');
+    write(plugins, 'WeChat/node_modules/legacy/package.json', '\uFEFF' + JSON.stringify({
+        name: 'typescript', version: '3.9.10', bin: { tsc: './bin/tsc', tsserver: './bin/tsserver' },
+    }));
+    write(plugins, 'WeChat/node_modules/legacy/bin/tsc');
+    write(plugins, 'WeChat/node_modules/legacy/bin/tsserver');
+    write(plugins, 'WeChat/node_modules/legacy/lib/tsserver.js');
+    write(plugins, 'WeChat/node_modules/legacy/lib/typescript.js');
+    write(plugins, 'WeChat/node_modules/typescript/package.json', { name: 'other', version: '1.0.0' });
+    write(plugins, 'WeChat/node_modules/typescript/lib/tsserver.js');
+    write(plugins, 'WeChat/tools/node_modules/typescript/package.json', { name: 'typescript' });
+    write(plugins, 'WeChat/tools/node_modules/typescript/lib/tsserver.js');
     write(plugins, 'WeChat/node_modules/native-opt/package.json', { name: 'native-opt', version: '1.0.0', os: ['darwin'], cpu: ['arm64'] });
     write(plugins, 'WeChat/node_modules/native-opt/README.md', 'darwin');
     write(plugins, 'not-a-plugin/readme.md');
@@ -982,10 +993,25 @@ test('each platform plugin becomes a component of its own, with its own node_mod
     assert.deepEqual(await entries(pluginArchive), [
         'packages/platforms/WeChat/dist/hooks.js',
         'packages/platforms/WeChat/node_modules/dep/index.js',
+        'packages/platforms/WeChat/node_modules/legacy/bin/tsc',
+        'packages/platforms/WeChat/node_modules/legacy/lib/typescript.js',
+        'packages/platforms/WeChat/node_modules/legacy/package.json',
         'packages/platforms/WeChat/node_modules/native-opt/README.md',
         'packages/platforms/WeChat/node_modules/native-opt/package.json',
+        'packages/platforms/WeChat/node_modules/typescript/lib/tsserver.js',
+        'packages/platforms/WeChat/node_modules/typescript/package.json',
         'packages/platforms/WeChat/package.json',
+        'packages/platforms/WeChat/tools/node_modules/typescript/lib/tsserver.js',
+        'packages/platforms/WeChat/tools/node_modules/typescript/package.json',
     ]);
+    const unpacked = temporary(t);
+    await tar.extract({ file: pluginArchive, cwd: unpacked });
+    assert.deepEqual(read(path.join(unpacked, 'packages/platforms/WeChat/node_modules/legacy/package.json')).bin, { tsc: './bin/tsc' });
+    // A plugin with the editor files already stripped must produce the same portable revision.
+    fs.unlinkSync(path.join(plugins, 'WeChat/node_modules/legacy/bin/tsserver'));
+    fs.unlinkSync(path.join(plugins, 'WeChat/node_modules/legacy/lib/tsserver.js'));
+    const stripped = await packCliComponents({ source: root, output, platforms: plugins });
+    assert.equal(stripped.revision, summary.revision);
     // os/cpu-restricted plugin packages stay out of the portable revision (same as top-level deps).
     write(plugins, 'WeChat/node_modules/native-opt/README.md', 'win32');
     write(plugins, 'WeChat/node_modules/native-opt/package.json', { name: 'native-opt', version: '1.0.0', os: ['win32'], cpu: ['x64'] });
