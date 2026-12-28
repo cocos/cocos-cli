@@ -40,7 +40,6 @@ node workflow/download-tools.js
 - libwebp_win32 - WebP image processing
 - openSSLWin64 - SSL encryption library
 - astc-encoder - ASTC texture encoder
-- xiaomi-pack-tools - Xiaomi packaging tools
 - lightmap-tools - Lightmap tools
 - LightFX - UV unwrapping tool
 - cmft - Cubemap tool
@@ -53,7 +52,6 @@ node workflow/download-tools.js
 - mali_darwin - Mali GPU tool
 - libwebp_darwin - WebP image processing
 - astc-encoder - ASTC texture encoder
-- xiaomi-pack-tools - Xiaomi packaging tools
 - lightmap-tools - Lightmap tools
 - LightFX - UV unwrapping tool
 - cmft - Cubemap tool
@@ -62,11 +60,9 @@ node workflow/download-tools.js
 
 ### Universal Tools
 
-- quickgame-toolkit - Quick game toolkit
-- huawei-rpk-tools - Huawei RPK tools
 - keystore - Debug keystore
 
-The full CLI release includes `xiaomi-pack-tools`, `quickgame-toolkit` and `huawei-rpk-tools` with their own `node_modules`. Standalone CLI SDK snapshots and the PinK `extras` component omit these directories and their manifest entries to prevent incomplete tools from passing cache checks. Platform plugins still include their own tool ZIPs.
+OPPO, Huawei and Honor plugins extract their own `tools/*.zip` on first use. The CLI no longer downloads or ships `quickgame-toolkit`, `huawei-rpk-tools` or `xiaomi-pack-tools` under `static/tools`. The current release has no Xiaomi plugin. The downloader removes obsolete manifest entries and leaves existing local directories intact.
 
 ## Directory Structure
 
@@ -78,14 +74,11 @@ static/tools/
 ├── libwebp_win32/
 ├── openSSLWin64/
 ├── astc-encoder/
-├── xiaomi-pack-tools/
 ├── lightmap-tools/
 ├── LightFX/
 ├── cmft/
 ├── cmake/
 ├── windows-process-tree/
-├── quickgame-toolkit/
-├── huawei-rpk-tools/
 └── keystore/
 ```
 

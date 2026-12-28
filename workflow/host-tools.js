@@ -15,7 +15,7 @@ function foreignHostTool(file, platform, source, content) {
         return windows ? !/\/(cmake|cmcldeps)\.exe$/.test(file) : !file.endsWith('/cmake');
     }
     if (file.includes('node_modules/')) {
-        // Even the host-specific Xiaomi packages contain all three adb builds.
+        // adb-driver bundles binaries for all three hosts.
         const adb = /\/adb-driver\/bin\/([^/]+)\//.exec(file);
         if (adb) return adb[1] !== adbDirectory(platform);
         const prebuild = /\/prebuilds\/(darwin|win32|ios|linux|android)-[^/]+\/.*\.(bare|node)$/.exec(file);

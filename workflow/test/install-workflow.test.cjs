@@ -45,7 +45,7 @@ test('release scan cannot import outside files through junctions or fixed tool g
 test('macOS release preserves internal executable and framework links', { skip: process.platform === 'win32' }, async t => {
     const root = fixture(t);
     const destination = fixture(t);
-    const tool = 'static/tools/xiaomi-pack-tools';
+    const tool = 'static/tools/cmft';
     const binary = `${tool}/node_modules/quickgame-cli/bin/index.js`;
     const entry = `${tool}/node_modules/.bin/quickgame`;
     const current = `${tool}/framework/Versions/Current`;
@@ -56,8 +56,8 @@ test('macOS release preserves internal executable and framework links', { skip: 
     write(root, `${tool}/framework/Versions/A/tool`, 'framework');
     fs.symlinkSync('A', path.join(root, current));
     fs.symlinkSync('Versions/Current/tool', path.join(root, frameworkEntry));
-    const url = getToolsForPlatform('darwin').find(item => item.dist === 'xiaomi-pack-tools').url;
-    write(root, toolManifestPath, { 'xiaomi-pack-tools': { url } });
+    const url = getToolsForPlatform('darwin').find(item => item.dist === 'cmft').url;
+    write(root, toolManifestPath, { 'cmft': { url } });
 
     const { files } = await collectReleaseFiles(root, [], 'darwin');
     for (const file of files) {
@@ -503,9 +503,37 @@ test('release excludes packaging rules and PinK validation but keeps platform en
     assert.deepEqual(files.sort(), runtimeFiles);
 });
 
+test('quick-game tools come from plugins, even with a legacy CLI cache', async t => {
+    const root = fixture(t);
+    const obsolete = ['quickgame-toolkit', 'huawei-rpk-tools', 'xiaomi-pack-tools'];
+    const archives = ['oppo/tools/quickgame-toolkit.zip', 'huawei/tools/huawei-rpk-tools.zip', 'honor/tools/honor-pack-tools.zip']
+        .map(file => 'packages/platforms/' + file);
+    for (const file of archives) write(root, file);
+    for (const name of obsolete) write(root, 'static/tools/' + name + '/node_modules/old/index.js');
+    const manifest = Object.fromEntries(obsolete.map(name => [name, { url: 'old' }]));
+    write(root, toolManifestPath, manifest);
+    for (const platform of ['win32', 'darwin', 'linux']) {
+        assert.ok(!getToolsForPlatform(platform).some(tool => obsolete.includes(tool.dist)));
+        const release = await collectReleaseFiles(root, [], platform);
+        assert.deepEqual(release.files.sort(), [toolManifestPath, ...archives].sort());
+        assert.deepEqual(release.toolManifest, {});
+    }
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
+
+    const downloader = new (require('../download-tools').ToolDownloader)({ projectRoot: root });
+    downloader.checkExtractTools = () => true;
+    downloader.processTool = async tool => {
+        assert.ok(!obsolete.includes(tool.dist));
+        return { success: true, skipped: true };
+    };
+    await downloader.run();
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), {});
+    for (const name of obsolete) assert.ok(fs.existsSync(path.join(root, 'static/tools', name, 'node_modules/old/index.js')));
+});
+
 test('release copies only matching host tools and keeps shared tools and target plugins', async t => {
     const root = fixture(t);
-    const adb = 'static/tools/xiaomi-pack-tools/node_modules/adb-driver/bin/';
+    const adb = 'static/tools/cmft/node_modules/adb-driver/bin/';
     const windowsFiles = ['static/tools/PVRTexTool_win32/PVRTexToolCLI.exe', 'static/tools/unzip.exe/unzip.exe',
         'static/tools/cmake/bin/cmake.exe', 'static/tools/cmake/bin/cmcldeps.exe', adb + 'window/adb.exe'];
     const macFiles = ['static/tools/PVRTexTool_darwin/PVRTexToolCLI', 'static/tools/process-info/mac_arm.node',
@@ -534,15 +562,15 @@ test('release copies only matching host tools and keeps shared tools and target 
     }
 });
 
-test('release drops foreign adb binaries and hashes the shipped Xiaomi tree, including signed bytes', async t => {
+test('release drops foreign adb binaries and hashes the shipped tool tree, including signed bytes', async t => {
     const { installedDigest, matchesInstallation } = require('../tool-integrity');
     const { refreshSignedToolDigests } = require('../release-files');
     for (const platform of ['win32', 'darwin']) {
         const root = fixture(t), output = fixture(t);
-        const tool = getToolsForPlatform(platform).find(item => item.dist === 'xiaomi-pack-tools');
+        const tool = getToolsForPlatform(platform).find(item => item.dist === 'cmft');
         const prefix = 'static/tools/' + tool.dist;
         const adb = prefix + '/node_modules/adb-driver/bin/';
-        write(root, prefix + '/package.json', '{}');
+        write(root, prefix + '/' + tool.requiredFile, 'tool');
         for (const file of ['window/adb.exe', 'mac/adb', 'linux/adb']) write(root, adb + file, file);
         const original = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(root, prefix)) };
         write(root, toolManifestPath, { [tool.dist]: original });
@@ -672,8 +700,8 @@ test('release verifies the whole source once and emits reusable tool records aft
         cmft: '__MACOSX/._cmftRelease64.exe',
         LightFX: '.DS_Store',
         'lightmap-tools': 'nested/.DS_Store',
-        'quickgame-toolkit': 'node_modules/example/.gitattributes',
-        'huawei-rpk-tools': 'node_modules/example/.gitignore',
+        'astc-encoder': 'nested/.gitattributes',
+        keystore: 'nested/.gitignore',
     };
     for (const { dist, url, requiredFile, sha256 } of tools) {
         const prefix = 'static/tools/' + dist + '/';

@@ -156,13 +156,15 @@ test('SDK packages the filtered platform ZIP and records the digest of the emitt
 
 test('CLI snapshots omit standalone npm tools together with their records without touching the full installation', async t => {
     const options = fixture(t);
-    const { ToolDownloader, getToolsForPlatform } = require('../download-tools');
+    const { ToolDownloader } = require('../download-tools');
     const { installedDigest } = require('../tool-integrity');
     const manifest = {};
     const omitted = ['xiaomi-pack-tools', 'quickgame-toolkit', 'huawei-rpk-tools'];
-    for (const { dist, requiredFile, url, sha256 } of getToolsForPlatform()) {
-        if (!omitted.includes(dist)) continue;
+    for (const dist of omitted) {
         const dir = 'static/tools/' + dist;
+        const requiredFile = dist === 'huawei-rpk-tools' ? 'index.js' : 'package.json';
+        const url = 'https://example.invalid/' + dist + '.zip';
+        const sha256 = 'a'.repeat(64);
         write(options.source, dir + '/' + requiredFile, 'entry');
         write(options.source, dir + '/node_modules/.bin/quickgame', 'cli');
         manifest[dist] = { url, sha256, installedSha256: await installedDigest(path.join(options.source, dir)) };

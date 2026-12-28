@@ -52,12 +52,6 @@ const tools = {
             essential: true,
         },
         {
-            url: 'https://download.cocos.com/CocosSDK/tools/xiaomi-pack-tools-win32-202404.zip',
-            sha256: '0b3afd10061690ef1f0f04c51f38a6ecfe30982e152fe3dbb366726c977569c7',
-            dist: 'xiaomi-pack-tools',
-            requiredFile: 'package.json',
-        },
-        {
             url: 'https://download.cocos.com/CocosSDK/tools/lightmap-tools-win32-230525.zip',
             sha256: '4b5e3c1d4c429ac8d1b828da7b580946d7b5189c9496a4a478a9cc711a079001',
             dist: 'lightmap-tools',
@@ -125,12 +119,6 @@ const tools = {
             essential: true,
         },
         {
-            url: 'https://download.cocos.com/CocosSDK/tools/xiaomi-pack-tools-darwin-202404.zip',
-            sha256: '6e62fbc1169d00c5ce8cbe9ecc732477650d4614c8fa5788879dd5985ccee97e',
-            dist: 'xiaomi-pack-tools',
-            requiredFile: 'package.json',
-        },
-        {
             url: 'https://download.cocos.com/CocosSDK/tools/lightmap-tools-darwin-20241217.zip',
             sha256: 'e758ec83fe9f73f49193a4387018ec4ad9eeac8ddd615897de884091bd809e6e',
             dist: 'lightmap-tools',
@@ -170,18 +158,6 @@ const tools = {
         }
     ],
     common: [
-        {
-            url: 'https://download.cocos.com/CocosSDK/tools/quickgame-toolkit.zip',
-            sha256: 'ba3b9c72c0507eb840adf892fa9b41cfb304c7c0a1113dd763915ed64979c3e8',
-            dist: 'quickgame-toolkit',
-            requiredFile: 'package.json',
-        },
-        {
-            url: 'https://download.cocos.com/CocosSDK/tools/huawei-rpk-tools.zip',
-            sha256: 'd35bb6fed2fe3703416d76654a9d62028b20bc4999b0ad1bd013f028cb344949',
-            dist: 'huawei-rpk-tools',
-            requiredFile: 'index.js',
-        },
         {
             url: 'https://download.cocos.com/CocosSDK/tools/debug.keystore-201112.zip',
             sha256: '4eee025958612797984779e2c49bc4a810de58331e4d02b3ca1b0a658cf9f5d9',
@@ -586,6 +562,13 @@ class ToolDownloader {
         this.ensureDir(this.toolsDir);
 
         // 获取工具列表
+        // Retire old records on download only. Snapshot planning must leave the input cache intact.
+        for (const name of ['quickgame-toolkit', 'huawei-rpk-tools', 'xiaomi-pack-tools']) {
+            if (Object.hasOwn(this.manifest, name)) {
+                delete this.manifest[name];
+                this.manifestDirty = true;
+            }
+        }
         let allTools = getToolsForPlatform(this.platform);
 
         if (this.minimal) {

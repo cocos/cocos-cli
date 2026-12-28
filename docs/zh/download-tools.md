@@ -40,7 +40,6 @@ node workflow/download-tools.js
 - libwebp_win32 - WebP 图像处理
 - openSSLWin64 - SSL 加密库
 - astc-encoder - ASTC 纹理编码器
-- xiaomi-pack-tools - 小米打包工具
 - lightmap-tools - 光照贴图工具
 - LightFX - UV 展开工具
 - cmft - 立方体贴图工具
@@ -53,7 +52,6 @@ node workflow/download-tools.js
 - mali_darwin - Mali GPU 工具
 - libwebp_darwin - WebP 图像处理
 - astc-encoder - ASTC 纹理编码器
-- xiaomi-pack-tools - 小米打包工具
 - lightmap-tools - 光照贴图工具
 - LightFX - UV 展开工具
 - cmft - 立方体贴图工具
@@ -62,11 +60,9 @@ node workflow/download-tools.js
 
 ### 通用工具
 
-- quickgame-toolkit - 快游戏工具包
-- huawei-rpk-tools - 华为 RPK 工具
 - keystore - 调试密钥库
 
-`xiaomi-pack-tools`、`quickgame-toolkit` 和 `huawei-rpk-tools` 依赖各自目录中的 `node_modules`。完整 CLI 发布包保留这些工具。独立 CLI SDK 快照和 PinK 的 `extras` 组件会排除这三个目录及其清单记录，避免把缺少依赖的工具当成完整缓存。平台插件自带的工具 ZIP 仍随插件打包。
+OPPO、华为和荣耀插件各自携带 `tools/*.zip`，首次使用时由插件解压。CLI 不再下载或发布 `static/tools` 下的 `quickgame-toolkit`、`huawei-rpk-tools` 和 `xiaomi-pack-tools`。当前发布清单不含小米插件。升级后旧目录会保留在本地，下载脚本会清理旧清单记录。
 
 ## 目录结构
 
@@ -78,14 +74,11 @@ static/tools/
 ├── libwebp_win32/
 ├── openSSLWin64/
 ├── astc-encoder/
-├── xiaomi-pack-tools/
 ├── lightmap-tools/
 ├── LightFX/
 ├── cmft/
 ├── cmake/
 ├── windows-process-tree/
-├── quickgame-toolkit/
-├── huawei-rpk-tools/
 └── keystore/
 ```
 

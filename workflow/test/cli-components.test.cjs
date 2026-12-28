@@ -338,9 +338,11 @@ test('PinK extras do not ship partial npm tool directories or claim they are reu
     const manifest = read(path.join(root, file));
     const expected = Object.keys(manifest).sort();
     const omitted = ['xiaomi-pack-tools', 'huawei-rpk-tools', 'quickgame-toolkit'];
-    for (const { dist, requiredFile, url, sha256 } of getToolsForPlatform()) {
-        if (!omitted.includes(dist)) continue;
+    for (const dist of omitted) {
         const dir = 'static/tools/' + dist;
+        const requiredFile = dist === 'huawei-rpk-tools' ? 'index.js' : 'package.json';
+        const url = 'https://example.invalid/' + dist + '.zip';
+        const sha256 = 'a'.repeat(64);
         write(root, dir + '/' + requiredFile, 'entry');
         write(root, dir + '/node_modules/dep/index.js', 'runtime');
         manifest[dist] = { url, sha256, installedSha256: await installedDigest(path.join(root, dir)) };
