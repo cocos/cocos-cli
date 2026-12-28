@@ -680,6 +680,12 @@ test('Electron release validates source, protects existing outputs and creates Z
     // Run the real Gulp pipeline and ZIP writer, substituting only network and build prerequisites.
     const run = (output, mode = 'zip', githubActions = 'false', sdk = '') => spawnSync(process.execPath, ['-e', `
         const [source, publishDir, mode, sdk] = process.argv.slice(1);
+        // The branch lookup is covered with a local Git remote. Keep this pipeline offline.
+        let versionReads = 0;
+        require('./workflow/release-version').mainReleaseVersion = () => {
+            if (++versionReads > 1) throw Error('Release targets must share one version lookup');
+            return mode === 'both' ? '0.2.0-beta.12' : undefined;
+        };
         require('./workflow/engine-path').resolveEnginePath = () => source;
         const fsExtra = require('fs-extra');
         const remove = fsExtra.remove;
@@ -750,12 +756,14 @@ test('Electron release validates source, protects existing outputs and creates Z
             }
             releaseFiles.withTemporaryCcDeclaration = async (_, build) => build();
         }
-        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'engine-compatibility.json', 'engine-parts.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
+        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'package-lock.json', 'dist/scene-runtime/manifest.json',
+            'engine-compatibility.json', 'engine-parts.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
             'packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts', 'dist/cli.js', 'dist/core/engine/selection.js',
             'workflow/engine-compatibility.js', 'workflow/engine-path.js', 'workflow/engine-parts.js'] });
         releaseFiles.copyReleaseFile = async (src, dest, relative) => {
             const fs = require('node:fs');
             if (relative === 'package.json' || relative === 'engine-compatibility.json' || relative === 'engine-parts.json' || relative.startsWith('workflow/')) fs.copyFileSync(src, dest);
+            else if (relative === 'package-lock.json') fs.writeFileSync(dest, '{"packages":{"":{}}}');
             else if (relative.endsWith('selection.js')) fs.writeFileSync(dest, mode === 'broken-selection' ? 'module.exports = {}'
                 : "exports.selectEnginePath = explicitPath => require('../../../workflow/engine-path').resolveEngineSelection(process.cwd(), { explicitPath });");
             else fs.writeFileSync(dest, '{}');
@@ -901,6 +909,21 @@ test('Electron release validates source, protects existing outputs and creates Z
     const bothDir = path.join(work, 'both');
     const both = run(bothDir, 'both');
     assert.equal(both.status, 0, both.stdout + both.stderr);
+    for (const prefix of ['cocos-cli-', 'cocos-sdk-']) {
+        const name = fs.readdirSync(bothDir).find(file => file.startsWith(prefix) && file.endsWith('-0.2.0-beta.12'));
+        assert.ok(name, prefix);
+        const dir = path.join(bothDir, name);
+        const zip = await require('jszip').loadAsync(fs.readFileSync(dir + '.zip'));
+        const prefixInZip = process.platform === 'darwin' ? name + '/' : '';
+        const read = async file => JSON.parse(await zip.file(prefixInZip + file).async('string'));
+        assert.equal((await read('package.json')).version, '0.2.0-beta.12');
+        const lock = await read('package-lock.json');
+        assert.equal(lock.version, '0.2.0-beta.12');
+        assert.equal(lock.packages[''].version, lock.version);
+        assert.equal((await read('dist/scene-runtime/manifest.json')).cliVersion, lock.version);
+        const info = fs.readdirSync(dir).find(file => file.startsWith('cli-info-'));
+        assert.equal(JSON.parse(fs.readFileSync(path.join(dir, info))).version, lock.version);
+    }
     assert.equal(fs.readdirSync(bothDir).filter(name => name.endsWith('-npm-parts.zip')).length, 1);
     assert.equal(fs.readdirSync(bothDir).filter(name => name.endsWith('-npm-parts.json')).length, 1);
     assert.match(both.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
