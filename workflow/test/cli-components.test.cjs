@@ -968,7 +968,9 @@ test('each platform plugin becomes a component of its own, with its own node_mod
     write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
     write(plugins, 'WeChat/dist/hooks.js');
     write(plugins, 'WeChat/node_modules/dep/index.js');
-    write(plugins, 'WeChat/node_modules/legacy/package.json', { name: 'typescript', version: '3.9.10', bin: { tsc: './bin/tsc', tsserver: './bin/tsserver' } });
+    write(plugins, 'WeChat/node_modules/legacy/package.json', '\uFEFF' + JSON.stringify({
+        name: 'typescript', version: '3.9.10', bin: { tsc: './bin/tsc', tsserver: './bin/tsserver' },
+    }));
     write(plugins, 'WeChat/node_modules/legacy/bin/tsc');
     write(plugins, 'WeChat/node_modules/legacy/bin/tsserver');
     write(plugins, 'WeChat/node_modules/legacy/lib/tsserver.js');

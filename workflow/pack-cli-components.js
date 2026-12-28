@@ -44,7 +44,7 @@ const EXTRAS = 'extras';
 const PLATFORMS_DIR = 'packages/platforms';
 /** 公开发布：游戏预览 + MCP。不含 simulator / native / sdk / extras 等 PinK 全量组件 */
 const PUBLIC_COMPONENTS = ['project', 'assets', 'build-base', 'preview', 'mcp', 'scene', 'build-web'];
-const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 const hostKey = () => `${process.platform}-${process.arch}`;
 const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
 
@@ -462,7 +462,7 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
         for (const file of plugin.files) {
             if (!file.path.endsWith('/package.json')) continue;
             let manifest;
-            try { manifest = JSON.parse(fs.readFileSync(file.source, 'utf8')); } catch { continue; }
+            try { manifest = readJson(file.source); } catch { continue; }
             if (!manifest || typeof manifest !== 'object' || (!manifest.os && !manifest.cpu)) continue;
             restrictedRoots.add(file.path.slice(0, -'/package.json'.length));
         }

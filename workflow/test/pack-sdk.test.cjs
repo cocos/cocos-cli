@@ -755,7 +755,7 @@ test('CLI SDK identifies aliased TypeScript by manifest before checking platform
     write(options.source, plugin + '/package.json', {
         name: 'wechat-mini-program', dependencies: { 'typescript-legacy': 'npm:typescript@3.9.10', typescript: 'npm:other@1.0.0' },
     });
-    write(options.source, legacy + '/package.json', { name: 'typescript', version: '3.9.10' });
+    write(options.source, legacy + '/package.json', '\uFEFF' + JSON.stringify({ name: 'typescript', version: '3.9.10' }));
     write(options.source, legacy + '/lib/typescript.js', 'compiler');
     write(options.source, legacy + '/lib/tsserver.js', 'editor');
     write(options.source, long, 'editor');

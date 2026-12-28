@@ -62,7 +62,7 @@ async function planTypeScriptTrim(sources) {
         const source = sources.get(fileName);
         if (!source) continue;
         if (!packages.has(root)) {
-            const manifest = JSON.parse(await fs.readFile(source, 'utf8'));
+            const manifest = JSON.parse((await fs.readFile(source, 'utf8')).replace(/^\uFEFF/, ''));
             const trim = isTypeScriptPackage(manifest.name);
             packages.set(root, trim);
             if (trim) {

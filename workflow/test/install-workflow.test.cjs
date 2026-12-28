@@ -746,7 +746,9 @@ test('release trims installed TypeScript editor files and launchers without foll
     write(dir, 'node_modules/@cocos/typescript/package.json', { name: '@cocos/typescript' });
     const plugin = 'packages/platforms/foo/node_modules/';
     write(dir, plugin + '@alias/legacy/package.json', { name: 'typescript' });
-    write(dir, plugin + 'typescript/package.json', { name: 'other', bin });
+    // npm preserves a UTF-8 BOM when installing packages. Node accepts it.
+    const other = '\uFEFF' + JSON.stringify({ name: 'other', bin });
+    write(dir, plugin + 'typescript/package.json', other);
     const keep = [
         write(external, 'node_modules/typescript/lib/tsserver.js'),
         write(dir, 'packages/engine/node_modules/typescript/lib/tsserver.js'),
@@ -777,7 +779,7 @@ test('release trims installed TypeScript editor files and launchers without foll
     await pruneTypeScriptEditorFiles(dir);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, manifest))).bin, { tsc: 'bin/tsc' });
     assert.deepEqual(JSON.parse(fs.readFileSync(original)).bin, bin);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, plugin, 'typescript/package.json'))).bin, bin);
+    assert.equal(fs.readFileSync(path.join(dir, plugin, 'typescript/package.json'), 'utf8'), other);
     for (const file of keep) assert.ok(fs.existsSync(file), file);
     for (const file of [...remove, launcher]) assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined, file);
 });
