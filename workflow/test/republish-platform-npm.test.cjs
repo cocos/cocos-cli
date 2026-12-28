@@ -45,6 +45,8 @@ test('the partners and the environment of the npm components release are named b
     const passed = workflow.jobs.publish.steps.find(step => step.id === 'release').env;
     assert.equal(passed.COCOS_NPM_COMPONENTS_PARTNERS, '${{ vars.COCOS_NPM_COMPONENTS_PARTNERS }}');
     assert.equal(passed.COCOS_NPM_COMPONENTS_ENVIRONMENT, '${{ vars.COCOS_NPM_COMPONENTS_ENVIRONMENT }}');
+    assert.equal(passed.COCOS_NPM_PACK_CONCURRENCY, '${{ vars.COCOS_NPM_PACK_CONCURRENCY }}');
+    assert.equal(passed.COCOS_NPM_UPLOAD_CONCURRENCY, '${{ vars.COCOS_NPM_UPLOAD_CONCURRENCY }}');
     assert.deepEqual(npmComponentsPartners({ COCOS_NPM_COMPONENTS_PARTNERS: '', COCOS_NPM_COMPONENTS_ENVIRONMENT: '' }), npmComponentsPartners({}));
     // A release that publishes: every partner has a download directory of its own, for the environment.
     const published = resolveNpmComponentsSource({ npmPlatforms: true }, named, 'linux');
