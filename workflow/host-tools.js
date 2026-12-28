@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
-const { crc32 } = require('node:zlib');
+const { validateToolEntry } = require('./tool-zip-entry.cjs');
 
 const adbEntry = /^((?:.*\/)?node_modules\/adb-driver\/bin\/)([^/]+)\//;
 const adbDirectory = platform => platform === 'win32' ? 'window' : 'mac';
@@ -58,28 +58,6 @@ function assertQuickGameUnzip(directory, hasFile) {
     throw new Error('Missing v-unzip runtime for ' + directory);
 }
 
-async function validateToolEntry(zip, { entry, scripts: requiredScripts }) {
-    const file = zip.file(entry);
-    if (!file || file.unsafeOriginalName !== entry || (file.unixPermissions & 0o170000) === 0o120000) {
-        throw new Error('Missing regular file ' + entry);
-    }
-    const bytes = await file.async('nodebuffer');
-    const content = bytes.toString('utf8');
-    if (!content.trim()) throw new Error('Empty ' + entry);
-    // JSZip 3 stores the signed CRC on the compressed entry. Its checkCRC32
-    // option would inflate every dependency just to validate this entry.
-    const expected = file._data?.crc32;
-    if (!Number.isInteger(expected) || crc32(bytes) !== (expected >>> 0)) {
-        throw new Error('CRC mismatch for ' + entry);
-    }
-    if (requiredScripts) {
-        const { scripts } = JSON.parse(content);
-        for (const script of requiredScripts) {
-            if (typeof scripts?.[script] !== 'string' || !scripts[script].trim()) throw new Error('Missing npm script ' + script);
-        }
-    }
-}
-
 // Only host executables belong here. Build targets, CMake platform modules,
 // platform JS dispatchers and the separate Engine SDK must stay portable.
 function foreignHostTool(file, platform, source, content) {
@@ -132,7 +110,7 @@ async function hostToolArchive(file, source, content, platform = process.platfor
     let zip;
     try {
         zip = await require('jszip').loadAsync(bytes);
-        if (requiredTool) await validateToolEntry(zip, requiredTool);
+        if (requiredTool) await validateToolEntry(bytes, zip, requiredTool);
     } catch (error) {
         throw new Error('Invalid platform tool ZIP ' + file + ': ' + error.message, { cause: error });
     }

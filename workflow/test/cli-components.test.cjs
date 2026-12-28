@@ -308,7 +308,12 @@ test('npm plugins require the Huawei tool entry in the archive, even if it has b
     const zip = new (require('jszip'))().file('other/index.js', 'ok');
     fs.writeFileSync(path.join(platforms, file), await zip.generateAsync({ type: 'nodebuffer' }));
     await assert.rejects(planCliComponents(options), /Missing regular file index.js/);
-    fs.writeFileSync(path.join(platforms, file), await zip.file('index.js', 'ok').generateAsync({ type: 'nodebuffer' }));
+    const archive = new (require('jszip'))().file('./index.js', 'ok', { createFolders: false });
+    const damaged = await archive.generateAsync({ type: 'nodebuffer' });
+    damaged[14] ^= 1;
+    fs.writeFileSync(path.join(platforms, file), damaged);
+    await assert.rejects(planCliComponents(options), /CRC mismatch/);
+    fs.writeFileSync(path.join(platforms, file), await archive.generateAsync({ type: 'nodebuffer', streamFiles: true }));
     await assert.rejects(planCliComponents(options), /Missing v-unzip runtime for packages\/platforms\/huawei/);
     writeUnzipper(platforms, 'huawei');
     const plan = await planCliComponents(options);
@@ -337,7 +342,7 @@ test('a plugin with a bundled adb ZIP produces a host component and keeps a port
     zip.file('package.json', JSON.stringify({ scripts: { build: 'pack' } }));
     fs.writeFileSync(path.join(platforms, file), await zip.generateAsync({ type: 'nodebuffer' }));
     await assert.rejects(planCliComponents(options), /Missing npm script release/);
-    zip.file('package.json', JSON.stringify({ scripts: { build: 'pack', release: 'pack release' } }));
+    zip.file('package.json', '\uFEFF' + JSON.stringify({ scripts: { build: 'pack', release: 'pack release' } }));
     const bytes = await zip.generateAsync({ type: 'nodebuffer' });
     fs.writeFileSync(path.join(platforms, file), bytes);
     const plan = await planCliComponents(options);

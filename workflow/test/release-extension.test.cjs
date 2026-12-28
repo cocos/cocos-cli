@@ -52,6 +52,45 @@ test('SDK requires a usable tool ZIP for registered quick-game builders even wit
     assert.equal(files[0].content, original);
 });
 
+test('tool ZIPs allow leading ./ and data descriptors but reject unsafe names and inconsistent CRCs', async t => {
+    const input = await fixture(t);
+    const JSZip = require('jszip');
+    const prefix = 'packages/platforms/huawei/';
+    const archive = { path: prefix + 'tools/huawei-rpk-tools.zip' };
+    input.files = [archive, { path: prefix + 'package.json', content: JSON.stringify({
+        contributes: { builder: { register: true, platform: 'huawei-quick-game' } },
+    }) }];
+    const build = (name, streamFiles = false, unixPermissions = 0o100644) =>
+        new JSZip().file(name, 'run()', { createFolders: false, unixPermissions })
+            .generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'DEFLATE', streamFiles });
+    const check = () => prepareReleaseFiles({ ...input, target: 'cli-sdk' });
+    archive.content = await build('index.js');
+    archive.content[14] ^= 1; // Local CRC only. The payload and central directory are intact.
+    await assert.rejects(check(), /CRC mismatch/);
+    for (const stream of [false, true]) {
+        archive.content = await build('./index.js', stream);
+        const { files } = await check();
+        const dest = join(input.root, 'extracted-' + stream);
+        const source = dest + '.zip';
+        await fs.writeFile(source, files.find(file => file.path === archive.path).content);
+        if (process.platform === 'win32') {
+            execFileSync(require('7zip-bin').path7za, ['x', source, '-o' + dest], { windowsHide: true });
+        } else {
+            execFileSync('unzip', ['-q', source, '-d', dest]);
+        }
+        assert.equal(await fs.readFile(join(dest, 'index.js'), 'utf8'), 'run()');
+    }
+    for (const name of ['../index.js', 'other/../index.js', '/index.js', './/index.js', '././../index.js']) {
+        archive.content = await build(name);
+        await assert.rejects(check(), /Missing regular file/);
+    }
+    archive.content = await new JSZip().file('index.js', 'one').file('./index.js', 'two')
+        .generateAsync({ type: 'nodebuffer' });
+    await assert.rejects(check(), /Duplicate ZIP entry/);
+    archive.content = await build('./index.js', false, 0o120777);
+    await assert.rejects(check(), /Missing regular file/);
+});
+
 test('quick-game ZIP validation reads the file each release target actually copies', async t => {
     const input = await fixture(t);
     const prefix = 'packages/platforms/huawei/';
