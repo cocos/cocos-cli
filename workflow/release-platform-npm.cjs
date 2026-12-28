@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, posix } = require('node:path');
 const tar = require('tar');
+const { isQuickGameCache, requiredQuickGameTool, loadToolArchive } = require('./host-tools');
 const { mapReleaseItems } = require('./utils');
 const { downloadFromMirror } = require('./release-engine-sdk');
 const { assertPinkBuildEntries, MissingPinkEntryError } = require('./pink-build-entries.cjs');
@@ -162,8 +163,27 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
             !paths.has('loader/hooks.cjs')))) {
         throw new Error('Platform archive manifest does not match release: ' + platform);
     }
+    // A current source commit can still point to an older package in a cached lock.
+    // Dropping a cached JS module alone would leave a dangling loader entry.
     const ids = JSON.parse(await fs.readFile(join(output, moduleList), 'utf8'));
     assertEncryptedModules(ids, paths, platform);
+    const tool = requiredQuickGameTool(packaged, platform);
+    function rejectStaleTool(message) {
+        if (keyIdentity) throw new Error(message);
+        const stale = new StalePlatformNpmError(message + '. Rebuild with the updated platform packer.');
+        stale.forceRebuild = true;
+        throw stale;
+    }
+    if (tool && !packaged.dependencies?.['v-unzip']) rejectStaleTool('Missing v-unzip runtime dependency in platform package: ' + platform);
+    if (tool && !selectedNames.has(tool.archive)) rejectStaleTool('Missing platform tool ZIP: ' + tool.path);
+    if (ids.some(id => isQuickGameCache(id, tool))) rejectStaleTool('Unexpected game cache in platform modules: ' + platform);
+    // Partner packages are staged and signed before the npm component walker runs.
+    // Keep old build output out of staging and validate entries against what will ship.
+    if (tool) {
+        for (const path of selectedNames) {
+            if (isQuickGameCache(path, tool)) selectedNames.delete(path);
+        }
+    }
     const runtimeIds = ids.filter(id => !probeIds.has(id));
     try {
         assertPinkBuildEntries(packaged, platform, entry => selectedNames.has(entry));
@@ -198,7 +218,11 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
     };
     const inputs = [];
     for (const { path, mode } of selected) {
+        if (!selectedNames.has(path)) continue;
         const content = Object.hasOwn(overrides, path) ? overrides[path] : await fs.readFile(join(output, path));
+        // Signing can normalize duplicate names or rewrite a broken local header.
+        // SDK releases already validate the original bytes during host filtering.
+        if (keyIdentity && path === tool?.archive) await loadToolArchive(tool.path, content, tool);
         inputs.push({ path, mode, content, bytes: content.length });
     }
     return { inputs, hasDependencies: [packaged.dependencies, packaged.optionalDependencies, packaged.peerDependencies]

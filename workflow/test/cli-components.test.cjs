@@ -194,6 +194,45 @@ exports.createProgram = () => {
     return { root, output: path.join(root, 'registry') };
 }
 
+test('CLI and Engine npm registries build in distinct child processes and close before returning', async t => {
+    const { packNpmRegistry } = require('../npm-pack-process.cjs');
+    const { root, output } = await fixture(t);
+    const engine = temporary(t);
+    const file = { path: 'package.json', content: Buffer.from('{"version":"4.0.0"}'), bytes: 19, mode: 0o644 };
+    const sdkParts = {
+        catalog: { base: ['core'], parts: { core: { deps: [] } } },
+        plan: { root: engine, version: '4.0.0', files: [file], graph: { warnings: [] } },
+        groups: new Map([['core', [file]]]),
+    };
+    const fork = t.mock.method(require('node:child_process'), 'fork');
+    const cliJob = packNpmRegistry('cli', { source: root, output, preparedRelease: true });
+    const engineOutput = path.join(engine, 'registry');
+    const engineJob = packNpmRegistry('engine', { sdkParts, output: engineOutput });
+    const children = fork.mock.calls.map(call => call.result);
+    const closed = new Set();
+    for (const child of children) child.once('close', () => closed.add(child.pid));
+    const [, result] = await Promise.all([cliJob, engineJob]);
+    assert.equal(children.length, 2);
+    assert.equal(closed.size, 2);
+    assert.ok(!closed.has(process.pid));
+    assert.equal(result.engineVersion, '4.0.0');
+    assert.ok(fs.existsSync(path.join(output, 'npm/cocos-cli-1.2.3.tgz')));
+    const index = read(path.join(engineOutput, '4.0.0/index.json'));
+    const archive = path.join(engineOutput, index.parts.core.artifacts.any.file);
+    const dest = temporary(t);
+    await tar.extract({ file: archive, cwd: dest });
+    assert.deepEqual(fs.readFileSync(path.join(dest, file.path)), file.content);
+});
+
+test('compresses components concurrently within the limit and preserves serial archive digests', async t => {
+    const { root, output } = await fixture(t);
+    await require('./npm-compression-fixture.cjs')(t, async (limit, onProgress) => {
+        const result = await packCliComponents({ source: root, output: output + limit, components: ['base', 'a', 'build', 'a'],
+            onProgress });
+        return result.components;
+    });
+});
+
 const entries = async file => { const names = []; await tar.list({ file, onReadEntry: entry => names.push(entry.path.replace(/^\.\//, '')) }); return names.sort(); };
 
 const platformKey = { environment: 'fat', platformCode: 'openpaas', channelCode: 'cocos-cli', releaseId: 'test' };
@@ -203,6 +242,146 @@ const partnerComponent = 'platform-sudv2-' + keyPartner;
 const partnerPrefix = 'packages/platforms/sudv2@' + keyPartner + '/';
 const inPartnerDirectory = file => file.replace('packages/platforms/sudv2/', partnerPrefix);
 
+function writeUnzipper(platforms, plugin) {
+    const prefix = plugin + '/node_modules/v-unzip/';
+    write(platforms, prefix + 'package.json', { name: 'v-unzip', version: '1.1.0', main: './dist/index.js' });
+    write(platforms, prefix + 'dist/index.js');
+    write(platforms, prefix + 'bin/unzip.exe');
+}
+
+test('npm component planning ignores the SDK plugin tree unless it was explicitly selected', async t => {
+    const { root } = await fixture(t);
+    const previous = process.env.COCOS_NPM_URL;
+    delete process.env.COCOS_NPM_URL;
+    t.after(() => {
+        if (previous === undefined) delete process.env.COCOS_NPM_URL;
+        else process.env.COCOS_NPM_URL = previous;
+    });
+    // A workspace dependency inside another plugin must not trigger a scan of unrelated manifests.
+    const shared = path.join(root, 'packages/platforms/shared/tools/lib');
+    fs.mkdirSync(path.dirname(shared), { recursive: true });
+    fs.renameSync(path.join(root, 'node_modules/unused'), shared);
+    fs.symlinkSync(shared, path.join(root, 'node_modules/unused'), process.platform === 'win32' ? 'junction' : 'dir');
+    const before = await cliRevision(await planCliComponents({ source: root }));
+    write(root, 'packages/platforms/sdk-only/package.json', '{incomplete');
+    assert.equal(await cliRevision(await planCliComponents({ source: root })), before);
+    await assert.rejects(planCliComponents({ source: root, platforms: path.join(root, 'packages/platforms') }), SyntaxError);
+});
+
+test('npm plugin hooks can load a custom tool with the same name as a quick-game cache', async t => {
+    const { root, output } = await fixture(t);
+    const platforms = temporary(t);
+    write(platforms, 'custom/package.json', { name: 'custom', contributes: {
+        builder: { register: true, platform: 'custom-quick-game', hooks: './dist/hooks.js' },
+    } });
+    write(platforms, 'custom/tools/huawei-rpk-tools/index.js', 'module.exports = "custom";');
+    write(platforms, 'custom/dist/hooks.js', 'module.exports = require("../tools/huawei-rpk-tools/index.js");');
+    await packCliComponents({ source: root, output, platforms, profile: 'pink' });
+    const index = read(path.join(output, read(path.join(output, 'index.json')).versions['1.2.3'].index));
+    const archive = index.components['platform-custom'].artifacts.any.file;
+    const dest = temporary(t);
+    await tar.extract({ file: path.join(output, archive), cwd: dest });
+    assert.equal(require(path.join(dest, 'packages/platforms/custom/dist/hooks.js')), 'custom');
+});
+
+test('OPPO game files left after a failed build never enter the plugin or its revision', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    const options = { source: root, platforms };
+    const remote = 'oppo/dist/builder/oppo-mini-game/remote';
+    write(platforms, 'oppo/package.json', { contributes: { builder: { register: true, platform: 'oppo-mini-game' } } });
+    writeUnzipper(platforms, 'oppo');
+    const archive = 'oppo/tools/quickgame-toolkit.zip';
+    const zip = new (require('jszip'))().file('lib/bin/index.js', 'run()');
+    write(platforms, archive);
+    fs.writeFileSync(path.join(platforms, archive), await zip.generateAsync({ type: 'nodebuffer' }));
+    write(platforms, remote + '-config.json', '{}');
+    const revision = await cliRevision(await planCliComponents(options));
+    write(platforms, remote + '/scene.bin');
+    write(platforms, remote + '/bundle.js');
+    const plan = await planCliComponents(options);
+    const paths = plan.components['platform-oppo'].files.map(file => file.path);
+    assert.ok(paths.includes('packages/platforms/' + remote + '-config.json'));
+    assert.ok(!paths.some(file => file.startsWith('packages/platforms/' + remote + '/')));
+    assert.equal(await cliRevision(plan), revision);
+});
+
+test('npm plugins use the packaged tool declaration ahead of legacy builder defaults', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    const plugin = 'huawei@demo';
+    const tool = { archive: 'tools/new-pack.zip', entry: 'lib/start.js', extraCaches: ['dist/builder/new/staging'] };
+    write(platforms, plugin + '/package.json', {
+        contributes: { builder: { register: true, platform: 'huawei-quick-game' } },
+        dependencies: { 'v-unzip': '^1.1.0' }, cocosPlatformTool: tool,
+    });
+    writeUnzipper(platforms, plugin);
+    write(platforms, plugin + '/tools/new-pack/old-game.bin');
+    write(platforms, plugin + '/dist/builder/new/staging/game.js');
+    const archive = plugin + '/' + tool.archive;
+    const zip = new (require('jszip'))().file(tool.entry, 'run()');
+    fs.writeFileSync(path.join(platforms, archive), await zip.generateAsync({ type: 'nodebuffer' }));
+    const plan = await planCliComponents({ source: root, platforms });
+    const files = plan.components['platform-huawei-demo'].files.map(file => file.path);
+    assert.ok(files.includes('packages/platforms/' + archive));
+    assert.ok(!files.some(file => file.endsWith('old-game.bin') || file.endsWith('staging/game.js')));
+});
+
+test('npm plugins reject links into extracted quick-game tools but allow links to other runtime files', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    const options = { source: root, platforms };
+    write(platforms, 'huawei/package.json', { contributes: { builder: { register: true, platform: 'huawei-quick-game' } } });
+    writeUnzipper(platforms, 'huawei');
+    const tools = path.join(platforms, 'huawei/tools');
+    write(tools, 'huawei-rpk-tools/build/old-game.rpk', 'previous build');
+    write(tools, 'huawei-rpk-tools-extra/index.js', 'keep');
+    const zip = new (require('jszip'))().file('index.js', 'run()');
+    fs.writeFileSync(path.join(tools, 'huawei-rpk-tools.zip'), await zip.generateAsync({ type: 'nodebuffer' }));
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(path.join(tools, 'huawei-rpk-tools-extra'), path.join(tools, 'active'), linkType);
+    const plan = await planCliComponents(options);
+    assert.ok(plan.components['platform-huawei'].files.some(file => file.path.endsWith('/tools/active/index.js')));
+    fs.symlinkSync(path.join(tools, 'huawei-rpk-tools/build'), path.join(tools, 'backup'), linkType);
+    await assert.rejects(planCliComponents(options), /link targets a quick-game cache.*backup/);
+});
+
+test('npm plugins require the Huawei tool entry in the archive, even if it has been extracted', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    const options = { source: root, platforms };
+    const file = 'huawei/tools/huawei-rpk-tools.zip';
+    write(platforms, 'huawei/package.json', { contributes: { builder: { register: true, platform: 'huawei-quick-game' } } });
+    write(platforms, 'huawei/tools/huawei-rpk-tools/index.js', 'stale');
+    await assert.rejects(planCliComponents(options), /Missing platform tool ZIP: .*huawei-rpk-tools\.zip/);
+    const zip = new (require('jszip'))().file('other/index.js', 'ok');
+    fs.writeFileSync(path.join(platforms, file), await zip.generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(planCliComponents(options), /Missing regular file index.js/);
+    const archive = new (require('jszip'))().file('./index.js', 'ok', { createFolders: false });
+    const damaged = await archive.generateAsync({ type: 'nodebuffer' });
+    damaged[14] ^= 1;
+    fs.writeFileSync(path.join(platforms, file), damaged);
+    await assert.rejects(planCliComponents(options), /CRC mismatch/);
+    const wrongSize = await archive.generateAsync({ type: 'nodebuffer' });
+    wrongSize.writeUInt32LE(1, 18);
+    fs.writeFileSync(path.join(platforms, file), wrongSize);
+    await assert.rejects(planCliComponents(options), /Inconsistent ZIP headers/);
+    // Remove only the central name's "./" and adjust its length and the directory size.
+    const mismatch = await archive.generateAsync({ type: 'nodebuffer' });
+    const central = mismatch.readUInt32LE(mismatch.length - 6);
+    mismatch.writeUInt16LE('index.js'.length, central + 28);
+    mismatch.writeUInt32LE(mismatch.readUInt32LE(mismatch.length - 10) - 2, mismatch.length - 10);
+    fs.writeFileSync(path.join(platforms, file), Buffer.concat([mismatch.subarray(0, central + 46), mismatch.subarray(central + 48)]));
+    await assert.rejects(planCliComponents(options), /Inconsistent ZIP headers/);
+    fs.writeFileSync(path.join(platforms, file), await archive.generateAsync({ type: 'nodebuffer', streamFiles: true }));
+    await assert.rejects(planCliComponents(options), /Missing v-unzip runtime for packages\/platforms\/huawei/);
+    writeUnzipper(platforms, 'huawei');
+    const plan = await planCliComponents(options);
+    assert.equal(plan.hostFiles.has('packages/platforms/' + file), false);
+    assert.deepEqual(plan.components['platform-huawei'].files.filter(f => f.path.includes('/tools/')).map(f => f.path),
+        ['packages/platforms/' + file]);
+});
+
 test('a plugin with a bundled adb ZIP produces a host component and keeps a portable revision', {
     skip: !['win32', 'darwin'].includes(process.platform),
 }, async t => {
@@ -210,15 +389,22 @@ test('a plugin with a bundled adb ZIP produces a host component and keeps a port
     const platforms = temporary(t);
     const JSZip = require('jszip');
     const file = 'honor/tools/honor-pack-tools.zip';
+    const cached = file.slice(0, -4) + '/dist/old-game.rpk';
+    writeUnzipper(platforms, 'honor');
+    write(platforms, cached, 'private');
     const prefix = 'node_modules/adb-driver/bin/';
-    write(platforms, 'honor/package.json', { name: 'honor', contributes: { builder: { platform: 'honor' } } });
+    write(platforms, 'honor/package.json', { name: 'honor', contributes: { builder: { register: true, platform: 'honor-mini-game' } } });
     write(platforms, file);
     const zip = new JSZip();
     zip.file(prefix + 'mac/adb', 'mac');
     zip.file(prefix + 'window/adb.exe', 'win');
+    const options = { source: root, output, platforms, profile: 'pink' };
+    zip.file('package.json', JSON.stringify({ scripts: { build: 'pack' } }));
+    fs.writeFileSync(path.join(platforms, file), await zip.generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(planCliComponents(options), /Missing npm script release/);
+    zip.file('package.json', '\uFEFF' + JSON.stringify({ scripts: { build: 'pack', release: 'pack release' } }));
     const bytes = await zip.generateAsync({ type: 'nodebuffer' });
     fs.writeFileSync(path.join(platforms, file), bytes);
-    const options = { source: root, output, platforms, profile: 'pink' };
     const plan = await planCliComponents(options);
     assert.ok(plan.hostFiles.has('packages/platforms/' + file));
     assert.equal(plan.components['platform-honor'].artifact, host);
@@ -229,6 +415,7 @@ test('a plugin with a bundled adb ZIP produces a host component and keeps a port
     const archive = index.components['platform-honor'].artifacts[host].file;
     const dest = temporary(t);
     await tar.extract({ file: path.join(output, archive), cwd: dest });
+    assert.ok(!fs.existsSync(path.join(dest, 'packages/platforms', cached)));
     const shipped = await JSZip.loadAsync(fs.readFileSync(path.join(dest, 'packages/platforms', file)));
     assert.equal(Boolean(shipped.file(prefix + 'mac/adb')), process.platform === 'darwin');
     assert.equal(Boolean(shipped.file(prefix + 'window/adb.exe')), process.platform === 'win32');
@@ -350,9 +537,11 @@ test('PinK extras do not ship partial npm tool directories or claim they are reu
     const manifest = read(path.join(root, file));
     const expected = Object.keys(manifest).sort();
     const omitted = ['xiaomi-pack-tools', 'huawei-rpk-tools', 'quickgame-toolkit'];
-    for (const { dist, requiredFile, url, sha256 } of getToolsForPlatform()) {
-        if (!omitted.includes(dist)) continue;
+    for (const dist of omitted) {
         const dir = 'static/tools/' + dist;
+        const requiredFile = dist === 'huawei-rpk-tools' ? 'index.js' : 'package.json';
+        const url = 'https://example.invalid/' + dist + '.zip';
+        const sha256 = 'a'.repeat(64);
         write(root, dir + '/' + requiredFile, 'entry');
         write(root, dir + '/node_modules/dep/index.js', 'runtime');
         manifest[dist] = { url, sha256, installedSha256: await installedDigest(path.join(root, dir)) };
@@ -464,9 +653,12 @@ test('a release produces one ZIP with the npm entry and the full component regis
     assert.equal(await packReleaseCliComponents({ releaseDir: source }), undefined);
     assert.equal(await packReleaseCliComponents({ releaseDir: source, zipFile: source + '.zip' }), undefined);
     const outputs = [];
+    const layout = path.join(source, 'layout');
+    fs.mkdirSync(layout);
+    const registryUrls = { registry: 'https://cdn.example.test/cli-registry/', engineRegistry: 'https://cdn.example.test/engine-registry/' };
     const { zipFile } = await packReleaseCliComponents({
         releaseDir: source, zipFile: source + '.zip',
-    }, { platformSource: { downloadBase: 'https://cdn.example.test/' }, outputs });
+    }, { platformSource: { downloadBase: 'https://cdn.example.test/' }, outputs, layout, registryUrls });
     assert.equal(zipFile, source + '-npm-components.zip');
     assert.deepEqual(outputs, [zipFile]);
     assert.deepEqual(fs.readdirSync(output).sort(), [path.basename(source), path.basename(zipFile)].sort());
@@ -474,6 +666,8 @@ test('a release produces one ZIP with the npm entry and the full component regis
     const zip = await require('jszip').loadAsync(fs.readFileSync(zipFile));
     const registry = JSON.parse(await zip.file('index.json').async('string'));
     const index = JSON.parse(await zip.file(registry.versions['1.2.3'].index).async('string'));
+    assert.deepEqual(read(path.join(layout, 'cli-registry/index.json')), registry);
+    assert.deepEqual(read(path.join(layout, 'cli-registry', registry.versions['1.2.3'].index)), index);
     assert.equal(registry.profile, 'full');
     assert.deepEqual(Object.keys(index.components).sort(), ['a', 'a-deps', 'base', 'base-deps', 'build', 'build-deps', 'c', 'extras', 'extras-deps']);
     assert.deepEqual(index.partners, { [keyPartner]: { components: index.partners[keyPartner].components, platforms: { openpaas: partnerComponent } } });
@@ -488,10 +682,14 @@ test('a release produces one ZIP with the npm entry and the full component regis
     }
     const entry = path.join(output, 'entry.tgz');
     fs.writeFileSync(entry, await zip.file('npm/cocos-cli-1.2.3.tgz').async('nodebuffer'));
+    assert.deepEqual(fs.readFileSync(path.join(layout, 'npm/cocos-cli-1.2.3.tgz')), fs.readFileSync(entry));
     const installed = path.join(output, 'installed');
     fs.mkdirSync(installed);
     await tar.extract({ file: entry, cwd: installed });
-    assert.equal(read(path.join(installed, 'package/cli-entry.json')).revision, index.revision);
+    const marker = read(path.join(installed, 'package/cli-entry.json'));
+    assert.equal(marker.revision, index.revision);
+    assert.equal(marker.registry, registryUrls.registry);
+    assert.equal(marker.engineRegistry, registryUrls.engineRegistry);
     const tools = path.join(output, 'tools.tgz');
     fs.writeFileSync(tools, await zip.file(index.components.c.artifacts[host].file).async('nodebuffer'));
     await tar.extract({ file: tools, cwd: installed });
@@ -988,12 +1186,23 @@ test('a file that no component claims, and a stale command manifest, stop packin
     assert.ok(!fs.existsSync(output));
 });
 
-test('each platform plugin becomes a component of its own, with its own node_modules', needsBuild, async t => {
+test('each platform plugin becomes a component of its own, with its own node_modules', async t => {
     const { root, output } = await fixture(t);
     const plugins = path.join(root, 'plugins');
     write(plugins, 'WeChat/package.json', { name: 'wx', contributes: { builder: { register: true, platform: 'wechatgame' } } });
     write(plugins, 'WeChat/dist/hooks.js');
     write(plugins, 'WeChat/node_modules/dep/index.js');
+    write(plugins, 'WeChat/node_modules/legacy/package.json', '\uFEFF' + JSON.stringify({
+        name: 'typescript', version: '3.9.10', bin: { tsc: './bin/tsc', tsserver: './bin/tsserver' },
+    }));
+    write(plugins, 'WeChat/node_modules/legacy/bin/tsc');
+    write(plugins, 'WeChat/node_modules/legacy/bin/tsserver');
+    write(plugins, 'WeChat/node_modules/legacy/lib/tsserver.js');
+    write(plugins, 'WeChat/node_modules/legacy/lib/typescript.js');
+    write(plugins, 'WeChat/node_modules/typescript/package.json', { name: 'other', version: '1.0.0' });
+    write(plugins, 'WeChat/node_modules/typescript/lib/tsserver.js');
+    write(plugins, 'WeChat/tools/node_modules/typescript/package.json', { name: 'typescript' });
+    write(plugins, 'WeChat/tools/node_modules/typescript/lib/tsserver.js');
     write(plugins, 'WeChat/node_modules/native-opt/package.json', { name: 'native-opt', version: '1.0.0', os: ['darwin'], cpu: ['arm64'] });
     write(plugins, 'WeChat/node_modules/native-opt/README.md', 'darwin');
     write(plugins, 'not-a-plugin/readme.md');
@@ -1008,10 +1217,25 @@ test('each platform plugin becomes a component of its own, with its own node_mod
     assert.deepEqual(await entries(pluginArchive), [
         'packages/platforms/WeChat/dist/hooks.js',
         'packages/platforms/WeChat/node_modules/dep/index.js',
+        'packages/platforms/WeChat/node_modules/legacy/bin/tsc',
+        'packages/platforms/WeChat/node_modules/legacy/lib/typescript.js',
+        'packages/platforms/WeChat/node_modules/legacy/package.json',
         'packages/platforms/WeChat/node_modules/native-opt/README.md',
         'packages/platforms/WeChat/node_modules/native-opt/package.json',
+        'packages/platforms/WeChat/node_modules/typescript/lib/tsserver.js',
+        'packages/platforms/WeChat/node_modules/typescript/package.json',
         'packages/platforms/WeChat/package.json',
+        'packages/platforms/WeChat/tools/node_modules/typescript/lib/tsserver.js',
+        'packages/platforms/WeChat/tools/node_modules/typescript/package.json',
     ]);
+    const unpacked = temporary(t);
+    await tar.extract({ file: pluginArchive, cwd: unpacked });
+    assert.deepEqual(read(path.join(unpacked, 'packages/platforms/WeChat/node_modules/legacy/package.json')).bin, { tsc: './bin/tsc' });
+    // A plugin with the editor files already stripped must produce the same portable revision.
+    fs.unlinkSync(path.join(plugins, 'WeChat/node_modules/legacy/bin/tsserver'));
+    fs.unlinkSync(path.join(plugins, 'WeChat/node_modules/legacy/lib/tsserver.js'));
+    const stripped = await packCliComponents({ source: root, output, platforms: plugins });
+    assert.equal(stripped.revision, summary.revision);
     // os/cpu-restricted plugin packages stay out of the portable revision (same as top-level deps).
     write(plugins, 'WeChat/node_modules/native-opt/README.md', 'win32');
     write(plugins, 'WeChat/node_modules/native-opt/package.json', { name: 'native-opt', version: '1.0.0', os: ['win32'], cpu: ['x64'] });

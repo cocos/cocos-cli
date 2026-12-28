@@ -15,7 +15,7 @@ const { materializeAssetDbWorkspace } = require('../materialize-asset-db-workspa
 const { init } = require('../init');
 const UpdateRepo = require('../update-repo');
 const { getToolsForPlatform } = require('../download-tools');
-const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, toolManifestPath } = require('../release-files');
+const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, pruneTypeScriptEditorFiles, toolManifestPath } = require('../release-files');
 
 function fixture(t) {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cocos install workflow ')));
@@ -45,7 +45,7 @@ test('release scan cannot import outside files through junctions or fixed tool g
 test('macOS release preserves internal executable and framework links', { skip: process.platform === 'win32' }, async t => {
     const root = fixture(t);
     const destination = fixture(t);
-    const tool = 'static/tools/xiaomi-pack-tools';
+    const tool = 'static/tools/cmft';
     const binary = `${tool}/node_modules/quickgame-cli/bin/index.js`;
     const entry = `${tool}/node_modules/.bin/quickgame`;
     const current = `${tool}/framework/Versions/Current`;
@@ -56,8 +56,8 @@ test('macOS release preserves internal executable and framework links', { skip: 
     write(root, `${tool}/framework/Versions/A/tool`, 'framework');
     fs.symlinkSync('A', path.join(root, current));
     fs.symlinkSync('Versions/Current/tool', path.join(root, frameworkEntry));
-    const url = getToolsForPlatform('darwin').find(item => item.dist === 'xiaomi-pack-tools').url;
-    write(root, toolManifestPath, { 'xiaomi-pack-tools': { url } });
+    const url = getToolsForPlatform('darwin').find(item => item.dist === 'cmft').url;
+    write(root, toolManifestPath, { 'cmft': { url } });
 
     const { files } = await collectReleaseFiles(root, [], 'darwin');
     for (const file of files) {
@@ -497,15 +497,68 @@ test('release excludes packaging rules and PinK validation but keeps platform en
     const runtimeFiles = ['packages/platforms/demo/loader/pink-2.cjs', 'packages/platforms/demo/package.nls.zh.json'];
     write(root, '.vscodeignore', rules);
     write(root, 'workflow/pink-build-entries.cjs');
+    write(root, 'workflow/tool-zip-entry.cjs');
     for (const file of runtimeFiles) write(root, file);
 
     const { files } = await collectReleaseFiles(root, ignore);
     assert.deepEqual(files.sort(), runtimeFiles);
 });
 
+test('quick-game tools come from plugins, even with a legacy CLI cache', async t => {
+    const root = fixture(t);
+    const obsolete = ['quickgame-toolkit', 'huawei-rpk-tools', 'xiaomi-pack-tools'];
+    const manifests = [];
+    for (const [directory, platform] of [['oppo', 'oppo-mini-game'], ['oppo@partner', 'oppo-mini-game'],
+        ['huawei', 'huawei-quick-game'], ['honor', 'honor-mini-game'], ['custom', 'custom-quick-game']]) {
+        const file = 'packages/platforms/' + directory + '/package.json';
+        write(root, file, { contributes: { builder: { register: true, platform } } });
+        manifests.push(file);
+    }
+    const archives = ['oppo/tools/quickgame-toolkit.zip', 'huawei/tools/huawei-rpk-tools.zip', 'honor/tools/honor-pack-tools.zip']
+        .map(file => 'packages/platforms/' + file);
+    for (const file of archives) {
+        write(root, file);
+        const cache = file.slice(0, -4);
+        write(root, cache + '/dist/old-game.rpk');
+        write(root, cache + '/node_modules/pkg/index.js');
+        write(root, cache + '-extra/keep.txt');
+    }
+    const siblings = archives.map(file => file.slice(0, -4) + '-extra/keep.txt');
+    const remote = 'packages/platforms/oppo@partner/dist/builder/oppo-mini-game/remote';
+    write(root, remote + '/bundle.js');
+    write(root, remote + '/scene.bin');
+    write(root, remote + '-config.json');
+    siblings.push(remote + '-config.json');
+    for (const directory of ['custom', 'oppo']) {
+        const tool = 'packages/platforms/' + directory + '/tools/huawei-rpk-tools/index.js';
+        write(root, tool, 'module.exports = "custom";');
+        siblings.push(tool);
+    }
+    for (const name of obsolete) write(root, 'static/tools/' + name + '/node_modules/old/index.js');
+    const manifest = Object.fromEntries(obsolete.map(name => [name, { url: 'old' }]));
+    write(root, toolManifestPath, manifest);
+    for (const platform of ['win32', 'darwin', 'linux']) {
+        assert.ok(!getToolsForPlatform(platform).some(tool => obsolete.includes(tool.dist)));
+        const release = await collectReleaseFiles(root, [], platform);
+        assert.deepEqual(release.files.sort(), [toolManifestPath, ...manifests, ...archives, ...siblings].sort());
+        assert.deepEqual(release.toolManifest, {});
+    }
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
+
+    const downloader = new (require('../download-tools').ToolDownloader)({ projectRoot: root });
+    downloader.checkExtractTools = () => true;
+    downloader.processTool = async tool => {
+        assert.ok(!obsolete.includes(tool.dist));
+        return { success: true, skipped: true };
+    };
+    await downloader.run();
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
+    for (const name of obsolete) assert.ok(fs.existsSync(path.join(root, 'static/tools', name, 'node_modules/old/index.js')));
+});
+
 test('release copies only matching host tools and keeps shared tools and target plugins', async t => {
     const root = fixture(t);
-    const adb = 'static/tools/xiaomi-pack-tools/node_modules/adb-driver/bin/';
+    const adb = 'static/tools/cmft/node_modules/adb-driver/bin/';
     const windowsFiles = ['static/tools/PVRTexTool_win32/PVRTexToolCLI.exe', 'static/tools/unzip.exe/unzip.exe',
         'static/tools/cmake/bin/cmake.exe', 'static/tools/cmake/bin/cmcldeps.exe', adb + 'window/adb.exe'];
     const macFiles = ['static/tools/PVRTexTool_darwin/PVRTexToolCLI', 'static/tools/process-info/mac_arm.node',
@@ -534,15 +587,15 @@ test('release copies only matching host tools and keeps shared tools and target 
     }
 });
 
-test('release drops foreign adb binaries and hashes the shipped Xiaomi tree, including signed bytes', async t => {
+test('release drops foreign adb binaries and hashes the shipped tool tree, including signed bytes', async t => {
     const { installedDigest, matchesInstallation } = require('../tool-integrity');
     const { refreshSignedToolDigests } = require('../release-files');
     for (const platform of ['win32', 'darwin']) {
         const root = fixture(t), output = fixture(t);
-        const tool = getToolsForPlatform(platform).find(item => item.dist === 'xiaomi-pack-tools');
+        const tool = getToolsForPlatform(platform).find(item => item.dist === 'cmft');
         const prefix = 'static/tools/' + tool.dist;
         const adb = prefix + '/node_modules/adb-driver/bin/';
-        write(root, prefix + '/package.json', '{}');
+        write(root, prefix + '/' + tool.requiredFile, 'tool');
         for (const file of ['window/adb.exe', 'mac/adb', 'linux/adb']) write(root, adb + file, file);
         const original = { url: tool.url, sha256: tool.sha256, installedSha256: await installedDigest(path.join(root, prefix)) };
         write(root, toolManifestPath, { [tool.dist]: original });
@@ -561,6 +614,17 @@ test('release drops foreign adb binaries and hashes the shipped Xiaomi tree, inc
         assert.ok(await matchesInstallation(path.join(output, prefix), tool, signed[tool.dist]));
         assert.equal(signed[tool.dist].sha256, original.sha256);
     }
+});
+
+test('quick-game plugins can use a hoisted unzipper unless a broken local copy shadows it', () => {
+    const { assertQuickGameUnzip } = require('../host-tools');
+    const plugin = 'packages/platforms/oppo@partner';
+    const files = new Set(['node_modules/v-unzip/package.json', 'node_modules/v-unzip/dist/index.js',
+        'node_modules/v-unzip/bin/unzip.exe']);
+    const check = () => assertQuickGameUnzip(plugin, file => files.has(file));
+    check();
+    files.add(plugin + '/node_modules/v-unzip/package.json');
+    assert.throws(check, /Missing .*oppo@partner.*v-unzip\/dist\/index.js/);
 });
 
 test('nested platform ZIPs retain only the host adb and preserve the toolchain', async () => {
@@ -672,8 +736,8 @@ test('release verifies the whole source once and emits reusable tool records aft
         cmft: '__MACOSX/._cmftRelease64.exe',
         LightFX: '.DS_Store',
         'lightmap-tools': 'nested/.DS_Store',
-        'quickgame-toolkit': 'node_modules/example/.gitattributes',
-        'huawei-rpk-tools': 'node_modules/example/.gitignore',
+        'astc-encoder': 'nested/.gitattributes',
+        keystore: 'nested/.gitignore',
     };
     for (const { dist, url, requiredFile, sha256 } of tools) {
         const prefix = 'static/tools/' + dist + '/';
@@ -729,6 +793,119 @@ test('release checks the final file list for platform tool entries', async t => 
         write(root, webp, '');
         await assert.rejects(check([]), /Missing or empty release tool/);
     }
+});
+
+test('release trims installed TypeScript editor files and launchers without following workspace links', async t => {
+    const root = fixture(t);
+    const dir = path.join(root, 'release');
+    const external = path.join(root, 'external');
+    const manifest = 'node_modules/typescript/package.json';
+    const bin = { tsc: 'bin/tsc', tsserver: 'bin/tsserver' };
+    for (const prefix of ['packages/engine/', 'static/tools/xiaomi-pack-tools/', 'packages/platforms/foo/tools/', 'node_modules/other/']) {
+        write(dir, prefix + 'node_modules/typescript/package.json', { name: 'typescript' });
+    }
+    const original = write(external, manifest, { name: 'typescript', bin });
+    fs.mkdirSync(path.join(dir, 'node_modules/typescript'), { recursive: true });
+    fs.linkSync(original, path.join(dir, manifest));
+    write(dir, 'node_modules/@cocos/typescript/package.json', { name: '@cocos/typescript' });
+    const plugin = 'packages/platforms/foo/node_modules/';
+    write(dir, plugin + '@alias/legacy/package.json', { name: 'typescript' });
+    // npm preserves a UTF-8 BOM when installing packages. Node accepts it.
+    const other = '\uFEFF' + JSON.stringify({ name: 'other', bin });
+    write(dir, plugin + 'typescript/package.json', other);
+    const keep = [
+        write(external, 'node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'packages/engine/node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'static/tools/xiaomi-pack-tools/node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'packages/platforms/foo/tools/node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'node_modules/other/lib/tsserver.js'),
+        write(dir, 'node_modules/typescript/lib/_tsc.js'),
+        write(dir, 'node_modules/.bin/tsc.cmd'),
+        write(dir, plugin + 'typescript/lib/tsserver.js'),
+        write(dir, plugin + 'typescript/bin/tsserver'),
+        write(dir, plugin + '.bin/tsserver.cmd', '"%dp0%/../typescript/bin/tsserver"'),
+    ];
+    fs.symlinkSync(external, path.join(dir, 'node_modules/workspace'), process.platform === 'win32' ? 'junction' : 'dir');
+    const remove = [
+        write(dir, 'node_modules/typescript/lib/tsserver.js'),
+        write(dir, 'node_modules/@cocos/typescript/lib/tsserverlibrary.js'),
+        write(dir, 'node_modules/other/node_modules/typescript/lib/typescriptServices.js'),
+        write(dir, plugin + '@alias/legacy/lib/typingsInstaller.js'),
+        write(dir, plugin + '@alias/legacy/bin/tsserver'),
+        write(dir, plugin + '.bin/tsserver.ps1', '"$basedir/../@alias/legacy/bin/tsserver"'),
+        write(dir, 'node_modules/typescript/bin/tsserver'),
+        write(dir, 'node_modules/.bin/tsserver.cmd', '"%dp0%\\..\\typescript\\bin\\tsserver"'),
+        write(dir, 'node_modules/.bin/tsserver.ps1', '"$basedir/../typescript/bin/tsserver"'),
+    ];
+    const launcher = path.join(dir, 'node_modules/.bin/tsserver');
+    if (process.platform === 'win32') fs.writeFileSync(launcher, '"$basedir/../typescript/bin/tsserver"');
+    else fs.symlinkSync('../typescript/bin/tsserver', launcher);
+    await pruneTypeScriptEditorFiles(dir);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, manifest))).bin, { tsc: 'bin/tsc' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(original)).bin, bin);
+    assert.equal(fs.readFileSync(path.join(dir, plugin, 'typescript/package.json'), 'utf8'), other);
+    for (const file of keep) assert.ok(fs.existsSync(file), file);
+    for (const file of [...remove, launcher]) assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined, file);
+});
+
+test('release repairs stale tsserver commands in an already stripped compiler', async t => {
+    const root = fixture(t);
+    const manifest = write(root, 'node_modules/legacy/package.json', {
+        name: 'typescript', bin: { tsc: './bin/tsc', tsserver: './bin/tsserver' },
+    });
+    const compiler = write(root, 'node_modules/legacy/lib/typescript.js', 'compiler');
+    const launcher = write(root, 'node_modules/.bin/tsserver.cmd', '"%dp0%\\..\\legacy\\bin\\tsserver" %*');
+    await pruneTypeScriptEditorFiles(root);
+    assert.deepEqual(JSON.parse(fs.readFileSync(manifest)).bin, { tsc: './bin/tsc' });
+    assert.ok(!fs.existsSync(launcher));
+    const repaired = fs.readFileSync(manifest);
+    await pruneTypeScriptEditorFiles(root);
+    assert.deepEqual(fs.readFileSync(manifest), repaired);
+    assert.equal(fs.readFileSync(compiler, 'utf8'), 'compiler');
+});
+
+test('release follows the full npm shim path when tsserver is hoisted', async t => {
+    const root = fixture(t);
+    for (const hoistedTypeScript of [false, true]) {
+        const dir = path.join(root, hoistedTypeScript ? 'hoisted' : 'nested');
+        const nested = 'node_modules/builder/node_modules/';
+        for (const [prefix, isTypeScript] of [['node_modules/', hoistedTypeScript], [nested, !hoistedTypeScript]]) {
+            write(dir, prefix + 'typescript/package.json', { name: isTypeScript ? 'typescript' : 'other' });
+            write(dir, prefix + 'typescript/bin/tsserver');
+        }
+        const launchers = [
+            write(dir, nested + '.bin/tsserver', 'exec node "$basedir/../../../typescript/bin/tsserver" "$@"'),
+            write(dir, nested + '.bin/tsserver.cmd', '"%dp0%\\..\\..\\..\\typescript\\bin\\tsserver" %*'),
+            write(dir, nested + '.bin/tsserver.ps1', '& node "$basedir/../../../typescript/bin/tsserver" $args'),
+        ];
+        await pruneTypeScriptEditorFiles(dir);
+        for (const file of launchers) assert.equal(fs.existsSync(file), !hoistedTypeScript, file);
+    }
+});
+
+test('release removes empty TypeScript localization directories without touching other resources', async t => {
+    const dir = fixture(t);
+    // A dependency may install its own packages under lib/node_modules.
+    const legacy = 'node_modules/tool/lib/node_modules/legacy/';
+    const fork = 'packages/platforms/demo/node_modules/@cocos/typescript/';
+    write(dir, legacy + 'package.json', { name: 'typescript' });
+    write(dir, fork + 'package.json', { name: '@cocos/typescript' });
+    write(dir, 'node_modules/tool/package.json', { name: 'tool' });
+    write(dir, legacy + 'lib/tsserver.js');
+    const compiler = write(dir, legacy + 'lib/typescript.js', 'keep');
+    write(dir, legacy + 'loc/lcl/CHS/TypeScriptLanguageService/editor.dll.lcl');
+    fs.mkdirSync(path.join(dir, legacy, 'loc/lcl/CHT/Targets'), { recursive: true });
+    write(dir, fork + 'loc/lcl/CHS/Targets/editor.lcl');
+    const sibling = write(dir, fork + 'loc/diagnostics.json', 'keep');
+    const unrelated = write(dir, 'node_modules/tool/loc/lcl/CHS/Targets/tool.lcl', 'keep');
+
+    await pruneTypeScriptEditorFiles(dir);
+    assert.ok(!fs.existsSync(path.join(dir, legacy, 'lib/tsserver.js')));
+    assert.equal(fs.readFileSync(compiler, 'utf8'), 'keep');
+    assert.ok(!fs.existsSync(path.join(dir, legacy, 'loc')));
+    assert.ok(!fs.existsSync(path.join(dir, fork, 'loc/lcl')));
+    assert.equal(fs.readFileSync(sibling, 'utf8'), 'keep');
+    assert.equal(fs.readFileSync(unrelated, 'utf8'), 'keep');
 });
 
 test('release cleanup leaves linked workspaces and verified engine files intact', async t => {

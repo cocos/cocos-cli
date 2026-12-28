@@ -1,9 +1,62 @@
 'use strict';
 
 const fs = require('node:fs');
+const { validateToolEntry } = require('./tool-zip-entry.cjs');
 
 const adbEntry = /^((?:.*\/)?node_modules\/adb-driver\/bin\/)([^/]+)\//;
 const adbDirectory = platform => platform === 'win32' ? 'window' : 'mac';
+
+// Compatibility only for raw local checkouts and packages predating cocosPlatformTool.
+// New tool definitions belong in cocos-platform-protection.
+const legacyTools = new Map([
+    ['oppo-mini-game', { archive: 'tools/quickgame-toolkit.zip', entry: 'lib/bin/index.js',
+        extraCaches: ['dist/builder/oppo-mini-game/remote'] }],
+    ['huawei-quick-game', { archive: 'tools/huawei-rpk-tools.zip', entry: 'index.js' }],
+    ['honor-mini-game', { archive: 'tools/honor-pack-tools.zip', entry: 'package.json', scripts: ['build', 'release'] }],
+]);
+
+function requiredQuickGameTool(manifest, directory) {
+    const builder = manifest.contributes?.builder;
+    if (builder?.register !== true) return;
+    const legacy = !Object.hasOwn(manifest, 'cocosPlatformTool');
+    const tool = legacy ? legacyTools.get(builder.platform) : manifest.cocosPlatformTool;
+    if (legacy && !tool) return;
+    const { archive, entry, scripts, extraCaches = [] } = tool ?? {};
+    // Cache paths are also passed to globbing code. Only literal relative names are allowed.
+    const literal = value => typeof value === 'string' && value.split('/').every(part =>
+        /^[\w-][\w.-]*$/.test(part) && !part.endsWith('.'));
+    const validArchive = literal(archive) && /^tools\/[^/]+\.zip$/.test(archive) && !archive.endsWith('..zip');
+    const validCaches = Array.isArray(extraCaches) && extraCaches.every(cache =>
+        literal(cache) && cache.startsWith('dist/builder/') && cache.split('/').length >= 4);
+    const validScripts = scripts === undefined || (entry === 'package.json' && Array.isArray(scripts)
+        && scripts.every(script => typeof script === 'string' && /^[\w:-]+$/.test(script)));
+    if (!validArchive || !literal(entry) || !validCaches || !validScripts) {
+        throw new Error('Invalid cocosPlatformTool for ' + directory);
+    }
+    const caches = [archive.slice(0, -4), ...extraCaches].map(cache => cache.toLowerCase());
+    return { path: 'packages/platforms/' + directory + '/' + archive, archive, entry, scripts, caches, legacy };
+}
+
+function isQuickGameCache(relative, tool) {
+    if (!tool) return false;
+    const name = relative.toLowerCase();
+    return tool.caches.some(cache => name === cache || name.startsWith(cache + '/'));
+}
+
+// Check the shipped tree, not require.resolve() from the developer's checkout.
+// v-unzip 1.x uses the system unzip on macOS and its bundled executable on Windows.
+function assertQuickGameUnzip(directory, hasFile) {
+    const segments = directory.split('/');
+    do {
+        const root = [...segments, 'node_modules', 'v-unzip', ''].join('/');
+        if (hasFile(root + 'package.json')) {
+            if (!hasFile(root + 'dist/index.js')) throw new Error('Missing ' + root + 'dist/index.js');
+            if (process.platform === 'win32' && !hasFile(root + 'bin/unzip.exe')) throw new Error('Missing ' + root + 'bin/unzip.exe');
+            return;
+        }
+    } while (segments.pop());
+    throw new Error('Missing v-unzip runtime for ' + directory);
+}
 
 // Only host executables belong here. Build targets, CMake platform modules,
 // platform JS dispatchers and the separate Engine SDK must stay portable.
@@ -15,7 +68,7 @@ function foreignHostTool(file, platform, source, content) {
         return windows ? !/\/(cmake|cmcldeps)\.exe$/.test(file) : !file.endsWith('/cmake');
     }
     if (file.includes('node_modules/')) {
-        // Even the host-specific Xiaomi packages contain all three adb builds.
+        // adb-driver bundles binaries for all three hosts.
         const adb = /\/adb-driver\/bin\/([^/]+)\//.exec(file);
         if (adb) return adb[1] !== adbDirectory(platform);
         const prebuild = /\/prebuilds\/(darwin|win32|ios|linux|android)-[^/]+\/.*\.(bare|node)$/.exec(file);
@@ -45,14 +98,27 @@ function foreignHostTool(file, platform, source, content) {
         : magic.startsWith('4d5a');
 }
 
+async function loadToolArchive(file, bytes, requiredTool) {
+    try {
+        const zip = await require('jszip').loadAsync(bytes);
+        if (requiredTool) await validateToolEntry(bytes, zip, requiredTool);
+        return zip;
+    } catch (error) {
+        throw new Error('Invalid platform tool ZIP ' + file + ': ' + error.message, { cause: error });
+    }
+}
+
 // Some plugins (notably Honor) extract their own npm toolchain at build time.
 // Filter the ZIP in memory so neither the checkout nor the verified download
 // changes. Leave unrelated archives byte-for-byte intact.
-async function hostToolArchive(file, source, content, platform = process.platform) {
+async function hostToolArchive(file, source, content, platform = process.platform, requiredTool) {
     if (!/^packages\/platforms\/[^/]+\/tools\/.+\.zip$/i.test(file)) return;
     const bytes = content ?? await fs.promises.readFile(source);
-    if (!bytes.includes('node_modules/adb-driver/bin/')) return;
-    const zip = await require('jszip').loadAsync(bytes);
+    const checkAdb = bytes.includes('node_modules/adb-driver/bin/');
+    if (!requiredTool && !checkAdb) return;
+    // Local releases can bypass the protection extension. Check the same ZIP we filter.
+    const zip = await loadToolArchive(file, bytes, requiredTool);
+    if (!checkAdb) return;
     // All publishers must classify this ZIP alike, even when using the original bytes.
     if (platform !== 'win32' && platform !== 'darwin') {
         const hasAdb = Object.keys(zip.files).some(name => !name.startsWith('__MACOSX/') && adbEntry.test(name));
@@ -102,4 +168,4 @@ function generateToolArchive(zip, file) {
     return zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'DEFLATE' });
 }
 
-module.exports = { foreignHostTool, hostToolArchive, filterArchiveAdb, generateToolArchive };
+module.exports = { isQuickGameCache, requiredQuickGameTool, assertQuickGameUnzip, foreignHostTool, hostToolArchive, loadToolArchive, filterArchiveAdb, generateToolArchive };

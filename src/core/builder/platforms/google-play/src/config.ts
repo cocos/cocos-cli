@@ -105,6 +105,8 @@ const config: IPlatformBuildPluginConfig = {
             default: true,
         },
         keystorePath: {
+            editPresentation: 'filepath',
+            editPresentationOptions: { protocols: ['project', 'file'] },
             label: 'i18n:google-play.KEYSTORE.keystore_path',
             type: 'string',
             default: '',
