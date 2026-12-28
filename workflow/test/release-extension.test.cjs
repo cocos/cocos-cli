@@ -72,6 +72,15 @@ test('tool ZIPs allow leading ./ and data descriptors but reject unsafe names an
         archive.content[offset] ^= 1;
         await assert.rejects(check(), /Inconsistent ZIP headers/);
     }
+    // Combine single-entry ZIPs with identical data but different raw filenames.
+    const plain = await build('index.js');
+    const dotted = await build('./index.js');
+    for (const [local, central] of [[dotted, plain], [plain, dotted]]) {
+        const offset = local.readUInt32LE(local.length - 6);
+        archive.content = Buffer.concat([local.subarray(0, offset), central.subarray(central.readUInt32LE(central.length - 6))]);
+        archive.content.writeUInt32LE(offset, archive.content.length - 6);
+        await assert.rejects(check(), /Inconsistent ZIP headers/);
+    }
     for (const stream of [false, true]) {
         archive.content = await build('./index.js', stream);
         const { files } = await check();

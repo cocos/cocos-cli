@@ -317,6 +317,13 @@ test('npm plugins require the Huawei tool entry in the archive, even if it has b
     wrongSize.writeUInt32LE(1, 18);
     fs.writeFileSync(path.join(platforms, file), wrongSize);
     await assert.rejects(planCliComponents(options), /Inconsistent ZIP headers/);
+    // Remove only the central name's "./" and adjust its length and the directory size.
+    const mismatch = await archive.generateAsync({ type: 'nodebuffer' });
+    const central = mismatch.readUInt32LE(mismatch.length - 6);
+    mismatch.writeUInt16LE('index.js'.length, central + 28);
+    mismatch.writeUInt32LE(mismatch.readUInt32LE(mismatch.length - 10) - 2, mismatch.length - 10);
+    fs.writeFileSync(path.join(platforms, file), Buffer.concat([mismatch.subarray(0, central + 46), mismatch.subarray(central + 48)]));
+    await assert.rejects(planCliComponents(options), /Inconsistent ZIP headers/);
     fs.writeFileSync(path.join(platforms, file), await archive.generateAsync({ type: 'nodebuffer', streamFiles: true }));
     await assert.rejects(planCliComponents(options), /Missing v-unzip runtime for packages\/platforms\/huawei/);
     writeUnzipper(platforms, 'huawei');

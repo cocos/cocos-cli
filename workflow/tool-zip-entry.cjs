@@ -47,7 +47,7 @@ function entryCRC(buffer, entry, cliRoot) {
             // Native unzip uses the local method and sizes. JSZip uses the central ones.
             // Bit 3 permits placeholder sizes and CRCs in a streamed local header.
             const streamed = flags & 8;
-            if (buffer.readUInt32LE(local) !== 0x04034b50 || localName.replace(/^(?:\.\/)+/, '') !== entry
+            if (buffer.readUInt32LE(local) !== 0x04034b50 || localName !== name
                 || ((flags ^ record.bitFlag) & 9) // encryption and data descriptor flags
                 || buffer.readUInt16LE(local + 8) !== buffer.readUInt16LE(pos + 10)
                 || (!streamed && !sizesMatch(buffer, local, record, reader, ZipEntry))) {

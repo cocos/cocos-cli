@@ -497,6 +497,7 @@ test('release excludes packaging rules and PinK validation but keeps platform en
     const runtimeFiles = ['packages/platforms/demo/loader/pink-2.cjs', 'packages/platforms/demo/package.nls.zh.json'];
     write(root, '.vscodeignore', rules);
     write(root, 'workflow/pink-build-entries.cjs');
+    write(root, 'workflow/tool-zip-entry.cjs');
     for (const file of runtimeFiles) write(root, file);
 
     const { files } = await collectReleaseFiles(root, ignore);
