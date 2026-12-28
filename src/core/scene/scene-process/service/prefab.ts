@@ -44,7 +44,8 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         getCurrentEditorSession,
     );
     private _undo = new PrefabUndoHelper();
-    private readonly _applyingAssets = new Set<string>();
+    // Scene soft-reloads replace the whole tree, so keep prefab apply/revert mutations exclusive.
+    private _mutating = false;
     // A new load of the same UUID gets a fresh Prefab object. Never write from a superseded copy.
     private readonly _staleAssets = new WeakSet<Prefab>();
     private _utils = prefabUtils;
@@ -90,17 +91,16 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      */
     async applyPrefabChanges(params: IApplyPrefabChangesParams): Promise<boolean> {
         try {
-            await this._softReload.waitForIdle();
             validateNodePathParams(params);
-
-            const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
-            const prefabInfo = prefabUtils.getPrefab(node);
-            if (!prefabInfo) {
-                throw new Error(`该节点 '${params.nodePath}' 不是预制体`);
-            }
-
-            return await this._applyWithUndo(node, prefabInfo.asset, 'prefab:apply', 'Apply Prefab Changes',
-                () => nodeOperation.applyPrefab(node.uuid));
+            return await this._runPrefabMutation(async () => {
+                const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
+                const prefabInfo = prefabUtils.getPrefab(node);
+                if (!prefabInfo) {
+                    throw new Error(`该节点 '${params.nodePath}' 不是预制体`);
+                }
+                return this._applyWithUndo(node, prefabInfo.asset, 'prefab:apply', 'Apply Prefab Changes',
+                    () => nodeOperation.applyPrefab(node.uuid));
+            });
         } catch (e) {
             console.error(`应用回预制体资源失败: 节点路径: ${params.nodePath} 错误信息:`, e);
             throw e;
@@ -112,15 +112,16 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      */
     async revertToPrefab(params: IRevertToPrefabParams): Promise<boolean> {
         try {
-            await this._softReload.waitForIdle();
             validateNodePathParams(params);
-            const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
-            const before = this._undo.captureSnapshot(node);
-            const result = await this.revertPrefab(node);
-            const afterNode = this._undo.findNode(params.nodePath, node.uuid);
-            const after = this._undo.captureSnapshot(afterNode);
-            this._undo.pushNodeStructureCommand('prefab:revert', 'Revert Prefab', before, after);
-            return result;
+            return await this._runPrefabMutation(async () => {
+                const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
+                const before = this._undo.captureSnapshot(node);
+                const result = await nodeOperation.revertPrefab(node);
+                const afterNode = this._undo.findNode(params.nodePath, node.uuid);
+                const after = this._undo.captureSnapshot(afterNode);
+                this._undo.pushNodeStructureCommand('prefab:revert', 'Revert Prefab', before, after);
+                return result;
+            });
         } catch (e) {
             console.error(`重置节点到预制体原始状态失败：节点路径 ${params.nodePath} 错误信息:`, e);
             throw e;
@@ -278,7 +279,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * @param nodeUUID node
      */
     public async revertPrefab(nodeUUID: Node | string) {
-        return nodeOperation.revertPrefab(nodeUUID);
+        return this._runPrefabMutation(() => nodeOperation.revertPrefab(nodeUUID));
     }
 
     // 获取unlinkPrefab会影响到的uuid
@@ -329,7 +330,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * @param nodeUUID uuid
      */
     public async applyPrefab(nodeUUID: string) {
-        return !!(await nodeOperation.applyPrefab(nodeUUID));
+        return this._runPrefabMutation(async () => !!(await nodeOperation.applyPrefab(nodeUUID)));
     }
 
     public preserveUndoHistoryForPrefabReload(assetUuid: string, editorUuid: string | null = null): void {
@@ -366,31 +367,49 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
     }
 
     public async revertRemovedComponent(params: IRemovedComponentParams): Promise<boolean> {
-        await this._softReload.waitForIdle();
         validateRemovedComponentParams(params);
-        const target = componentOperation.resolveRemovedComponent(params);
-        if (!target || this._applyingAssets.has(target.asset._uuid)) {
-            return false;
-        }
-        // The outer root owns the removal record even when a child owns the component.
-        const before = this._undo.captureSnapshot(target.root);
-        if (!await componentOperation.revertRemovedComponent(target)) {
-            return false;
-        }
-        const after = this._undo.captureSnapshot(target.root);
-        this._undo.pushNodeStructureCommand('prefab:revert-removed-component', 'Revert Removed Component', before, after);
-        return true;
+        return this._runPrefabMutation(async () => {
+            const target = componentOperation.resolveRemovedComponent(params);
+            if (!target) {
+                return false;
+            }
+
+            // The outer root owns the removal record even when a child owns the component.
+            const before = this._undo.captureSnapshot(target.root);
+            if (!await componentOperation.revertRemovedComponent(target)) {
+                return false;
+            }
+            const after = this._undo.captureSnapshot(target.root);
+            this._undo.pushNodeStructureCommand('prefab:revert-removed-component', 'Revert Removed Component', before, after);
+            return true;
+        });
     }
 
     public async applyRemovedComponent(params: IRemovedComponentParams): Promise<boolean> {
-        await this._softReload.waitForIdle();
         validateRemovedComponentParams(params);
-        const target = componentOperation.resolveRemovedComponent(params);
-        if (!target) {
+        return this._runPrefabMutation(async () => {
+            const target = componentOperation.resolveRemovedComponent(params);
+            if (!target) {
+                return false;
+            }
+            return this._applyWithUndo(target.root, target.asset, 'prefab:apply-removed-component', 'Apply Removed Component',
+                () => componentOperation.applyRemovedComponent(target));
+        });
+    }
+
+    private async _runPrefabMutation(operation: () => Promise<boolean>): Promise<boolean> {
+        if (this._mutating) {
             return false;
         }
-        return this._applyWithUndo(target.root, target.asset, 'prefab:apply-removed-component', 'Apply Removed Component',
-            () => componentOperation.applyRemovedComponent(target));
+
+        // Claim the operation before yielding, and resolve its targets only after any pending reload.
+        this._mutating = true;
+        try {
+            await this._softReload.waitForIdle();
+            return await operation();
+        } finally {
+            this._mutating = false;
+        }
     }
 
     private async _applyWithUndo(
@@ -400,7 +419,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         label: string,
         apply: () => Promise<IApplyPrefabInfo | null>,
     ): Promise<boolean> {
-        if (!asset?._uuid || this._applyingAssets.has(asset._uuid) || this._staleAssets.has(asset)) {
+        if (!asset?._uuid || this._staleAssets.has(asset)) {
             return false;
         }
         const assetUuid = asset._uuid;
@@ -412,8 +431,6 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
             return false;
         }
 
-        // Worker calls can overlap before AssetDB schedules the first reload.
-        this._applyingAssets.add(assetUuid);
         let waiter: ReturnType<PrefabSoftReloadScheduler['waitForAssetReload']> | undefined;
         try {
             if (nodeOperation.assetToNodesMap.has(assetUuid) && await Service.Editor.hasOpen()) {
@@ -461,7 +478,6 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
             throw error;
         } finally {
             waiter?.cancel();
-            this._applyingAssets.delete(assetUuid);
         }
     }
 

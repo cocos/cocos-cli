@@ -17614,7 +17614,7 @@ declare class ParticleService extends BaseService<Pick<INodeEvents, 'node:change
 declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefabService {
     private _softReload;
     private _undo;
-    private readonly _applyingAssets;
+    private _mutating;
     private readonly _staleAssets;
     private _utils;
     init(): void;
@@ -17656,6 +17656,7 @@ declare class PrefabService extends BaseService<IPrefabEvents> implements IPrefa
     onComponentRemovedInGeneralMode(comp: Component, rootNode: Node_2 | Scene | null): void;
     revertRemovedComponent(params: IRemovedComponentParams): Promise<boolean>;
     applyRemovedComponent(params: IRemovedComponentParams): Promise<boolean>;
+    private _runPrefabMutation;
     private _applyWithUndo;
     onAssetChanged(uuid: string): Promise<void>;
     onAssetDeleted(uuid: string): Promise<void>;

@@ -1,8 +1,9 @@
-import { Scene, Component, instantiate, js, MissingScript, Node, Prefab } from 'cc';
+import { Scene, Component, type Constructor, instantiate, js, MissingScript, Node, Prefab } from 'cc';
 import { canRemoveAssetComponent, prefabUtils, type RemovedComponentTarget } from './utils';
+import { remapPrefabComponentReferences } from './component-reference';
 import dumpUtil from '../dump';
 import { Rpc } from '../../rpc';
-import { Service } from '../core';
+import { queryRegisteredService, Service } from '../core';
 import type { IApplyPrefabInfo } from './node';
 import type { IRemovedComponentParams } from '../../../common';
 
@@ -18,7 +19,6 @@ export interface IComponentPrefabData {
  * Component 相关的操作
  */
 class ComponentOperation {
-    private isRevertingRemovedComponents = false;
     public isRemovingMountedComponents = false;
     private compMap: { [index: string]: Component } = {}; // uuid->comp映射表，用于diff比较
 
@@ -36,9 +36,6 @@ class ComponentOperation {
 
     public onAddComponent(comp: Component) {
         this.cacheComp(comp);
-        if (this.isRevertingRemovedComponents) {
-            return;
-        }
         const node = comp.node;
         // @ts-ignore
         if (node && node['_prefab']) {
@@ -131,8 +128,10 @@ class ComponentOperation {
 
     private clearRemoval({ root, node, instance, localID }: RemovedComponentTarget) {
         prefabUtils.deleteRemovedComponent(instance, localID);
-        // A successful Reset or Apply supersedes this component's old instance values.
+        // A successful Reset or Apply supersedes this component's old instance values and target overrides.
         prefabUtils.removePropertyOverridesOfTarget(instance, localID);
+        const editorRoot = queryRegisteredService<{ getRootNode?(): Node | Scene | null }>('Editor')?.getRootNode?.();
+        prefabUtils.removeTargetOverridesForPrefabComponent(editorRoot, root, localID);
         prefabUtils.fireChangeMsg(root);
         if (node !== root) {
             prefabUtils.fireChangeMsg(node);
@@ -216,22 +215,30 @@ class ComponentOperation {
         return { nodeUUID: node.uuid, assetUuid, assetSource: info.source, oldPrefabContent, newPrefabContent };
     }
 
-    public async cloneComponentToNode(node: Node, clonedComp: Component): Promise<boolean> {
+    public async cloneComponentToNode(
+        node: Node,
+        clonedComp: Component,
+        roots?: { asset: Node; live: Node },
+    ): Promise<boolean> {
         const dump = dumpUtil.dumpComponent(clonedComp);
         // The live component owns its activation flags. Template flags would suppress onDisable/onDestroy.
         delete dump.value._objFlags;
         let added: Component | null = null;
-        this.isRevertingRemovedComponents = true;
         try {
-            added = node.addComponent(js.getClassName(clonedComp));
+            added = node.addComponent(clonedComp.constructor as Constructor<Component>);
             if (!added) {
                 return false;
             }
-            await dumpUtil.restoreComponentSnapshotProperties(added, dump);
+            // A concurrent Add scans all components. Mark this one as inherited before yielding.
             if (clonedComp.__prefab) {
                 added.__prefab ??= new CompPrefabInfo();
                 added.__prefab.fileId = clonedComp.__prefab.fileId;
+                delete dump.value.__prefab;
             }
+            if (roots) {
+                remapPrefabComponentReferences(dump, roots.asset, roots.live);
+            }
+            await dumpUtil.restoreComponentSnapshotProperties(added, dump);
             if (added instanceof MissingScript) {
                 // Preserve the serialized payload of a missing script.
                 // @ts-expect-error The engine keeps this field off the public component type.
@@ -242,13 +249,11 @@ class ComponentOperation {
         } catch (error) {
             added?._destroyImmediate();
             throw error;
-        } finally {
-            this.isRevertingRemovedComponents = false;
         }
     }
 
     public async revertRemovedComponent(target: RemovedComponentTarget): Promise<boolean> {
-        const { node, root, source } = target;
+        const { node, root, prefab, source } = target;
         // addComponent would auto-create missing requirements without their prefab identities.
         type Requirement = new () => Component;
         const required = (source.constructor as { _requireComponent?: Requirement | Requirement[] })._requireComponent;
@@ -260,11 +265,15 @@ class ComponentOperation {
             }
         }
 
+        const assetRoot = prefabUtils.getPrefabAssetNodeInstance(prefab);
+        if (!assetRoot) {
+            return false;
+        }
         prefabUtils.fireBeforeChangeMsg(root);
         if (node !== root) {
             prefabUtils.fireBeforeChangeMsg(node);
         }
-        if (!await this.cloneComponentToNode(node, source)) {
+        if (!await this.cloneComponentToNode(node, source, { asset: assetRoot, live: root })) {
             return false;
         }
         this.clearRemoval(target);

@@ -131,6 +131,9 @@ class PrefabUtil {
         if (cached) {
             this.removeAssetTargetMapCache(cached);
             this.prefabAssetNodeInstanceMap.delete(prefabInfo);
+            if (cached.isValid) {
+                cached.destroy();
+            }
         }
     }
 
@@ -582,6 +585,32 @@ class PrefabUtil {
         }
 
         return isAnyRemoved;
+    }
+
+    public removeTargetOverridesForPrefabComponent(
+        root: Node | Scene | null | undefined,
+        source: Node,
+        sourceLocalID: string[],
+    ): boolean {
+        const targetOverrides = root?.['_prefab']?.targetOverrides as TargetOverrideInfo[] | undefined;
+        if (!targetOverrides?.length) {
+            return false;
+        }
+
+        let removed = false;
+        for (let i = targetOverrides.length - 1; i >= 0; i--) {
+            const entry = targetOverrides[i];
+            if (entry?.source === source && compareStringArray(entry.sourceInfo?.localID, sourceLocalID)) {
+                targetOverrides.splice(i, 1);
+                removed = true;
+            }
+        }
+
+        if (removed && root) {
+            this.fireChangeMsg(root);
+        }
+
+        return removed;
     }
 
     public removeTargetOverride(prefabInfo: PrefabInfo | undefined | null, source: Component, propPath: string[]) {
