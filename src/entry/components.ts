@@ -16,21 +16,17 @@
  * 一个 client 装自己的包，不动别的 client 的进程正在用的目录。
  */
 import { createHash, randomUUID } from 'crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { readdir, rename, rm } from 'fs/promises';
-import { homedir, hostname } from 'os';
+import { homedir } from 'os';
 import { basename, dirname, join, resolve } from 'path';
 import catalog from './catalog.json';
 import { registryClient, type RegistryArtifact } from './registry';
-import { installArchive, isAlive, megabytes, queued, readLockOwners, withDirectoryLock, writeJson } from './store';
+import { installArchive, megabytes, queued, withDirectoryLock, writeJson } from './store';
 
 export const STATE_DIR = '.cli-components';
 /** 版本目录旁边放压缩包缓存的目录 */
 const CACHE_DIR = 'cache';
-/** 版本目录里记着哪些进程正在用它的目录，每个进程一个以进程号命名的文件 */
-const IN_USE_DIR = 'in-use';
-/** 版本目录里记着它最近一次被用是什么时候的文件 */
-const LAST_USED = 'last-used';
 /** 本机同一套系统架构上留几个版本目录：正在用的，加上之前最近用过的一个 */
 const KEPT_RELEASES = 2;
 /** npm 装的命令入口里的标记文件：它是哪个版本、哪个修订号，默认从哪里下载组件 */
@@ -551,36 +547,11 @@ function cachedArchive(install: CliInstall, name: string, artifact: RegistryArti
     return install.store && digest && isComponentName(name) ? join(install.store, CACHE_DIR, `${name}-${digest}.tgz`) : undefined;
 }
 
-/**
- * 记下这个进程在用这个版本目录，进程退出时去掉。执行命令之前调用。
- * 预览、MCP 这类服务会一直开着，代码又是用到才加载的；清理旧版本时靠这份记录不去删还有进程在用的目录。
- */
-export function markInUse(install: CliInstall = cliInstall()): void {
-    if (!install.managed || !install.store) return;
-    const stateDir = join(install.root, STATE_DIR);
-    const marker = join(stateDir, IN_USE_DIR, String(process.pid));
-    try {
-        mkdirSync(join(stateDir, IN_USE_DIR), { recursive: true });
-        writeFileSync(marker, '');
-        writeFileSync(join(stateDir, LAST_USED), `${new Date().toISOString()}\n`);
-        process.once('exit', () => { try { rmSync(marker, { force: true }); } catch { /* 留下的记录下次清理时按进程已经不在处理 */ } });
-    } catch { /* 记不下来不影响执行命令 */ }
-}
-
-async function isInUse(root: string): Promise<boolean> {
-    const stateDir = join(root, STATE_DIR);
-    const owners = await readLockOwners(join(stateDir, 'lock'));
-    // 有进程正在往里装。别的机器上的占用者、以及读不出占用者的锁，都先当作还在用
-    if (owners?.some(entry => !entry.owner || entry.owner.host !== hostname() || isAlive(entry.owner.pid))) return true;
-    const markers = await readdir(join(stateDir, IN_USE_DIR)).catch(() => [] as string[]);
-    return markers.some(marker => /^\d+$/.test(marker) && isAlive(Number(marker)));
-}
-
 const modifiedAt = (file: string) => { try { return statSync(file).mtimeMs; } catch { return 0; } };
 
 /**
  * 装完组件之后清理这份 CLI 旁边的东西：
- * - 这台机器的版本目录只留正在用的这个和之前最近用过的一个，其余的删掉。还有进程在用的不删。
+ * - 这台机器的版本目录只留正在用的这个和之前最近用过的一个，其余的删掉。
  * - 别的系统架构的版本目录不在这里清，缓存里它们还用得到的压缩包留着。
  * - 缓存里的压缩包，留下的版本都用不到的删掉。
  * 只认名字和自己的记录对得上的版本目录，别的文件和目录不碰。返回删掉的版本目录的名字。
@@ -604,13 +575,12 @@ export async function pruneStore(install: CliInstall = cliInstall()): Promise<st
         const tag = (() => { try { return revisionTag(state.revision); } catch { return undefined; } })();
         if (!tag || !name.startsWith(`${state.cliVersion}-${tag}-`)) continue;
         if (name !== releaseName(state)) { kept.push(root); continue; }
-        others.push({ name, root, lastUsed: modifiedAt(join(root, STATE_DIR, LAST_USED)) || modifiedAt(join(root, STATE_DIR, 'cli.json')) });
+        others.push({ name, root, lastUsed: modifiedAt(join(root, STATE_DIR, 'cli.json')) });
     }
     others.sort((a, b) => b.lastUsed - a.lastUsed);
     kept.push(...others.slice(0, KEPT_RELEASES - 1).map(release => release.root));
     const removed: string[] = [];
     for (const release of others.slice(KEPT_RELEASES - 1)) {
-        if (await isInUse(release.root)) { kept.push(release.root); continue; }
         const doomed = `${release.root}.removing-${randomUUID()}`;
         try { await rename(release.root, doomed); } catch { kept.push(release.root); continue; }
         removed.push(release.name);

@@ -1143,8 +1143,7 @@ test('another version downloads only the components whose content changed, and v
     const digest = (from, name) => Object.values(from.index.components[name].artifacts)[0].digest;
     const cached = (from, name) => path.join(store, 'cache', `${name}-${digest(from, name).slice('sha256:'.length)}.tgz`);
     const usedAt = (from, seconds) => {
-        write(from.install.root, path.join(STATE_DIR, 'last-used'), '');
-        fs.utimesSync(path.join(from.install.root, STATE_DIR, 'last-used'), seconds, seconds);
+        fs.utimesSync(path.join(from.install.root, STATE_DIR, 'cli.json'), seconds, seconds);
     };
 
     const first = await release('1.2.3');
@@ -1168,7 +1167,6 @@ test('another version downloads only the components whose content changed, and v
 
     const third = await release('1.2.5', 'dist/c/index.js');
     fs.writeFileSync(cached(third, 'a-deps'), 'not an archive');
-    write(first.install.root, path.join(STATE_DIR, 'in-use', String(process.pid)), '');
     write(store, 'notes/readme.txt');
     write(store, 'cache/readme.txt');
     usedAt(first, 1000);
@@ -1176,10 +1174,9 @@ test('another version downloads only the components whose content changed, and v
     await ensureComponents(['c'], third.install);
     assert.deepEqual(await entries(cached(third, 'a-deps')), await entries(path.join(output, Object.values(third.index.components['a-deps'].artifacts)[0].file)));
     assert.ok(fs.existsSync(path.join(third.install.root, 'node_modules/shared/index.js')));
-    assert.deepEqual(fs.readdirSync(store).sort(), [first.name, second.name, third.name, 'cache', 'notes'].sort());
-
-    fs.rmSync(path.join(first.install.root, STATE_DIR, 'in-use', String(process.pid)));
-    assert.deepEqual(await pruneStore(third.install), [first.name]);
+    assert.deepEqual(fs.readdirSync(store).sort(), [second.name, third.name, 'cache', 'notes'].sort());
+    assert.equal(fs.existsSync(first.install.root), false);
+    assert.deepEqual(await pruneStore(third.install), []);
     assert.deepEqual(fs.readdirSync(store).sort(), [second.name, third.name, 'cache', 'notes'].sort());
     assert.ok(!fs.existsSync(cached(first, 'a')), 'only the removed version used this archive');
     for (const name of ['a', 'base', 'a-deps', 'build-deps']) assert.ok(fs.existsSync(cached(second, name)), name);

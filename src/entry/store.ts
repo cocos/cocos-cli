@@ -31,7 +31,7 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
     }
 }
 
-export function isAlive(pid: number): boolean {
+function isAlive(pid: number): boolean {
     try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
