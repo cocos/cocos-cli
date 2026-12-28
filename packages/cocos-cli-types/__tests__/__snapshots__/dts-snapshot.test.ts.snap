@@ -1457,7 +1457,9 @@ export declare interface IAssetWriteFileOptions extends IAssetOperationOptionsBa
     create?: boolean;
     overwrite?: boolean;
 }
-export declare interface ICocosConfigurationPropertySchema extends IFilePresentation {
+export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -4583,7 +4585,9 @@ export declare interface IBuilder {
     updateProcess(message: string, increment?: number): void;
     break(reason: string): void;
 }
-export declare type IBuilderConfigItem = IConfigItem & IFilePresentation & {
+export declare type IBuilderConfigItem = IConfigItem & {
+    editPresentation?: ICocosConfigurationPropertySchema['editPresentation'];
+    editPresentationOptions?: ICocosConfigurationPropertySchema['editPresentationOptions'];
     experiment?: boolean;
     hidden?: boolean;
     verifyRules?: string[];
@@ -4999,7 +5003,9 @@ export declare interface ICMakeConfig {
     [propName: string]: any;
     USE_SERVER_MODE: string;
 }
-export declare interface ICocosConfigurationPropertySchema extends IFilePresentation {
+export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -10859,7 +10865,9 @@ export declare interface ICocosConfigurationNode {
     order?: number;
     properties: Record<string, ICocosConfigurationPropertySchema>;
 }
-export declare interface ICocosConfigurationPropertySchema extends IFilePresentation {
+export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -12919,7 +12927,9 @@ export declare interface ICocosConfigurationNode {
     order?: number;
     properties: Record<string, ICocosConfigurationPropertySchema>;
 }
-export declare interface ICocosConfigurationPropertySchema extends IFilePresentation {
+export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;

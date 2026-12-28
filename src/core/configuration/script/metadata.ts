@@ -7,7 +7,9 @@ export interface IFilePresentation {
     editPresentationOptions?: { protocols: ('project' | 'file')[] };
 }
 
-export interface ICocosConfigurationPropertySchema extends IFilePresentation {
+export interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;

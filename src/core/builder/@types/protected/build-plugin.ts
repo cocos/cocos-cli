@@ -338,7 +338,9 @@ export type IBuildIconItem = IconConfigWithHook;
 export type ICustomBuildIconInfo = IBuildIconItem & {
     pkgName: string;
 }
-export type IBuilderConfigItem = IConfigItem & import('../../../configuration/script/metadata').IFilePresentation & {
+export type IBuilderConfigItem = IConfigItem & {
+    editPresentation?: ICocosConfigurationPropertySchema['editPresentation'];
+    editPresentationOptions?: ICocosConfigurationPropertySchema['editPresentationOptions'];
     experiment?: boolean;
     hidden?: boolean;
     verifyRules?: string[];
