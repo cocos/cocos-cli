@@ -57,7 +57,10 @@ async function planTypeScriptTrim(sources) {
         if (!/^(?:packages\/(?:platforms\/)?[^/]+\/)?node_modules\//.test(file)) continue;
         // Start at the innermost package, even under another package's lib/node_modules.
         const match = /^(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+\/((?:lib|bin|loc)\/.+)$/.exec(file);
-        if (!match || !isTypeScriptEditorFile(match[1])) continue;
+        if (!match) continue;
+        // Some plugin packages already omit the editor files but still advertise tsserver.
+        const editorFile = isTypeScriptEditorFile(match[1]);
+        if (!editorFile && match[1] !== 'lib/typescript.js') continue;
         const root = file.slice(0, -match[1].length);
         const fileName = root + 'package.json';
         const source = sources.get(fileName);
@@ -67,11 +70,13 @@ async function planTypeScriptTrim(sources) {
             const trim = isTypeScriptPackage(manifest.name);
             packages.set(root, trim);
             if (trim) {
+                // Also match stale npm shims whose target was stripped upstream.
+                omit.add(root + 'bin/tsserver');
                 const content = typeScriptRuntimeManifest(manifest);
                 if (content) manifests.set(fileName, content);
             }
         }
-        if (packages.get(root)) omit.add(file);
+        if (editorFile && packages.get(root)) omit.add(file);
     }
     return { omit, manifests };
 }

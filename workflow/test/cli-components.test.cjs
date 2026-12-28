@@ -1007,6 +1007,11 @@ test('each platform plugin becomes a component of its own, with its own node_mod
     const unpacked = temporary(t);
     await tar.extract({ file: pluginArchive, cwd: unpacked });
     assert.deepEqual(read(path.join(unpacked, 'packages/platforms/WeChat/node_modules/legacy/package.json')).bin, { tsc: './bin/tsc' });
+    // A plugin with the editor files already stripped must produce the same portable revision.
+    fs.unlinkSync(path.join(plugins, 'WeChat/node_modules/legacy/bin/tsserver'));
+    fs.unlinkSync(path.join(plugins, 'WeChat/node_modules/legacy/lib/tsserver.js'));
+    const stripped = await packCliComponents({ source: root, output, platforms: plugins });
+    assert.equal(stripped.revision, summary.revision);
     // os/cpu-restricted plugin packages stay out of the portable revision (same as top-level deps).
     write(plugins, 'WeChat/node_modules/native-opt/README.md', 'win32');
     write(plugins, 'WeChat/node_modules/native-opt/package.json', { name: 'native-opt', version: '1.0.0', os: ['win32'], cpu: ['x64'] });

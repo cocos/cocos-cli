@@ -784,6 +784,22 @@ test('release trims installed TypeScript editor files and launchers without foll
     for (const file of [...remove, launcher]) assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined, file);
 });
 
+test('release repairs stale tsserver commands in an already stripped compiler', async t => {
+    const root = fixture(t);
+    const manifest = write(root, 'node_modules/legacy/package.json', {
+        name: 'typescript', bin: { tsc: './bin/tsc', tsserver: './bin/tsserver' },
+    });
+    const compiler = write(root, 'node_modules/legacy/lib/typescript.js', 'compiler');
+    const launcher = write(root, 'node_modules/.bin/tsserver.cmd', '"%dp0%\\..\\legacy\\bin\\tsserver" %*');
+    await pruneTypeScriptEditorFiles(root);
+    assert.deepEqual(JSON.parse(fs.readFileSync(manifest)).bin, { tsc: './bin/tsc' });
+    assert.ok(!fs.existsSync(launcher));
+    const repaired = fs.readFileSync(manifest);
+    await pruneTypeScriptEditorFiles(root);
+    assert.deepEqual(fs.readFileSync(manifest), repaired);
+    assert.equal(fs.readFileSync(compiler, 'utf8'), 'compiler');
+});
+
 test('release follows the full npm shim path when tsserver is hoisted', async t => {
     const root = fixture(t);
     for (const hoistedTypeScript of [false, true]) {
