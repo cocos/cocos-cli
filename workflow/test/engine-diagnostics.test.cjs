@@ -212,6 +212,12 @@ test('doctor treats a missing default engine as pending, and still fails a named
     const pinned = diagnose(root, { projectRoot: project });
     assert.equal(pinned.ok, false);
     assert.equal(pinned.enginePending, false);
+    for (const version of ['', null, false, 0]) {
+        write(project, 'settings/cocos.config.json', { engineSdk: { version } });
+        const invalid = diagnose(root, { projectRoot: project });
+        assert.equal(invalid.enginePending, false, String(version));
+        assert.equal(invalid.ok, false, String(version));
+    }
 
     // The checkout keeps a bundled engine, so the pending commands run on a copy with no engine directory.
     const isolated = isolateCli(t);
@@ -289,6 +295,22 @@ test('a downloaded engine older than the registry default is kept, and the newer
     assert.equal(listed.status, 0, listed.stderr);
     assert.deepEqual(JSON.parse(listed.stdout).engineUpdate, { current: '4.0.0-beta.4', available: '4.0.0-beta.5' });
     assert.equal(fs.readdirSync(store).join(','), '4.0.0-beta.4');
+});
+test('opening a project does not wait for the registry update notice', t => {
+    const { root, engine, project } = fixture(t);
+    write(project, 'settings/cocos.config.json', { version: '1.0.0', engineSdk: { path: '../custom engine', version: '4.0.0' } });
+    const started = Date.now();
+    const child = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e',
+        "const update = require('./workflow/engine-update'); update.newerDefaultEngine = () => new Promise(() => {}); const { selectProjectEngine } = require('./src/core/engine/selection'); selectProjectEngine(process.argv[1]).then(result => { console.log('opened ' + result.path); }).catch(error => { console.error(error); process.exitCode = 1; });",
+        '--', project], {
+        cwd: cli, encoding: 'utf8', timeout: 15000,
+        env: { ...process.env, TS_NODE_PROJECT: path.join(cli, 'tsconfig.json') },
+    });
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    const opened = child.stdout.split('\n').find(line => line.startsWith('opened '));
+    assert.equal(fs.realpathSync(opened.slice('opened '.length)), engine);
+    assert.ok(Date.now() - started < 10000, `selectProjectEngine waited ${Date.now() - started}ms for the registry`);
+    assert.equal(fs.existsSync(path.join(root, 'custom engine', 'package.json')), true);
 });
 test('a failed inspection of the engine parts is reported, not taken for a complete engine', t => {
     const { root, engine } = fixture(t);

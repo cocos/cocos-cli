@@ -64,12 +64,14 @@ export async function selectProjectEngine(projectPath?: string, enginePath?: str
         engineUpdateMessage(current: string, available: string): string;
     };
     const { cliInstall } = await import('../../entry/components');
-    const update = await newerDefaultEngine(GlobalPaths.workspace, {
+    // 引擎已经能用。登记处慢或连不上时，打开工程不能等这次提示。
+    void newerDefaultEngine(GlobalPaths.workspace, {
         engine: selection, projectRoot, projectConfig, explicitPath: request.explicitPath, defaultRegistry: cliInstall().engineRegistry,
-    });
-    if (update && !warned.has(`update:${selection.path}`)) {
-        console.warn(engineUpdateMessage(update.current, update.available));
-        warned.add(`update:${selection.path}`);
-    }
+    }).then(update => {
+        if (update && !warned.has(`update:${selection.path}`)) {
+            console.warn(engineUpdateMessage(update.current, update.available));
+            warned.add(`update:${selection.path}`);
+        }
+    }).catch(() => undefined);
     return selection;
 }

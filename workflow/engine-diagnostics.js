@@ -39,7 +39,9 @@ function cliIdentity(root) {
 function defaultEnginePending(root, options = {}) {
     try {
         const located = locateEngine(root, options);
-        if (located.configured || options.projectConfig?.version) return false;
+        // 写了 version 就不是“还没装默认引擎”。空字符串、null、false、0 都是无效设置，打开工程时会失败。
+        const pinned = options.projectConfig != null && Object.prototype.hasOwnProperty.call(options.projectConfig, 'version');
+        if (located.configured || pinned) return false;
         return !fs.existsSync(located.path);
     } catch {
         return false;
