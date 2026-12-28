@@ -15,7 +15,7 @@ const { foreignHostTool } = require('./host-tools');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
 const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent,
-    installPlatformDependencies, isTypeScriptEditorFile, legacySceneRuntimeFiles } = require('./release-files');
+    installPlatformDependencies, isTypeScriptPackage, isTypeScriptEditorFile, legacySceneRuntimeFiles } = require('./release-files');
 const { ToolDownloader, getToolsForPlatform, isKnownToolUrl } = require('./download-tools');
 // Snapshots and PinK extras omit nested node_modules. These standalone npm
 // tools cannot run without them. Keep the full installations for release.js
@@ -112,12 +112,7 @@ function excluded(relative, kind, dependency) {
     const parts = relative.split('/');
     if (parts.some(part => part === 'node_modules' || isExcludedName(part))) return true;
     if (kind === 'engine' && ['.gitignore', '.gitmodules'].includes(parts.at(-1))) return true;
-    if (dependency) {
-        if (kind === 'cli') {
-            if (/\.(?:[cm]?js|d\.[cm]?ts|css)\.map$/i.test(relative)) return true;
-        }
-        return false;
-    }
+    if (dependency) return kind === 'cli' && /\.(?:[cm]?js|d\.[cm]?ts|css)\.map$/i.test(relative);
     if (kind === 'cli' && (parts.includes('__MACOSX') || legacySceneRuntimeFiles.includes(relative))) return true;
     if (kind === 'cli' && isPlatformPath(relative) && !platformRuntimePath(relative, { includeDirectories: true })) return true;
     if (kind === 'cli' && relative.startsWith('static/tools/') && parts[2] !== 'manifest.json' && !hostToolDirs.has(parts[2])) return true;
@@ -132,7 +127,9 @@ function excluded(relative, kind, dependency) {
 
 async function scanUnit(unit, kind, trimmedTools, filteredTools) {
     const files = [];
+    const trimEditor = kind === 'cli' && unit.dependency && isTypeScriptPackage(unit.manifest.name);
     async function walk(source, relative, ancestors) {
+        if (trimEditor && isTypeScriptEditorFile(relative)) return;
         const destination = slash(path.join(unit.destination, relative));
         function omit() {
             if (!destination.startsWith('static/tools/')) return;
@@ -140,7 +137,6 @@ async function scanUnit(unit, kind, trimmedTools, filteredTools) {
             if (hostToolDirs.has(dist)) trimmedTools?.add(dist);
         }
         if (excluded(unit.dependency ? relative : destination, kind, unit.dependency)) return omit();
-        if (kind === 'cli' && unit.dependency && isTypeScriptEditorFile(destination)) return;
         const real = await fsp.realpath(source);
         if (!inside(unit.root, real)) throw new Error(`SDK input link escapes source: ${source} -> ${real}`);
         if (!unit.dependency && kind === 'cli' && isPlatformPath(destination) && real !== source) {

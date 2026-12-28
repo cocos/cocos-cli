@@ -738,6 +738,31 @@ test('CLI snapshots keep each TypeScript compiler but omit the editor services f
     }
 });
 
+test('CLI SDK identifies aliased TypeScript by manifest before checking platform path lengths', async t => {
+    const options = fixture(t);
+    const plugin = 'packages/platforms/wechat-mini-program';
+    const legacy = plugin + '/node_modules/typescript-legacy';
+    const other = plugin + '/node_modules/typescript';
+    const long = legacy + '/loc/lcl/CHS/TypeScriptLanguageService/Microsoft.CodeAnalysis.TypeScript.EditorFeatures.dll.lcl';
+    assert.ok(long.length > 160);
+    write(options.source, plugin + '/package.json', {
+        name: 'wechat-mini-program', dependencies: { 'typescript-legacy': 'npm:typescript@3.9.10', typescript: 'npm:other@1.0.0' },
+    });
+    write(options.source, legacy + '/package.json', { name: 'typescript', version: '3.9.10' });
+    write(options.source, legacy + '/lib/typescript.js', 'compiler');
+    write(options.source, legacy + '/lib/tsserver.js', 'editor');
+    write(options.source, long, 'editor');
+    write(options.source, other + '/package.json', { name: 'other', version: '1.0.0' });
+    write(options.source, other + '/lib/tsserver.js', 'runtime');
+
+    await packSdk(options);
+    const files = new Set(JSON.parse(fs.readFileSync(path.join(options.output, 'cli-sdk.json'))).files.map(file => file.path));
+    assert.ok(files.has(legacy + '/lib/typescript.js'));
+    assert.ok(files.has(other + '/lib/tsserver.js'));
+    assert.ok(!files.has(legacy + '/lib/tsserver.js'));
+    assert.ok(!files.has(long));
+});
+
 test('CLI snapshot prunes dependency source maps and TypeScript loc/lcl files, and rejects overly long paths', async t => {
     const options = fixture(t);
     write(options.source, 'package.json', { name: 'test-cli', version: '4.0.0', dependencies: { typescript: '5.0.0', dep: '1.0.0' } });

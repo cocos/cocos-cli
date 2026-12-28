@@ -735,25 +735,39 @@ test('release trims installed TypeScript editor files and launchers without foll
     const root = fixture(t);
     const dir = path.join(root, 'release');
     const external = path.join(root, 'external');
+    for (const prefix of ['', 'packages/engine/', 'node_modules/other/']) {
+        write(dir, prefix + 'node_modules/typescript/package.json', { name: 'typescript' });
+    }
+    write(external, 'node_modules/typescript/package.json', { name: 'typescript' });
+    write(dir, 'node_modules/@cocos/typescript/package.json', { name: '@cocos/typescript' });
+    const plugin = 'packages/platforms/foo/node_modules/';
+    write(dir, plugin + '@alias/legacy/package.json', { name: 'typescript' });
+    write(dir, plugin + 'typescript/package.json', { name: 'other' });
     const keep = [
         write(external, 'node_modules/typescript/lib/tsserver.js'),
         write(dir, 'packages/engine/node_modules/typescript/lib/tsserver.js'),
         write(dir, 'node_modules/other/lib/tsserver.js'),
         write(dir, 'node_modules/typescript/lib/_tsc.js'),
         write(dir, 'node_modules/.bin/tsc.cmd'),
+        write(dir, plugin + 'typescript/lib/tsserver.js'),
+        write(dir, plugin + 'typescript/bin/tsserver'),
+        write(dir, plugin + '.bin/tsserver.cmd', '"%dp0%/../typescript/bin/tsserver"'),
     ];
     fs.symlinkSync(external, path.join(dir, 'node_modules/workspace'), process.platform === 'win32' ? 'junction' : 'dir');
     const remove = [
         write(dir, 'node_modules/typescript/lib/tsserver.js'),
         write(dir, 'node_modules/@cocos/typescript/lib/tsserverlibrary.js'),
         write(dir, 'node_modules/other/node_modules/typescript/lib/typescriptServices.js'),
-        write(dir, 'packages/platforms/foo/node_modules/typescript/lib/typingsInstaller.js'),
-        write(dir, 'node_modules/.bin/tsserver.cmd'),
-        write(dir, 'node_modules/.bin/tsserver.ps1'),
+        write(dir, plugin + '@alias/legacy/lib/typingsInstaller.js'),
+        write(dir, plugin + '@alias/legacy/bin/tsserver'),
+        write(dir, plugin + '.bin/tsserver.ps1', '"$basedir/../@alias/legacy/bin/tsserver"'),
+        write(dir, 'node_modules/typescript/bin/tsserver'),
+        write(dir, 'node_modules/.bin/tsserver.cmd', '"%dp0%\\..\\typescript\\bin\\tsserver"'),
+        write(dir, 'node_modules/.bin/tsserver.ps1', '"$basedir/../typescript/bin/tsserver"'),
     ];
     const launcher = path.join(dir, 'node_modules/.bin/tsserver');
-    if (process.platform === 'win32') fs.writeFileSync(launcher, '');
-    else fs.symlinkSync('../typescript/lib/tsserver.js', launcher);
+    if (process.platform === 'win32') fs.writeFileSync(launcher, '"$basedir/../typescript/bin/tsserver"');
+    else fs.symlinkSync('../typescript/bin/tsserver', launcher);
     await pruneTypeScriptEditorFiles(dir);
     for (const file of keep) assert.ok(fs.existsSync(file), file);
     for (const file of [...remove, launcher]) assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined, file);

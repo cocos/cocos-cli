@@ -30,7 +30,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
-const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
+const { platformRuntimePath, platformRuntimeContent, findTypeScriptEditorFiles } = require('./release-files');
 const { foreignHostTool, hostToolArchive } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
@@ -305,7 +305,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         }
         const component = `platform-${entry.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
         const realRoot = await fsp.realpath(root);
-        const files = [];
+        const candidates = [];
         const filteredTools = [];
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
@@ -333,11 +333,13 @@ async function planPlatformPlugins(directory, platformLockSha256) {
                 const content = archive ?? await platformRuntimeContent(real, destination);
                 // Mac signing can change any tool ZIP. The release lock covers its original bytes.
                 const hostArchive = Boolean(archive || (platformLockSha256 && /^\/tools\/.+\.zip$/i.test(relative)));
-                files.push({ source: real, path: destination, content, hostArchive,
+                candidates.push({ source: real, path: destination, content, hostArchive,
                     bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
             }
         };
         await walk(root, '', new Set());
+        const omit = await findTypeScriptEditorFiles(new Map(candidates.map(file => [file.path, file.source])));
+        const files = candidates.filter(file => !omit.has(file.path));
         const paths = new Set(files.map(file => file.path));
         assertPinkBuildEntries(manifest, entry, file => paths.has(`${PLATFORMS_DIR}/${entry}/${file}`));
         plugins.push({ component, platform, filteredTools, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
