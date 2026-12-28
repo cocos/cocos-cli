@@ -17,10 +17,10 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  * COCOS_TOKEN_URL naming it: a sign-in with the registered client id below, and the service's refusal of
  * an authorization request without a challenge and of a token request whose verifier is missing or wrong.
  *
- * The SUD login page is https://auth.sud.tech; FAT is https://fat-auth.sud.tech and DEV is
- * https://dev-auth.sud.tech. Those pages are not the OAuth endpoints: authorization is under
- * /api/open/oauth2/authorize, and FAT / DEV exchange the token on the CLI host. COCOS_AUTH_URL may
- * name the login page or that OAuth prefix. COCOS_TOKEN_URL overrides the token host.
+ * The SUD login page is https://auth.sud.tech, or the same host with an environment label in front.
+ * Those pages are not the OAuth endpoints: authorization is under /api/open/oauth2/authorize.
+ * A labelled login host exchanges the token on the matching CLI host. COCOS_AUTH_URL may name the
+ * login page or that OAuth prefix. COCOS_TOKEN_URL overrides the token host.
  *
  * A service that publishes its metadata (RFC 8414) is taken at its word instead of the paths below: its
  * endpoints and its issuer, which the callback is then checked against (RFC 9207).
@@ -63,20 +63,27 @@ export const OAUTH_ENDPOINTS = {
 /** The SUD OAuth endpoints sit under this prefix of the login-page host. */
 const SUD_OAUTH_PREFIX = '/api/open/oauth2';
 
-/**
- * Token bases for the SUD login hosts whose token endpoint is on another host.
- * Production's token host is not published, so that login host keeps the token under its own prefix.
- */
-const SUD_TOKEN_BASE: Record<string, string> = {
-    'https://fat-auth.sud.tech': 'https://fat-openpaas-cli.s00.tech/api/open/oauth2',
-    'https://dev-auth.sud.tech': 'https://dev-openpaas-cli.s00.tech/api/open/oauth2',
-};
+/** Production login host. A labelled deployment puts its environment name in front of this host. */
+const SUD_LOGIN_HOST = 'auth.sud.tech';
 
-const SUD_LOGIN_ORIGINS = new Set([
-    OAUTH_ENDPOINTS.auth,
-    'https://fat-auth.sud.tech',
-    'https://dev-auth.sud.tech',
-]);
+/** CLI token host suffix for a labelled login deployment. */
+const SUD_CLI_HOST_SUFFIX = 'openpaas-cli.s00.tech';
+
+/**
+ * The environment label of a SUD login host, or undefined when the host is not one.
+ * The empty string is the production login host.
+ */
+function sudLoginLabel(hostname: string): string | undefined {
+    if (hostname === SUD_LOGIN_HOST) {
+        return '';
+    }
+    const suffix = `-${SUD_LOGIN_HOST}`;
+    if (!hostname.endsWith(suffix)) {
+        return undefined;
+    }
+    const label = hostname.slice(0, -suffix.length);
+    return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(label) ? label : undefined;
+}
 
 /**
  * The OAuth bases of a SUD login-page address, or of that address already written with the OAuth prefix.
@@ -89,7 +96,11 @@ export function sudOauthBases(issuer: string): { authorizationBase: string; toke
     } catch {
         return undefined;
     }
-    if (!SUD_LOGIN_ORIGINS.has(url.origin)) {
+    if (url.protocol !== 'https:' || url.port || url.username || url.password) {
+        return undefined;
+    }
+    const label = sudLoginLabel(url.hostname);
+    if (label === undefined) {
         return undefined;
     }
     const path = trimSlash(url.pathname);
@@ -99,7 +110,9 @@ export function sudOauthBases(issuer: string): { authorizationBase: string; toke
     const authorizationBase = `${url.origin}${SUD_OAUTH_PREFIX}`;
     return {
         authorizationBase,
-        tokenBase: SUD_TOKEN_BASE[url.origin] ?? authorizationBase,
+        tokenBase: label
+            ? `https://${label}-${SUD_CLI_HOST_SUFFIX}${SUD_OAUTH_PREFIX}`
+            : authorizationBase,
     };
 }
 
