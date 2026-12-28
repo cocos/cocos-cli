@@ -525,24 +525,21 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
             }
 
             // 场景作为特殊资源管理: 只要包含在 bundle 内默认参与构建 > 没有指定 scenes 的情况下默认参与 > 指定 scenes 按照此名单
-            if (assetType === 'cc.SceneAsset' && (bundleWithAsset || !this.options.scenes || this.options.scenes.find(item => item.uuid === assetInfo.uuid))) {
+            if (assetType === 'cc.SceneAsset' && (bundleWithAsset || !this.options.scenes || this.options.scenes.find(item => item && item.uuid === assetInfo.uuid))) {
+                // 初始场景加入到初始场景 bundle 内
+                const startScene = !!(launchBundle && this.options.startScene === assetInfo.uuid);
+                // 不在 bundle 内的其他场景，放入主包，由于支持 bundle 剔除，main bundle 可能不存在
+                const destination = startScene ? launchBundle : (bundleWithAsset || this.bundleMap[MAIN]);
+                // 这次构建没有它的去处时，导入失败也不能让构建失败
+                if (!destination) {
+                    continue;
+                }
                 if (assetInfo.invalid || assetInfo.imported === false) {
                     throw new Error(i18n.t('builder.error.scene_import_failed', {
                         url: assetInfo.url,
                     }));
                 }
-                // 初始场景加入到初始场景 bundle 内
-                if (launchBundle && this.options.startScene === assetInfo.uuid) {
-                    launchBundle.addRootAsset(assetInfo);
-                    continue;
-                }
-
-                if (bundleWithAsset) {
-                    bundleWithAsset.addRootAsset(assetInfo);
-                } else {
-                    // 不在 bundle 内的其他场景，放入主包，由于支持 bundle 剔除，main bundle 可能不存在
-                    this.bundleMap[MAIN] && this.bundleMap[MAIN].addRootAsset(assetInfo);
-                }
+                destination.addRootAsset(assetInfo);
                 continue;
             }
 

@@ -74,6 +74,10 @@ export function getSceneImportError(uuidOrUrl?: string): Error | null {
 export function getBuildSceneImportError(scenes?: IBuildSceneItem[]): Error | null {
     const targets = Array.isArray(scenes) && scenes.length ? scenes : getDefaultScenes();
     for (const scene of targets) {
+        // Null entries are reported by checkScenes. Do not read uuid before that check.
+        if (!scene || typeof scene !== 'object') {
+            continue;
+        }
         const error = getSceneImportError(scene.uuid || scene.url);
         if (error) {
             return error;
@@ -314,11 +318,14 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
     switch (key) {
         case 'scenes':
             {
-                const importError = getBuildSceneImportError(value);
-                if (importError) {
-                    // Empty arrays still pass the builder "valid" rule, so abort with a null replacement.
-                    res = createInvalidCheckResult(importError.message, null);
-                    return res;
+                const malformed = !Array.isArray(value) || value.some((scene: unknown) => !scene || typeof scene !== 'object');
+                if (!malformed) {
+                    const importError = getBuildSceneImportError(value);
+                    if (importError) {
+                        // Empty arrays still pass the builder "valid" rule, so abort with a null replacement.
+                        res = createInvalidCheckResult(importError.message, null);
+                        return res;
+                    }
                 }
                 const error = checkScenes(value) || false;
                 if (error instanceof Error) {

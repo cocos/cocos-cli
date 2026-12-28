@@ -8,7 +8,7 @@ jest.mock('../../assets/manager/asset', () => ({
 }));
 jest.mock('../../engine', () => ({ Engine: {} }));
 
-import { checkScenes, checkStartScene, getBuildSceneImportError, getDefaultScenes, getDefaultStartScene } from '../share/common-options-validator';
+import { checkBuildCommonOptionsByKey, checkScenes, checkStartScene, getBuildSceneImportError, getDefaultScenes, getDefaultStartScene } from '../share/common-options-validator';
 
 describe('check-options', () => {
     beforeEach(() => {
@@ -100,6 +100,15 @@ describe('check-options', () => {
             const result = getBuildSceneImportError([]);
             expect(result).toBeInstanceOf(Error);
             expect(String(result)).toContain('db://assets/qa.scene');
+        });
+
+        it('lets checkScenes report a null scene entry', async () => {
+            expect(getBuildSceneImportError([null as any])).toBeNull();
+            const checked = checkScenes([null as any]);
+            expect(checked).toBeInstanceOf(Error);
+            const result = await checkBuildCommonOptionsByKey('scenes', [null], {} as any);
+            expect(result).toMatchObject({ valid: false });
+            expect(String(result?.message || '')).not.toContain('uuid');
         });
     });
 
