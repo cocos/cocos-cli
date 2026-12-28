@@ -19,6 +19,7 @@ import {
     resolveIssuer,
     resolveTokenUrl,
     sessionClientId,
+    sudDeploymentIssuer,
     sudOauthBases,
     startLogin,
     windowsBrowserLaunch,
@@ -665,9 +666,11 @@ describe('oauth login with a service that publishes metadata', () => {
         expect(await resolveEndpoints({ COCOS_AUTH_URL: 'https://qa-auth.sud.tech/api/open/oauth2/' } as NodeJS.ProcessEnv, none)).toEqual({
             authorizationEndpoint: 'https://qa-auth.sud.tech/api/open/oauth2/authorize',
             tokenEndpoint: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2/token',
-            issuer: 'https://qa-auth.sud.tech/api/open/oauth2/',
+            issuer: 'https://qa-auth.sud.tech',
             issuerRequired: false,
         });
+        expect(sudDeploymentIssuer('https://qa-auth.sud.tech/api/open/oauth2/')).toBe('https://qa-auth.sud.tech');
+        expect(sudDeploymentIssuer('https://auth.example.test')).toBe('https://auth.example.test');
         expect(await resolveEndpoints({
             COCOS_AUTH_URL: 'https://qa-auth.sud.tech',
             COCOS_TOKEN_URL: 'https://token.example.test/oauth',
@@ -683,6 +686,28 @@ describe('oauth login with a service that publishes metadata', () => {
         });
         expect(sudOauthBases('https://auth.example.test')).toBeUndefined();
         expect(sudOauthBases('https://qa-auth.sud.tech/oauth')).toBeUndefined();
+    });
+
+    it('discovers origin-scoped metadata for both SUD login-page spellings', async () => {
+        const origin = 'https://qa-auth.sud.tech';
+        const asked: string[] = [];
+        const published: typeof fetch = async (input) => {
+            asked.push(String(input));
+            return metadataResponse(origin, {
+                authorization_endpoint: `${origin}/api/open/oauth2/authorize`,
+                token_endpoint: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2/token',
+            });
+        };
+        for (const url of [origin, `${origin}/api/open/oauth2/`]) {
+            asked.length = 0;
+            expect(await resolveEndpoints({ COCOS_AUTH_URL: url } as NodeJS.ProcessEnv, published)).toEqual({
+                authorizationEndpoint: `${origin}/api/open/oauth2/authorize`,
+                tokenEndpoint: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2/token',
+                issuer: origin,
+                issuerRequired: false,
+            });
+            expect(asked).toEqual([`${origin}/.well-known/oauth-authorization-server`]);
+        }
     });
 
     it('checks both addresses before it asks the network for anything', async () => {

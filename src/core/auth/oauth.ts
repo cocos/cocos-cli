@@ -117,6 +117,18 @@ export function sudOauthBases(issuer: string): { authorizationBase: string; toke
 }
 
 /**
+ * The issuer of a SUD login deployment is the login-page origin.
+ * `/api/open/oauth2` is only where the endpoints sit, so both documented spellings name the same issuer.
+ * Any other address stays the issuer as configured.
+ */
+export function sudDeploymentIssuer(configured: string): string {
+    if (!sudOauthBases(configured)) {
+        return configured;
+    }
+    return new URL(trimSlash(configured)).origin;
+}
+
+/**
  * The issuer identifier of the service: the authorization address as it is configured. What the service
  * says about who it is, in its metadata (RFC 8414 §3.3) and on the callback (RFC 9207 §2.4), is compared
  * with this string as written.
@@ -158,14 +170,15 @@ export async function resolveEndpoints(
     timeoutMs: number = METADATA_TIMEOUT_MS,
 ): Promise<AuthEndpoints> {
     // Both addresses are checked before anything is asked of the network.
-    const issuer = resolveIssuer(env);
+    const configured = resolveIssuer(env);
+    const issuer = sudDeploymentIssuer(configured);
     const tokenBase = resolveTokenUrl(env);
     const tokenEndpoint = `${tokenBase}${OAUTH_PATHS.token}`;
     const metadata = await discoverMetadata(issuer, fetchImpl, timeoutMs);
     if (!metadata) {
         // No metadata, or none that could be read this time. The service is still the one configured,
         // so a callback that names another issuer is refused; one that names none is how such a service answers.
-        const sud = sudOauthBases(issuer);
+        const sud = sudOauthBases(configured);
         const authorizationEndpoint = sud
             ? `${sud.authorizationBase}${OAUTH_PATHS.authorize}`
             : `${trimSlash(issuer)}${OAUTH_PATHS.authorize}`;
