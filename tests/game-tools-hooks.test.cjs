@@ -132,9 +132,8 @@ test('Claude asset review deduplicates scoped hints and ignores files outside th
     for (const ext of ['.tscene', '.tprefab']) {
         const edit = { ...input, tool_name: 'Edit', tool_input: { file_path: join(root, 'assets/Stage' + ext) } };
         const hint = assetGuidance(edit, root);
-        assert(hint.includes(ext));
-        assert.match(hint, /tscene-validate/);
-        assert.doesNotMatch(hint, /重新打开|重新加载/);
+        assert.equal(hint, '本工程使用 JSON 格式，请改写对应的 .scene/.prefab，不要新增文本场景或预制体。');
+        assert.doesNotMatch(hint, /tscene-validate|重新打开|重新加载/);
     }
 });
 
@@ -1551,4 +1550,52 @@ test('loopback preview serves the player page and rejects paths outside its buil
     assert.equal(await (await fetch(url)).text(), 'game');
     assert.equal((await fetch(`${url}/favicon.ico`)).status, 204);
     assert.equal((await fetch(`${url}/%2e%2e%2fprivate.txt`)).status, 404);
+});
+
+test('playtest failure guidance resolves variants/text references in text mode across mismatch, conflict and missing local docs', t => {
+    const { guidance } = require(join(__dirname, '../static/game-tools/cocos-game-development/hooks/pink-project-preview.cjs'));
+    const root = fixture(t);
+    fs.mkdirSync(join(root, 'settings'), { recursive: true });
+    fs.writeFileSync(join(root, 'settings/cocos.config.json'), '{"sceneFormat":"text"}');
+    const localCli = join(root, 'docs/game-agent/cocos-game-development/references/cli.md');
+    fs.mkdirSync(join(root, 'docs/game-agent/cocos-game-development/references'), { recursive: true });
+    fs.writeFileSync(localCli, '# JSON cli\n\n## 把游戏脚本绑定到真实场景对象\nUse scene-query-node\n');
+    fs.mkdirSync(join(root, '.cocos-agent'), { recursive: true });
+    // (a) Un-upgraded JSON receipt in text project -> must resolve distribution variants/text/references/cli.md.
+    fs.writeFileSync(join(root, '.cocos-agent/agent-release.json'), JSON.stringify({
+        format: 1, version: '0.2.0', digest: 'a'.repeat(64), pinkDocs: true, web: true, sceneFormat: 'json',
+    }));
+    const mismatch = guidance(root, 'missing script on Canvas');
+    assert.match(mismatch.knowledge, /variants[\\/]text[\\/]references[\\/]cli\.md/);
+    // (b) Upgraded text receipt with cli.md in formatConflicts -> must still skip stale local JSON cli.md.
+    fs.writeFileSync(join(root, '.cocos-agent/agent-release.json'), JSON.stringify({
+        format: 1, version: '0.2.0', digest: 'a'.repeat(64), pinkDocs: true, web: true, sceneFormat: 'text',
+        formatConflicts: [{ file: 'docs/game-agent/cocos-game-development/references/cli.md', hash: 'b'.repeat(64), format: 'json' }],
+    }));
+    const conflict = guidance(root, 'missing script on Canvas');
+    assert.match(conflict.knowledge, /variants[\\/]text[\\/]references[\\/]cli\.md/);
+    // (c) Deleted local cli.md -> must fall back to variants/text/references/cli.md.
+    fs.unlinkSync(localCli);
+    fs.writeFileSync(join(root, '.cocos-agent/agent-release.json'), JSON.stringify({
+        format: 1, version: '0.2.0', digest: 'a'.repeat(64), pinkDocs: true, web: true, sceneFormat: 'text',
+    }));
+    const missing = guidance(root, 'missing script on Canvas');
+    assert.match(missing.knowledge, /variants[\\/]text[\\/]references[\\/]cli\.md/);
+});
+
+test('leftover managed bench-preview does not hijack custom --use-project-preview and text mode rejects .scene-only launcher', t => {
+    const { assertManagedProtocol, projectClient, MANAGED_CLIENT } = require(join(__dirname, '../static/game-tools/cocos-game-development/hooks/pink-project-preview.cjs'));
+    const root = fixture(t);
+    const managed = join(root, MANAGED_CLIENT);
+    fs.mkdirSync(join(root, 'tools/cocos-game-development/web-playtest'), { recursive: true });
+    fs.writeFileSync(managed, '// cocos-engine-host-v2\n// assets/*.scene only\n');
+    const custom = join(root, 'bench-preview.cjs');
+    fs.writeFileSync(custom, '// custom preview\n');
+    // Leftover managed file without web-install.json or web-request.cjs must not shadow custom bench-preview.cjs.
+    assert.equal(projectClient(root), custom);
+    // In JSON mode, cocos-engine-host-v2 passes assertManagedProtocol; in text mode without .tscene it must throw.
+    assert.doesNotThrow(() => assertManagedProtocol(root, managed));
+    fs.mkdirSync(join(root, 'settings'), { recursive: true });
+    fs.writeFileSync(join(root, 'settings/cocos.config.json'), '{"sceneFormat":"text"}');
+    assert.throws(() => assertManagedProtocol(root, managed), /不支持 text 场景格式.*缺少安装清单/);
 });

@@ -194,4 +194,30 @@ describe('case-sensitive asset references', () => {
         expect(index.suggestForAlias('Hall')[0]).toBe('asset://hall');
         expect(index.lookupAlias('asset://Hall').status).toBe('missing');
     });
+
+    test('subAssetCaseCollisions disambiguates duplicate sub-asset names with unique subIds and every candidate resolves to its UUID', () => {
+        const bank = asset('sounds/bank.bin', 'bank', {
+            id_upper: { importer: 'audio-clip', name: 'Idle' },
+            id_lower_1: { importer: 'audio-clip', name: 'idle' },
+            id_lower_2: { importer: 'audio-clip', name: 'idle' },
+        }, '', 'buffer');
+        const mainUuid = JSON.parse(readFileSync(bank + '.meta', 'utf8')).uuid;
+        const text = 'format: tscene\nCam: {Camera: {}}\nA: {AudioSource: {clip: asset://bank@Idle}}\n';
+        const file = asset('Main.tscene', 'main', {}, text, 'scene');
+        const index = buildAssetIndex({ projectPath, enginePath });
+        const items = warnings(validate({ projectPath, enginePath, files: [file] }));
+        expect(items).toHaveLength(1);
+        const candidates = items[0].candidates ?? [];
+        expect(candidates).toEqual(['asset://bank@Idle', 'asset://bank@id_lower_1', 'asset://bank@id_lower_2']);
+        const resolvedUuids = candidates.map(ref => {
+            const lookup = index.lookupAlias(ref);
+            expect(lookup.status).toBe('found');
+            return lookup.status === 'found' ? lookup.entry.uuid : '';
+        });
+        expect(resolvedUuids).toEqual([
+            `${mainUuid}@id_upper`,
+            `${mainUuid}@id_lower_1`,
+            `${mainUuid}@id_lower_2`,
+        ]);
+    });
 });

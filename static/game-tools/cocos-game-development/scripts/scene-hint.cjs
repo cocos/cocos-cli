@@ -6,7 +6,43 @@ const { projectSceneFormat, statIfPresent } = require('./engine-selection.cjs');
 
 const NAME = /^[\p{L}\p{N}_ .-]{1,60}$/u;
 const PATH = /^[\p{L}\p{N}_ ./-]{1,140}$/u;
+const TEXT_SEGMENT = /^[\p{L}\p{N}_ .-]+(?:~[A-Za-z0-9_-]+)?$/u;
 const DIGITS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const AMBIGUOUS = Symbol('ambiguous');
+const MULTILINE_FLOW = Symbol('multiline-flow');
+
+function validTextPath(value) {
+    return typeof value === 'string' && value.length >= 1 && value.length <= 140
+        && value.split('/').every(segment => TEXT_SEGMENT.test(segment));
+}
+
+function stripAnchor(value) {
+    if (typeof value !== 'string') return value;
+    if (/^&[^\s,[\]{}]+$/.test(value)) return '';
+    return value.replace(/^&[^\s,[\]{}]+\s+/, '').trim();
+}
+
+function unquote(value) {
+    if (typeof value !== 'string') return undefined;
+    return stripAnchor(value).replace(/^(['"])(.*)\1$/, '$2');
+}
+
+function isFalseOrUnresolved(value) {
+    if (value === undefined) return false;
+    if (typeof value !== 'string') return true;
+    const stripped = stripAnchor(value);
+    return /^false$/i.test(stripped) || stripped.startsWith('*') || stripped.startsWith('&');
+}
+
+function flowDelta(text) {
+    let delta = 0;
+    for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"|'[^']*'|[{}[\]]/g)) {
+        const symbol = token[0];
+        if (symbol === '{' || symbol === '[') delta++;
+        else if (symbol === '}' || symbol === ']') delta--;
+    }
+    return delta;
+}
 
 function smallText(filename, limit) {
     const fd = openSync(filename, 'r');
@@ -48,12 +84,22 @@ function componentIds(uuid) {
 function sceneFields(source) {
     const root = new Map();
     const stack = [{ indent: -1, fields: root }];
+    let flowDepth = 0;
     function add(fields, pair, depth) {
         const colon = pair.indexOf(':');
         if (colon < 1 || depth > 3) return;
         const key = pair.slice(0, colon).trim().replace(/^(['"])(.*)\1$/, '$2');
-        const value = pair.slice(colon + 1).trim();
+        const value = stripAnchor(pair.slice(colon + 1).trim());
         if (fields.has(key)) throw new SyntaxError('ambiguous field');
+        if (value && (value.startsWith('{') || value.startsWith('['))) {
+            const delta = flowDelta(value);
+            if (delta < 0) throw new SyntaxError('unmatched flow delimiter');
+            if (delta > 0) {
+                flowDepth = delta;
+                fields.set(key, MULTILINE_FLOW);
+                return;
+            }
+        }
         if (value && !value.startsWith('{')) {
             fields.set(key, value);
             return;
@@ -84,11 +130,17 @@ function sceneFields(source) {
             if (indent > blockIndent) continue;
             blockIndent = -1;
         }
-        if (trimmed.startsWith('#') || trimmed.startsWith('- ')) continue;
-        while (stack.at(-1).indent >= indent) stack.pop();
+        if (trimmed.startsWith('#')) continue;
         const pair = trimmed.replace(/("(?:[^"\\]|\\.)*"|'[^']*')|\s#.*/g, '$1');
+        if (flowDepth > 0) {
+            flowDepth += flowDelta(pair);
+            if (flowDepth < 0) throw new SyntaxError('unmatched flow delimiter');
+            continue;
+        }
+        if (trimmed.startsWith('- ')) continue;
+        while (stack.at(-1).indent >= indent) stack.pop();
         const colon = pair.indexOf(':');
-        const rawVal = colon >= 1 ? pair.slice(colon + 1).trim() : '';
+        const rawVal = colon >= 1 ? stripAnchor(pair.slice(colon + 1).trim()) : '';
         if (/^[|>][+-]?\d*$/.test(rawVal)) {
             blockIndent = indent;
             continue;
@@ -96,17 +148,21 @@ function sceneFields(source) {
         const fields = add(stack.at(-1).fields, pair, stack.length);
         if (fields) stack.push({ indent, fields });
     }
+    if (flowDepth !== 0) throw new SyntaxError('incomplete flow collection');
     return root;
 }
 
-function textBinding(scene, scripts) {
+function textBinding(scene, { byCid, byName }) {
     const nodes = sceneFields(smallText(scene, 1024 * 1024));
-    if (nodes.get('format')?.replace(/^(['"])(.*)\1$/, '$2') !== 'tscene') return;
-    const root = nodes.get('.')?.get('name')?.replace(/^(['"])(.*)\1$/, '$2') ?? path.basename(scene, '.tscene');
+    if (unquote(nodes.get('format')) !== 'tscene') return;
+    if (nodes.has('$types') && !(nodes.get('$types') instanceof Map)) return;
+    const types = nodes.get('$types') instanceof Map ? nodes.get('$types') : null;
+    const root = unquote(nodes.get('.')?.get('name')) ?? path.basename(scene, '.tscene');
     function inactive(address) {
         let cur = address.replace(/^\+/, '');
         for (;;) {
-            if (/^false$/i.test((nodes.get(cur) ?? nodes.get('+' + cur))?.get('active'))) return true;
+            const active = (nodes.get(cur) ?? nodes.get('+' + cur))?.get('active');
+            if (isFalseOrUnresolved(active)) return true;
             const slash = cur.lastIndexOf('/');
             if (slash < 0) return false;
             cur = cur.slice(0, slash);
@@ -115,13 +171,31 @@ function textBinding(scene, scripts) {
     if (inactive('.')) return;
     let match;
     for (const [address, fields] of nodes) {
-        if (!(fields instanceof Map) || address.startsWith('$') || address.startsWith('-')) continue;
+        if (address.startsWith('$') || address.startsWith('-')) continue;
+        if (fields === MULTILINE_FLOW) return;
+        if (!(fields instanceof Map)) continue;
         const clean = address.replace(/^\+/, '');
         if (clean.length > 140) return;
         if (inactive(clean)) continue;
         for (const [key, properties] of fields) {
-            const script = scripts.get(key.replace(/^\+/, '').split('~')[0]);
-            if (!script || !(properties instanceof Map) || /^false$/i.test(properties.get('enabled'))) continue;
+            const typeKey = key.replace(/^\+/, '').split('~')[0];
+            let script;
+            if (types?.has(typeKey)) {
+                const pinned = unquote(types.get(typeKey));
+                if (!pinned || pinned.startsWith('*') || pinned.startsWith('&')) return;
+                script = byCid.get(pinned);
+                if (!script) {
+                    if (!pinned.startsWith('cc.') && (properties === MULTILINE_FLOW
+                        || (properties instanceof Map && !isFalseOrUnresolved(properties.get('enabled'))))) return;
+                    continue;
+                }
+            } else {
+                script = byCid.get(typeKey) ?? byName.get(typeKey);
+                if (script === AMBIGUOUS) return;
+            }
+            if (!script) continue;
+            if (!(properties instanceof Map)) return;
+            if (isFalseOrUnresolved(properties.get('enabled'))) continue;
             if (match) return;
             match = { script, location: address, root };
         }
@@ -136,7 +210,8 @@ function singleBinding(project) {
     if (lstatSync(assets).isSymbolicLink()) return;
     const folders = [assets];
     const scenes = [];
-    const scripts = new Map();
+    const byCid = new Map();
+    const byName = new Map();
     let found = 0;
     while (folders.length) {
         const directory = folders.pop();
@@ -148,31 +223,32 @@ function singleBinding(project) {
             } else if (entry.isFile() && entry.name.endsWith(extension)) {
                 scenes.push(filename);
                 if (scenes.length > 1) return;
-            } else if (text && entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) {
-                const source = smallText(filename, 1024 * 1024);
-                for (const [, , name] of source.matchAll(/(?:^|;)[ \t]*@(?:_decorator\.)?ccclass\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/gm)) {
-                    if (scripts.has(name)) return;
-                    scripts.set(name, filename);
-                }
-            } else if (!text && entry.isFile() && entry.name.endsWith('.ts.meta')) {
+            } else if (entry.isFile() && entry.name.endsWith('.ts.meta')) {
                 const script = filename.slice(0, -5);
                 if (!statIfPresent(script)?.isFile() || lstatSync(script).isSymbolicLink()) continue;
                 const meta = smallJson(filename, 16384);
                 if (meta?.importer !== 'typescript') continue;
                 for (const id of componentIds(meta.uuid)) {
-                    if (scripts.has(id)) return;
-                    scripts.set(id, script);
+                    if (byCid.has(id)) return;
+                    byCid.set(id, script);
+                }
+            } else if (text && entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) {
+                const source = smallText(filename, 1024 * 1024);
+                for (const [, , name] of source.matchAll(/(?:^|;)[ \t]*@(?:_decorator\.)?ccclass\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/gm)) {
+                    if (byName.has(name) && byName.get(name) !== filename) byName.set(name, AMBIGUOUS);
+                    else byName.set(name, filename);
                 }
             }
         }
     }
-    if (!scripts.size || scenes.length !== 1) return;
-    const match = text ? textBinding(scenes[0], scripts) : jsonBinding(scenes[0], scripts);
+    if ((!byCid.size && !byName.size) || scenes.length !== 1) return;
+    const match = text ? textBinding(scenes[0], { byCid, byName }) : jsonBinding(scenes[0], byCid);
     if (match) {
         const relative = filename => path.relative(project, filename).split(path.sep).join('/');
         const scenePath = relative(scenes[0]);
         const scriptPath = relative(match.script);
-        if (text && NAME.test(match.root) && [scenePath, scriptPath, match.location.replace(/^\+/, '')].every(value => PATH.test(value))) {
+        if (text && NAME.test(match.root) && PATH.test(scenePath) && PATH.test(scriptPath)
+            && validTextPath(match.location.replace(/^\+/, ''))) {
             return `场景 ${scenePath}（${match.root}）已挂载 ${scriptPath}，YAML 键 ${match.location}。`;
         }
         if (!text && [scenePath, scriptPath, match.location].every(value => PATH.test(value) && !value.includes('\n'))) {

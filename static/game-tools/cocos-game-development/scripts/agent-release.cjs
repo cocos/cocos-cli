@@ -147,6 +147,8 @@ function installed(project, allowLegacy = false) {
         || typeof data.version !== 'string' || !/^[a-zA-Z0-9.+-]{1,64}$/.test(data.version)
         || (data.formatConflicts !== undefined && (!Array.isArray(data.formatConflicts)
             || data.formatConflicts.some(entry => !validConflict(entry))))
+        || (data.preservedGuides !== undefined && (!Array.isArray(data.preservedGuides)
+            || data.preservedGuides.some(entry => !validConflict(entry))))
         || typeof data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(data.digest)) throw new Error('保留无法识别的 Agent 安装记录');
     return { ...data, sceneFormat: receiptSceneFormat(data), hash: sha(bytes) };
 }
@@ -162,11 +164,13 @@ function registerDistribution(base, project, write = base.writeFile) {
 
 // The accepted distribution is independent of per-file ownership. A retained
 // local edit must neither become a shipped file nor trigger the next prompt.
-function record(base, project, previous, { version, digest }, { pinkDocs, web, sceneFormat, formatConflicts }, write) {
+function record(base, project, previous, { version, digest }, { pinkDocs, web, sceneFormat, formatConflicts, preservedGuides }, write) {
     registerDistribution(base, project, write);
     const conflicts = dedupeConflicts(formatConflicts);
+    const preserved = dedupeConflicts(preservedGuides);
     const data = base.jsonBytes({ format: 1, version, digest, pinkDocs, web, sceneFormat,
-        formatConflicts: conflicts.length ? conflicts : undefined });
+        formatConflicts: conflicts.length ? conflicts : undefined,
+        preservedGuides: preserved.length ? preserved : undefined });
     const hash = sha(data);
     if (previous?.hash !== hash) {
         write(base.checkedPath(project, RECORD), data, 0o644, previous?.hash ?? null);

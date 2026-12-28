@@ -752,3 +752,230 @@ test('a managed web guide stays customized without transferring ownership on eit
     run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
     assert.equal(JSON.parse(read(release)).formatConflicts, undefined);
 });
+
+test('text -> json -> text -> json round-trip preserves customized guides and re-emits AGENT_FORMAT_CONFLICT on both JSON switches', t => {
+    const { cli, game, docs, release, update, run, startup } = fixture(t);
+    setFormat(game, 'text');
+    run(update, ['--confirm', notice(run(update))]);
+    const tsceneGuide = join(docs, 'references/tscene.md');
+    const cliGuide = join(docs, 'references/cli.md');
+    const webGuide = join(game, '.cocos-agent/web-playtest.md');
+    const customTscene = '# custom text tscene guide\n';
+    const customCli = '# custom text cli guide\n';
+    const customWeb = '# custom text web guide\n';
+    fs.writeFileSync(tsceneGuide, customTscene);
+    fs.writeFileSync(cliGuide, customCli);
+    fs.writeFileSync(webGuide, customWeb);
+    // Switch 1: text -> json
+    setFormat(game, 'json');
+    run(update, ['--confirm', notice(run(update))]);
+    const firstJson = JSON.parse(read(release));
+    assert.equal(firstJson.sceneFormat, 'json');
+    assert.deepEqual(firstJson.formatConflicts.map(e => e.file).sort(), [
+        '.cocos-agent/web-playtest.md',
+        'docs/game-agent/cocos-game-development/references/cli.md',
+        'docs/game-agent/cocos-game-development/references/tscene.md',
+    ]);
+    assert.match(startup(), /AGENT_FORMAT_CONFLICT/);
+    assert.equal(read(tsceneGuide), customTscene);
+    assert.equal(read(cliGuide), customCli);
+    assert.equal(read(webGuide), customWeb);
+    // Switch 2: json -> text (no conflict warning in text mode, bytes intact)
+    setFormat(game, 'text');
+    run(update, ['--confirm', notice(run(update))]);
+    const backText = JSON.parse(read(release));
+    assert.equal(backText.sceneFormat, 'text');
+    assert.equal(backText.formatConflicts, undefined);
+    assert.doesNotMatch(startup(), /AGENT_FORMAT_CONFLICT/);
+    assert.equal(read(tsceneGuide), customTscene);
+    assert.equal(read(cliGuide), customCli);
+    assert.equal(read(webGuide), customWeb);
+    // Switch 3: text -> json (must re-emit AGENT_FORMAT_CONFLICT for all 3, including retired tscene.md!)
+    setFormat(game, 'json');
+    run(update, ['--confirm', notice(run(update))]);
+    const secondJson = JSON.parse(read(release));
+    assert.equal(secondJson.sceneFormat, 'json');
+    assert.deepEqual(secondJson.formatConflicts.map(e => e.file).sort(), [
+        '.cocos-agent/web-playtest.md',
+        'docs/game-agent/cocos-game-development/references/cli.md',
+        'docs/game-agent/cocos-game-development/references/tscene.md',
+    ]);
+    assert.match(startup(), /AGENT_FORMAT_CONFLICT/);
+    assert.equal(read(tsceneGuide), customTscene);
+    assert.equal(read(cliGuide), customCli);
+    assert.equal(read(webGuide), customWeb);
+});
+
+test('pre-versioned projects preserve formatConflicts across setup/install and managedWeb syncs restored clean files', t => {
+    const { cli, game, docs, release, run } = fixture(t);
+    const webGuide = join(game, '.cocos-agent/web-playtest.md');
+    const cliGuide = join(docs, 'references/cli.md');
+    // Simulate a pre-versioned project (no agent-release.json, only skill/tools/web receipts).
+    fs.unlinkSync(release);
+    fs.writeFileSync(webGuide, '# custom json web guide\n');
+    fs.writeFileSync(cliGuide, '# custom json cli guide\n');
+    setFormat(game, 'text');
+    // Standalone install.cjs --upgrade must reject format switch on pre-versioned managedWeb project.
+    const blocked = run(join(cli, bundle, 'install.cjs'), [game, '--pink-docs', '--upgrade'], { reject: true });
+    assert.match(blocked, /切换场景格式需同时升级 Web 试玩/);
+    // Full setup.cjs --upgrade records formatConflicts for both web-playtest.md and cli.md.
+    run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
+    const afterUpgrade = JSON.parse(read(release));
+    assert.equal(afterUpgrade.sceneFormat, 'text');
+    assert.deepEqual(afterUpgrade.formatConflicts.map(e => e.file).sort(), [
+        '.cocos-agent/web-playtest.md',
+        'docs/game-agent/cocos-game-development/references/cli.md',
+    ]);
+    // Restoring cli.md (deleting custom file) and running install.cjs --upgrade clears cli.md while keeping web-playtest.md.
+    fs.unlinkSync(cliGuide);
+    run(join(cli, bundle, 'install.cjs'), [game, '--pink-docs', '--upgrade']);
+    const afterRestore = JSON.parse(read(release));
+    assert.deepEqual(afterRestore.formatConflicts.map(e => e.file), ['.cocos-agent/web-playtest.md']);
+});
+
+test('legacy 9d8446f8 notice transition issues a fresh format-specific ID and planReleaseUpdate records canonical digest', t => {
+    const { cli, game, release, update, run } = fixture(t);
+    const { release: calcRelease, installed } = require(join(cli, bundle, 'scripts/agent-release.cjs'));
+    const { planReleaseUpdate } = require(join(cli, bundle, 'install.cjs'));
+    const { DatabaseSync } = require('node:sqlite');
+    const { put, STATE_FILE } = require(join(cli, bundle, 'scripts/engine-state.cjs'));
+    const fingerprint = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
+
+    // Modify distribution so an update is available.
+    fs.appendFileSync(join(cli, knowledge, 'references/cli.md'), '\nupdate v2\n');
+    const root = fs.realpathSync.native(join(cli, bundle));
+    const origin = fingerprint(root);
+    const before = installed(game, true);
+    const legacyTarget = calcRelease(root); // whole-tree digest (no sceneFormat)
+    const canonicalTarget = calcRelease(root, 'json');
+    assert.notEqual(legacyTarget.digest, canonicalTarget.digest);
+    const legacyId = fingerprint([game, origin, before.digest, before.hash, legacyTarget]).slice(0, 16);
+
+    // Seed DB with legacy 9d8446f8 notice.
+    const db = new DatabaseSync(join(game, STATE_FILE));
+    try {
+        db.exec('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value BLOB NOT NULL)');
+        put(db, 'agent-update', { origin, id: legacyId });
+    } finally { db.close(); }
+
+    // Entry point 1: new CLI --confirm <legacyId> issues a fresh format-specific confirmation ID.
+    const transitioned = run(update, ['--confirm', legacyId]);
+    assert.match(transitioned, /旧版升级确认已切换/);
+    const freshId = notice(transitioned);
+    assert.notEqual(freshId, legacyId);
+    // Confirming the fresh ID upgrades cleanly and records the canonical format-specific digest.
+    assert.match(run(update, ['--confirm', freshId]), /AGENT_UPDATED/);
+    assert.equal(JSON.parse(read(release)).digest, canonicalTarget.digest);
+    assert.match(run(update), /AGENT_CURRENT/);
+
+    // Entry point 1 negative: if actual inputs change after legacy notice, legacyId must be rejected.
+    fs.appendFileSync(join(cli, knowledge, 'references/cli.md'), '\nupdate v3\n');
+    const beforeV3 = installed(game, true);
+    const staleLegacyTarget = calcRelease(root);
+    const staleLegacyId = fingerprint([game, origin, beforeV3.digest, beforeV3.hash, staleLegacyTarget]).slice(0, 16);
+    const db2 = new DatabaseSync(join(game, STATE_FILE));
+    try { put(db2, 'agent-update', { origin, id: staleLegacyId }); } finally { db2.close(); }
+    fs.appendFileSync(join(cli, knowledge, 'references/cli.md'), '\nchanged after notice\n');
+    assert.match(run(update, ['--confirm', staleLegacyId], { reject: true }), /升级确认与当前版本不符/);
+
+    // Entry point 2: older 9d8446f8 client calling planReleaseUpdate(game, before, wholeTreeTarget) without sceneFormat
+    // must record the canonical format-specific digest (not the whole-tree digest).
+    const beforeLegacyCall = installed(game, true);
+    const wholeTreeNow = calcRelease(root);
+    const canonicalNow = calcRelease(root, 'json');
+    assert.notEqual(wholeTreeNow.digest, canonicalNow.digest);
+    const apply = planReleaseUpdate(game, beforeLegacyCall, wholeTreeNow);
+    apply();
+    assert.equal(JSON.parse(read(release)).digest, canonicalNow.digest);
+    assert.match(run(update), /AGENT_CURRENT/);
+});
+
+test('agent-update returns AGENT_OLDER_CLI cleanly when distribution lacks variants/text on text switch', t => {
+    const { cli, game, update, run, check } = fixture(t);
+    fs.rmSync(join(cli, knowledge, 'variants'), { recursive: true, force: true });
+    setFormat(game, 'text');
+    const out = run(update);
+    assert.match(out, /^AGENT_OLDER_CLI /);
+    assert.doesNotMatch(out, /分发目录无效/);
+    const startupCheck = check();
+    assert.match(startupCheck, /AGENT_OLDER_CLI /);
+    assert.doesNotMatch(startupCheck, /AGENT_CHECK_UNAVAILABLE/);
+});
+
+test('conflicting .cocos-agent/web-playtest.md routes both request hook and client to matching docs guide or inline extension', t => {
+    const { cli, game, docs, tools, run } = fixture(t);
+    const webGuide = join(game, '.cocos-agent/web-playtest.md');
+    const customContent = '# my local json playtest notes\n';
+    fs.writeFileSync(webGuide, customContent);
+    setFormat(game, 'text');
+    run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
+    assert.equal(read(webGuide), customContent);
+    const hookInput = JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'guide-check', cwd: game, prompt: '添加按钮并试玩' });
+    const hookOut = JSON.parse(run(join(tools, 'web-playtest/web-request.cjs'), [], { input: hookInput }));
+    const ctx = hookOut.hookSpecificOutput.additionalContext;
+    assert.match(ctx, /docs\/game-agent\/cocos-game-development\/references\/web-playtest\.md/);
+    assert.match(ctx, /\.tscene/);
+    // Missing plan through client preflight also links matching docs guide.
+    const clientRes = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(tools, 'web-playtest/bench-preview.cjs')],
+        { cwd: game, encoding: 'utf8' });
+    assert.equal(clientRes.status, 2);
+    const missingPlan = JSON.parse(clientRes.stdout);
+    assert.match(missingPlan.diagnostic, /docs\/game-agent\/cocos-game-development\/references\/web-playtest\.md/);
+    assert.match(missingPlan.diagnostic, /\.tscene/);
+    // When docs guide is also missing/conflicting, state .tscene inline without recommending stale .cocos-agent/web-playtest.md.
+    fs.unlinkSync(join(docs, 'references/web-playtest.md'));
+    const hookOutInline = JSON.parse(run(join(tools, 'web-playtest/web-request.cjs'), [], { input: hookInput }));
+    assert.match(hookOutInline.hookSpecificOutput.additionalContext, /sceneFormat=text.*\.tscene/);
+    const clientInline = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(tools, 'web-playtest/bench-preview.cjs')],
+        { cwd: game, encoding: 'utf8' });
+    assert.match(JSON.parse(clientInline.stdout).diagnostic, /sceneFormat=text.*\.tscene/);
+    assert.equal(read(webGuide), customContent);
+});
+
+test('startup emits tscene.md EXAMPLE for text-scene even when a script is already mounted, while keeping suppression for first-playable-3d', t => {
+    const { cli, game, run, startup } = fixture(t);
+    setFormat(game, 'text');
+    run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
+    fs.writeFileSync(join(game, 'assets/Game.ts'), "@ccclass('PlayGame')\nexport class Game extends Component {}\n");
+    fs.writeFileSync(join(game, 'assets/Main.tscene'), 'format: tscene\n.: {name: Main}\nCanvas:\n  PlayGame: {}\n');
+    const textSceneCtx = startup('在 Main.tscene 添加节点');
+    assert.match(textSceneCtx, /SCENE .*Game\.ts/);
+    assert.match(textSceneCtx, /按需示例 .*tscene\.md/);
+    const first3dCtx = startup('做一个 3D 闯关游戏');
+    assert.match(first3dCtx, /SCENE .*Game\.ts/);
+    assert.doesNotMatch(first3dCtx, /按需示例 .*first-playable-3d\.md/);
+});
+
+test('setup rejects .scene-only standalone Web launcher when switching to text and does not let leftover managed client hijack --use-project-preview', t => {
+    const { cli, game, tools, run } = fixture(t);
+    const managed = join(tools, 'web-playtest/bench-preview.cjs');
+    const pin = join(game, '.cocos-agent/preview-client.sha256');
+    // Convert to standalone Web (no web-install.json) with a 9d8446f8-style .scene-only launcher containing cocos-engine-host-v2.
+    fs.unlinkSync(join(game, '.cocos-agent/web-install.json'));
+    const legacyLauncher = '// cocos-engine-host-v2\n// assets/*.scene only\n';
+    fs.writeFileSync(managed, legacyLauncher);
+    fs.writeFileSync(pin, createHash('sha256').update(legacyLauncher).digest('hex') + '\n');
+    setFormat(game, 'text');
+    const rejected = run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade'], { reject: true });
+    assert.match(rejected, /不支持 text 场景格式/);
+});
+
+test('setup --upgrade rejects typo sceneFormat="tex" before writing anything and preserves installed text guides and receipts', t => {
+    const { cli, game, docs, release, run } = fixture(t);
+    setFormat(game, 'text');
+    run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade']);
+    const skillReceipt = join(game, '.cocos-agent/skill-install.json');
+    const tsceneGuide = join(docs, 'references/tscene.md');
+    assert.equal(JSON.parse(read(release)).sceneFormat, 'text');
+    assert.ok(fs.existsSync(tsceneGuide));
+    const releaseBefore = read(release);
+    const skillBefore = read(skillReceipt);
+    const tsceneBefore = read(tsceneGuide);
+    setFormat(game, 'tex');
+    const err = run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade'], { reject: true });
+    assert.match(err, /cocos\.config\.json/);
+    assert.match(err, /"tex"/);
+    assert.equal(read(release), releaseBefore);
+    assert.equal(read(skillReceipt), skillBefore);
+    assert.equal(read(tsceneGuide), tsceneBefore);
+});

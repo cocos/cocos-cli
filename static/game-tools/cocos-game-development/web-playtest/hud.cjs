@@ -85,7 +85,16 @@ function runtime(action) {
 function renderer({nodePath, enabled, mesh}) {
     const cc = globalThis.cc || globalThis.cclegacy;
     let node = cc.director.getScene();
-    for (const part of nodePath.split('/')) node=node?.getChildByName(part);
+    for (const part of nodePath.split('/')) {
+        const match = /^(.+)~([1-9]\d*)$/.exec(part);
+        if (match) {
+            const target = Number(match[2]);
+            let seen = 0;
+            node = (node?.children || []).find(child => child?.name === match[1] && ++seen === target) ?? null;
+        } else {
+            node = node?.getChildByName(part);
+        }
+    }
     const target = mesh ? node?.getComponent('cc.MeshRenderer') :
         node?.getComponent('cc.Label') || node?.getComponent('cc.Sprite');
     if (!node?.activeInHierarchy || !target || (!enabled && !target.enabledInHierarchy)) {
@@ -197,4 +206,4 @@ async function inspect({game, reference, decoder, spec, output, report}) {
     }
 }
 
-module.exports={validate,inspect,inspectMeshes};
+module.exports={validate,inspect,inspectMeshes,renderer};

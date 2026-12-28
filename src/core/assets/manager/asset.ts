@@ -394,7 +394,6 @@ class AssetManager extends EventEmitter {
         }
         if (asset.source && isTsceneSource(asset.source)) {
             invalidateCompiledPrefabCache(asset.uuid);
-            return;
         }
         const alias = readLiveAssetAlias(asset).alias;
         if (!alias) {
@@ -410,7 +409,7 @@ class AssetManager extends EventEmitter {
         }
         for (const depSource of dependents) {
             const depAsset = assetsDb.path2asset?.get(depSource) ?? assetQuery.queryAsset(depSource);
-            if (depAsset?.uuid) {
+            if (depAsset?.uuid && depAsset.uuid !== asset.uuid) {
                 void assetsDb.reimport(depAsset.uuid).catch((error) => {
                     console.warn(`[tscene] Failed to reimport alias dependent ${depAsset.url}:`, error);
                 });

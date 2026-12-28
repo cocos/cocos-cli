@@ -106,10 +106,11 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
     const targets = [];
     const guide = '.cocos-agent/web-playtest.md';
     const switching = previousRelease && previousRelease.sceneFormat !== sceneFormat;
-    const priorGuideEntry = (previousRelease?.formatConflicts || [])
+    const priorGuideEntry = [...(previousRelease?.preservedGuides || []), ...(previousRelease?.formatConflicts || [])]
         .map(entry => typeof entry === 'string' ? { file: entry, hash: null, format: null } : entry)
         .find(entry => entry?.file === guide);
     let keepGuide = false;
+    let keepGuidePreserved = null;
     let keepGuideConflict = null;
     for (const [name, data] of Object.entries(generated)) {
         const destination = installer.checkedPath(project, name);
@@ -119,9 +120,10 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
             if (upgrade && name === guide && (oldReceipt || legacyFiles)) {
                 keepGuide = true;
                 const originFormat = priorGuideEntry?.format ?? previousRelease?.sceneFormat ?? 'json';
-                if (typeof current === 'string' && current !== 'occupied' && originFormat !== sceneFormat
+                if (typeof current === 'string' && current !== 'occupied'
                     && (switching || priorGuideEntry?.hash === null || current === priorGuideEntry?.hash)) {
-                    keepGuideConflict = { file: guide, hash: current, format: originFormat };
+                    keepGuidePreserved = { file: guide, hash: current, format: originFormat };
+                    if (originFormat !== sceneFormat) keepGuideConflict = keepGuidePreserved;
                 }
                 console.log(`保留本地修改或删除的文件：${destination}`);
                 continue;
@@ -144,6 +146,7 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
     function apply(changes) {
         const { write, remove } = changes;
         installer.install(project, upgrade, pinkDocs, changes, sceneFormat);
+        if (keepGuidePreserved) changes.preservedGuides?.push(keepGuidePreserved);
         if (keepGuideConflict) changes.formatConflicts?.push(keepGuideConflict);
         if (managed && oldReceipt === null && legacyFiles) {
             // Standalone recovery needs the baseline. Setup rolls the profile

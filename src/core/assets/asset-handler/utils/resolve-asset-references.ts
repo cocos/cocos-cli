@@ -4,7 +4,6 @@ import * as manager from '@cocos/asset-db/dist/libs/manager';
 import {
     candidateMainUrls,
     canonicalSubSelector,
-    DEFAULT_SUBASSET_IMPORTERS,
     isValidAlias,
     matchSubAsset,
     normalizeAssetUuid,
@@ -12,7 +11,6 @@ import {
     readRawMetaAlias,
 } from '../../../tscene/asset-index';
 import { addAliasSpelling, removeAliasSpelling } from '../../../tscene/alias';
-import { subAssetId } from '../../../tscene/common';
 import { isTextSceneFile } from '../../../tscene/format-registry';
 import { IMPORTER_TYPES } from '../../../tscene/importer-types';
 import {
@@ -55,6 +53,7 @@ interface LiveAliasIndex {
 }
 
 const metaAliasCache = new Map<string, { mtimeMs: number; alias?: string; invalidAlias?: string }>();
+const diskDirtyMetaFiles = new Set<string>();
 const urlIndexCache = new WeakMap<object, { size: number; byExactUrl: Map<string, any>; byLowerUrl: Map<string, any> }>();
 const uuidIndexCache = new WeakMap<object, { size: number; byLowerUuid: Map<string, any> }>();
 const aliasIndexCache = new WeakMap<object, LiveAliasIndex>();
@@ -100,7 +99,6 @@ function removeAssetFromAliasBucket(byAlias: Map<string, any | any[]>, alias: st
 
 function readInMemoryAssetAlias(asset: any): { alias?: string; invalidAlias?: string } {
     if (!asset) return {};
-    if (asset.meta?.importer === 'directory') return {};
     if (typeof asset.url === 'string' && !asset.url.startsWith('db://assets/')) return {};
     const metaFile = typeof asset.source === 'string' && asset.source.length > 0 ? `${asset.source}.meta` : undefined;
     if (metaFile) {
@@ -130,7 +128,10 @@ function hydrateAliasIndex(db: any): LiveAliasIndex {
         for (const asset of db.path2asset.values()) {
             if (!asset || seen.has(asset)) continue;
             seen.add(asset);
-            const info = readInMemoryAssetAlias(asset);
+            const metaFile = typeof asset.source === 'string' && asset.source.length > 0 ? `${asset.source}.meta` : undefined;
+            const info = metaFile && (diskDirtyMetaFiles.has(metaFile) || metaAliasCache.has(metaFile))
+                ? readLiveAssetAlias(asset)
+                : readInMemoryAssetAlias(asset);
             if (info.alias) {
                 addAssetToAliasBucket(index, info.alias, asset);
             }
@@ -153,7 +154,9 @@ export function syncLiveAliasIndex(db: any, asset: any, event: 'add' | 'change' 
     urlIndexCache.delete(db);
     uuidIndexCache.delete(db);
     if (asset.source) {
-        metaAliasCache.delete(`${asset.source}.meta`);
+        const metaFile = `${asset.source}.meta`;
+        metaAliasCache.delete(metaFile);
+        if (event === 'delete') diskDirtyMetaFiles.delete(metaFile);
     }
     const index = aliasIndexCache.get(db);
     if (!index) {
@@ -219,6 +222,7 @@ export function getReservedLiveAliases(db?: any): Set<string> {
 export function invalidateMetaAliasCache(metaFile?: string): void {
     liveAliasVersion++;
     if (metaFile) {
+        diskDirtyMetaFiles.add(metaFile);
         metaAliasCache.delete(metaFile);
         const sourcePath = metaFile.endsWith('.meta') ? metaFile.slice(0, -'.meta'.length) : undefined;
         for (const db of activeAliasDbs) {
@@ -232,7 +236,9 @@ export function invalidateMetaAliasCache(metaFile?: string): void {
             aliasIndexCache.delete(db);
         }
     } else {
-        metaAliasCache.clear();
+        for (const dirtyMeta of diskDirtyMetaFiles) {
+            metaAliasCache.delete(dirtyMeta);
+        }
         for (const db of activeAliasDbs) {
             aliasIndexCache.delete(db);
         }
@@ -312,7 +318,7 @@ export function readLiveAssetAlias(asset: any): { alias?: string; invalidAlias?:
     return { invalidAlias: String(raw.value) };
 }
 
-function collectSubAssets(mainAsset: any): SubAssetCandidate[] {
+export function collectSubAssets(mainAsset: any): SubAssetCandidate[] {
     const out: SubAssetCandidate[] = [];
     const seen = new Set<string>();
     const mainUrl: string = mainAsset.url;
@@ -550,25 +556,22 @@ export function createAssetDBLookup(): ReferenceLookup {
                     type: IMPORTER_TYPES[sub.importer] ?? null,
                 });
 
-                const byName = subs.find(s => s.subName === subSuffix);
-                if (byName) return mainCaseMismatch ? { status: 'case-mismatch', target: toTarget(byName), actualPath: byName.pathUrl } : { status: 'found', target: toTarget(byName) };
-                const byId = subs.find(s => s.subId === subSuffix);
-                if (byId) return mainCaseMismatch ? { status: 'case-mismatch', target: toTarget(byId), actualPath: `${mainUrl}@${byId.subId}` } : { status: 'found', target: toTarget(byId) };
-                const defaultImporter = DEFAULT_SUBASSET_IMPORTERS[subSuffix];
-                if (defaultImporter) {
-                    const unnamed = subs.filter(s => !s.subName && s.importer === defaultImporter);
-                    if (unnamed.length === 1) return mainCaseMismatch ? { status: 'case-mismatch', target: toTarget(unnamed[0]), actualPath: `${mainUrl}@${unnamed[0].subId}` } : { status: 'found', target: toTarget(unnamed[0]) };
-                    const byImp = subs.filter(s => s.importer === defaultImporter);
-                    if (byImp.length === 1) return mainCaseMismatch ? { status: 'case-mismatch', target: toTarget(byImp[0]), actualPath: byImp[0].pathUrl } : { status: 'found', target: toTarget(byImp[0]) };
+                const matched = matchSubAsset(subs, subSuffix);
+                if (matched) {
+                    const actualPath = matched.subId === subSuffix ? `${mainUrl}@${matched.subId}` : matched.pathUrl;
+                    return mainCaseMismatch
+                        ? { status: 'case-mismatch', target: toTarget(matched), actualPath }
+                        : { status: 'found', target: toTarget(matched) };
                 }
-                const derivedId = subSuffix.split('@').map(subAssetId).join('@');
-                const byDerived = subs.find(s => s.subId === derivedId);
-                if (byDerived) return mainCaseMismatch ? { status: 'case-mismatch', target: toTarget(byDerived), actualPath: byDerived.pathUrl } : { status: 'found', target: toTarget(byDerived) };
                 const lowerSuffix = subSuffix.toLowerCase();
-                const byLowerName = subs.find(s => s.subName?.toLowerCase() === lowerSuffix);
-                if (byLowerName) return { status: 'case-mismatch', target: toTarget(byLowerName), actualPath: byLowerName.pathUrl };
-                const byLowerId = subs.find(s => s.subId?.toLowerCase() === lowerSuffix);
-                if (byLowerId) return { status: 'case-mismatch', target: toTarget(byLowerId), actualPath: `${mainUrl}@${byLowerId.subId}` };
+                const byLowerId = subs.filter(s => s.subId?.toLowerCase() === lowerSuffix);
+                if (byLowerId.length === 1) {
+                    return { status: 'case-mismatch', target: toTarget(byLowerId[0]), actualPath: `${mainUrl}@${byLowerId[0].subId}` };
+                }
+                const byLowerName = subs.filter(s => s.subName?.toLowerCase() === lowerSuffix);
+                if (byLowerName.length === 1) {
+                    return { status: 'case-mismatch', target: toTarget(byLowerName[0]), actualPath: byLowerName[0].pathUrl };
+                }
                 return { status: 'subasset-missing', mainUrl, subPath: subSuffix, candidates: subs.map(s => s.pathUrl) };
             }
 

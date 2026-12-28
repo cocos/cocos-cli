@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { compressUUID } from '../../base/utils/uuid';
 import { MetadataProvider } from '../../metadata';
-import { validate } from '../validation';
+import { needsRuntimeResolution, validate, validateStrict } from '../validation';
 
 const enginePath = resolve(__dirname, '../../../../packages/engine');
 const original = '11111111-1111-4111-8111-111111111111';
@@ -136,17 +136,53 @@ describe('compressed $types bindings across script and metadata changes', () => 
         expectUnchanged(text);
     });
 
-    test('an open script roster never advertises or persists a provisional replacement', () => {
+    test('an open script roster never provisionally rebinds $types and escalates to runtime extraction', async () => {
         const text = readFileSync(scene, 'utf8');
-        writeScript(script, 'Foo', regenerated);
-        const dynamic = join(projectPath, 'assets/Dynamic.ts');
-        writeScript(dynamic, 'Dynamic', another);
-        writeFileSync(dynamic, readFileSync(dynamic, 'utf8').replace('const { ccclass } = _decorator;', 'const dec = _decorator.ccclass;').replace('@ccclass', '@dec'));
+        // Original.ts renames via an indirect decorator (rosterOpen: true), while New.ts reuses @ccclass('Foo').
+        writeFileSync(script, [
+            "import { _decorator, Component } from 'cc';",
+            'const dec = _decorator.ccclass;',
+            "@dec('Bar')",
+            'export class Bar extends Component {}',
+        ].join('\n'));
+        const reused = join(projectPath, 'assets/NewFoo.ts');
+        writeScript(reused, 'Foo', another);
         const result = check();
         expect(result.metadata.rosterOpen).toBe(true);
-        const warning = result.files[0].diagnostics.find(d => d.code === 'TYPE_UNKNOWN');
-        expect(warning).toMatchObject({ severity: 'warning', message: expect.stringContaining(', using ') });
-        expect(warning?.fixable).toBeFalsy();
+        expect(result.status).toBe('incomplete');
+        expect(result.files[0].componentCounts).toHaveProperty(oldCid, 1);
+        expect(result.files[0].componentCounts).not.toHaveProperty(compressUUID(another, false));
+        expect(result.files[0].diagnostics).toContainEqual(expect.objectContaining({
+            code: 'METADATA_INSUFFICIENT',
+            coverageReason: 'roster-open',
+        }));
+        expect(needsRuntimeResolution(result)).toBe(true);
         expectUnchanged(text);
+
+        // validateStrict escalates to runtime extraction and preserves origCid instead of hijacking to NewFoo.
+        const extract = jest.fn(async () => ({
+            userClasses: {
+                [oldCid]: {
+                    cid: oldCid,
+                    cidAliases: [],
+                    name: 'Bar',
+                    base: 'cc.Component',
+                    fields: {},
+                    source: { path: 'db://assets/Original.ts', uuid: original },
+                },
+            },
+            failedModules: [],
+        }));
+        const strict = await validateStrict(
+            { projectPath, enginePath, files: [scene], runtimeContext: {} as any },
+            extract as any,
+        );
+        expect(extract).toHaveBeenCalledTimes(1);
+        expect(strict.status).toBe('valid');
+        if (strict.status !== 'error') {
+            expect(strict.runtimeResolved).toBe(true);
+            expect(strict.files[0].componentCounts).toHaveProperty(oldCid, 1);
+            expect(strict.files[0].componentCounts).not.toHaveProperty(compressUUID(another, false));
+        }
     });
 });

@@ -17,9 +17,10 @@ import {
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { MetadataView } from '../metadata';
 import { acquireProjectConversionAccessSync, ProjectBackendError } from '../project-backend/ownership';
+import { editTextYamlAssetScalars } from './asset-paths';
 import { backfillAssetUuids } from './backfill';
 import { DiagnosticCode } from './codes';
-import type { JsonObject, SceneKind } from './common';
+import { splitAssetFragment, type JsonObject, type SceneKind } from './common';
 import { DecodeDiagnostic, tsceneToSceneJson } from './decode';
 import { ensureFormatDefaults } from './defaults';
 import { buildSceneTree } from './document';
@@ -233,11 +234,13 @@ type RewriteUrl = (url: string) => string | undefined;
 function createUrlRewriter(renames: readonly [string, string][], mainUrls?: ReadonlySet<string>): RewriteUrl {
     const replacements = new Map(renames);
     return url => {
+        const { path, fragment } = splitAssetFragment(url);
+        const suffixFrag = fragment !== undefined ? `#${fragment}` : '';
         // Match the longest real filename first. An '@' may belong to the name or start a sub-asset chain.
-        for (let end = url.length; end > 0; end = url.lastIndexOf('@', end - 1)) {
-            const main = url.slice(0, end);
+        for (let end = path.length; end > 0; end = path.lastIndexOf('@', end - 1)) {
+            const main = path.slice(0, end);
             const replacement = replacements.get(main);
-            if (replacement !== undefined) return replacement + url.slice(end);
+            if (replacement !== undefined) return replacement + path.slice(end) + suffixFrag;
             if (mainUrls?.has(main)) return;
         }
     };
@@ -560,6 +563,16 @@ function rewriteFileUrls(text: string, fileExt: string, rewrite: RewriteUrl | un
         return rewriteJsonStringUrls(text, rewrite);
     }
     if (lowerExt === TEXT_SCENE_EXT || lowerExt === TEXT_PREFAB_EXT) {
+        const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+        const body = text.slice(bom.length);
+        const edited = editTextYamlAssetScalars(body, occ => {
+            if (occ.scheme !== 'db' || body[occ.range.start] === '*') return undefined;
+            const next = rewrite(occ.value);
+            return next !== undefined && next !== occ.value ? next : undefined;
+        });
+        if (edited) {
+            return edited.edits.length > 0 ? bom + edited.text : text;
+        }
         const parts = text.split(/(\r?\n)/);
         let changed = false;
         for (let i = 0; i < parts.length; i += 2) {

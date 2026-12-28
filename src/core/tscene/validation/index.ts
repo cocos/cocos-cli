@@ -206,10 +206,10 @@ function fromCompiler(
     };
     const pointer = pointerAt(item.offset);
     // A repaired or unused $types entry has no unresolved component in the document.
-    if (item.code === DiagnosticCode.TYPE_UNKNOWN && item.severity === 'warning' && pointer?.startsWith('/$types/')) {
+    if (!metadata.info.rosterOpen && item.code === DiagnosticCode.TYPE_UNKNOWN && item.severity === 'warning' && pointer?.startsWith('/$types/')) {
         return diagnostic(DiagnosticCode.TYPE_UNKNOWN, message, displayFile, source, item.offset, pointer, {
             objectIndex: null, severity: 'warning', ...extra,
-            ...(!metadata.info.rosterOpen && item.message.includes(', using ') ? { fixable: true } : {}),
+            ...(item.message.includes(', using ') ? { fixable: true } : {}),
         });
     }
     if (item.code === DiagnosticCode.TYPE_UNKNOWN && (metadata.info.tier0Status !== 'ok' || metadata.info.rosterOpen)) {
@@ -354,7 +354,7 @@ export function applyJsonReferenceFixes(
     const parsed = parseJson(text);
     if (!parsed.ok) return { fixedText: text, fixes: [] };
     const json = parsed.document;
-    const resolved = resolveAssetReferences(json.value, createAssetIndexLookup(assets));
+    const resolved = resolveAssetReferences(json.value, createAssetIndexLookup(assets), { requirePinnedUuidForAlias: true });
     const fixable = resolved.diagnostics.filter(item => item.fix !== undefined);
     if (!fixable.length) return { fixedText: text, fixes: [] };
 

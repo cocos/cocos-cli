@@ -48,6 +48,8 @@ function assetGuidance(event, project) {
         if (!kinds.has(kind)) continue;
         if (text && (kind === '.scene' || kind === '.prefab')) {
             guidance.add('本工程使用文本格式，请改写对应的 .tscene/.tprefab，不要新增 JSON 场景或预制体。');
+        } else if (!text && (kind === '.tscene' || kind === '.tprefab')) {
+            guidance.add('本工程使用 JSON 格式，请改写对应的 .scene/.prefab，不要新增文本场景或预制体。');
         } else guidance.add(hint);
     }
     if (text && (kinds.has('.tscene') || kinds.has('.tprefab'))) {

@@ -55,9 +55,22 @@ interface RefreshReceipt {
 
 async function refreshWrittenAssets(projectPath: string, written: ReadonlySet<string>): Promise<RefreshReceipt> {
     if (!written.size) return { refreshStatus: 'not-needed' };
-    // Publish aliases before importing the prefabs and scenes that reference them.
-    const sources = [...new Set([...written].map(file => file.replace(/\.meta$/i, '')))]
-        .sort((a, b) => refreshTier(a) - refreshTier(b));
+    // Publish aliases (including .meta-only alias writes) before importing prefabs and scenes that reference them.
+    const sourceWritten = new Set<string>();
+    const sourceSet = new Set<string>();
+    for (const file of written) {
+        if (/\.meta$/i.test(file)) {
+            sourceSet.add(file.replace(/\.meta$/i, ''));
+        } else {
+            sourceWritten.add(file);
+            sourceSet.add(file);
+        }
+    }
+    const sources = [...sourceSet].sort((a, b) => {
+        const tierA = sourceWritten.has(a) ? refreshTier(a) : 0;
+        const tierB = sourceWritten.has(b) ? refreshTier(b) : 0;
+        return tierA - tierB;
+    });
     const failure = (source: string, error: unknown) => ({
         file: displayPath(projectPath, source),
         message: error instanceof Error ? error.message : String(error),
@@ -124,7 +137,7 @@ export function createTsceneMcpTools(
             title: 'Validate Text Scenes and Prefabs',
             description: 'Validate .tscene/.tprefab (and JSON scene/prefab/material/anim) files against live metadata and asset references. Use fix: true to allocate .meta aliases and anchor authoring references.',
             inputSchema: {
-                files: z.array(z.string()).optional().describe('Relative or absolute file paths to validate. Defaults to the whole project.'),
+                files: z.array(z.string()).min(1).optional().describe('Relative or absolute file paths to validate. Defaults to the whole project.'),
                 fix: z.boolean().optional().describe('Automatically allocate missing .meta aliases and fix canonical asset references.'),
                 strict: z.boolean().optional().describe('Prepare built-in class manifest and escalate to runtime resolution when needed.'),
             },
@@ -132,6 +145,16 @@ export function createTsceneMcpTools(
             handler: async (args) => {
                 const projectPath = getProjectPath();
                 const files = Array.isArray(args.files) ? (args.files as string[]) : undefined;
+                if (files && files.length === 0) {
+                    return {
+                        status: 'error',
+                        message: 'files must not be empty; omit files to validate the whole project',
+                        files: [],
+                        diagnostics: [],
+                        fixes: [],
+                        refreshStatus: 'not-needed',
+                    };
+                }
                 const fix = Boolean(args.fix);
                 const strict = Boolean(args.strict);
                 const enginePath = await resolveEnginePath(projectPath);

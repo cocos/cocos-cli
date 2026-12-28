@@ -31,13 +31,15 @@ const routesByTask = new Map([
 const textRoutes = new Map([
     ['custom-pipeline', routesByTask.get('custom-pipeline')],
     ['post-process', [
-        /(?<![a-z0-9_])(?:Bloom|Tone[ -]?Mapping|FXAA|FSR|MSAA|DOF|Color[ -]?Grading|BuiltinPipelineSettings)(?![a-z0-9_])/i,
+        /(?<![a-z0-9_])(?:Bloom|Tone[ -]?Mapping|FXAA|FSR|MSAA|DOF|Color[ -]?Grading|BuiltinPipelineSettings|post[ -]?process(?:ing)?)(?![a-z0-9_])/i,
         /后处理(?!链|\s*Pass|管线)|泛光|辉光|色调映射|景深|调色(?!板|盘)/i,
     ]],
     ...routesByTask,
     ['text-scene', [
         /\.t(?:scene|prefab)(?![a-z0-9_])/i,
-        /预制体|(?:场景|节点).{0,12}(?:添加|新增|放|挂载|修改|删除)|(?:添加|新增|放|挂载|修改|删除).{0,12}(?:场景|节点)/,
+        /预制体|(?:场景|节点).{0,12}(?:添加|新增|新建|创建|放|挂载|修改|删除)|(?:添加|新增|新建|创建|放|挂载|修改|删除).{0,12}(?:场景|节点)/,
+        /\b(?:add|create|new|edit|modify|update|delete|remove|mount|attach|place|put|instantiate|rename|move|wire|bind)\b.{0,24}\b(?:scenes?|prefabs?|nodes?(?!\.js\b))\b/i,
+        /\b(?:scenes?|prefabs?|nodes?(?!\.js\b))\b.{0,24}\b(?:add|create|edit|modify|update|delete|remove|mount|attach|instantiate|rename)\b/i,
     ]],
 ]);
 
@@ -110,7 +112,7 @@ function handle(event, project) {
             if (names.length) parts.push('当前声明 ' + names.join('、'));
         } else parts.push(...api.map(line => line.slice(0, 165)));
         parts.push(...rows.filter(line => line.startsWith('VERIFY ')).map(line => line.slice(0, 165)));
-        if (!scene) {
+        if (!scene || task === 'text-scene') {
             const example = rows.find(line => line.startsWith('EXAMPLE '))?.slice(8);
             const local = example && isAbsolute(example) && relative(project, example);
             if (local && !isAbsolute(local) && local !== '..' && !local.startsWith('..' + sep)) {

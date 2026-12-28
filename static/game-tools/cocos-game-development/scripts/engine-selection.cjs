@@ -204,6 +204,7 @@ function projectEngineConfig(project) {
 
 // Mirror core/tscene/format-registry. The legacy root config is pending migration.
 function projectSceneFormat(project, { strict = false } = {}) {
+    let invalid;
     for (const name of ['settings/cocos.config.json', 'settings/v2/packages/project.json']) {
         let config;
         const file = path.join(project, name);
@@ -214,7 +215,13 @@ function projectSceneFormat(project, { strict = false } = {}) {
         }
         for (const mode of [config?.sceneFormat, config?.project?.sceneFormat]) {
             if (mode === 'text' || mode === 'json') return mode;
+            if (strict && !invalid && mode !== undefined && mode !== null && mode !== '') {
+                invalid = { file, mode };
+            }
         }
+    }
+    if (strict && invalid) {
+        throw new Error(`无效的场景格式配置 ${invalid.file}：sceneFormat=${JSON.stringify(invalid.mode)}（仅支持 "json" 或 "text"）。`);
     }
     return 'json';
 }

@@ -149,10 +149,23 @@ function taskFor(project, task) {
 function guide(project, example, text) {
     if (!example.startsWith('references/')) return path.join(__dirname, '..', example);
     const format = text ? 'text' : 'json';
-    const skill = path.join(project, '.cocos-agent/skill-install.json');
-    const receipt = installed(project) ?? (statIfPresent(skill)?.isFile() ? readJson(skill) : null);
-    if (!receipt || receiptSceneFormat(receipt) === format) {
-        const locations = ['docs/game-agent/cocos-game-development', '.agents/skills/cocos-game-development'];
+    const locations = ['docs/game-agent/cocos-game-development', '.agents/skills/cocos-game-development'];
+    let receipt = null;
+    let receiptFormat = null;
+    let receiptValid = true;
+    try {
+        const skill = path.join(project, '.cocos-agent/skill-install.json');
+        receipt = installed(project) ?? (statIfPresent(skill)?.isFile() ? readJson(skill) : null);
+        if (!receipt) {
+            const legacyRoot = locations.find(root =>
+                statIfPresent(path.join(project, root, '.cocos-game-development-install.json'))?.isFile());
+            if (legacyRoot) receipt = { layout: legacyRoot, sceneFormat: 'json' };
+        }
+        if (receipt) receiptFormat = receiptSceneFormat(receipt);
+    } catch {
+        receiptValid = false;
+    }
+    if (receiptValid && (!receipt || receiptFormat === format)) {
         const layout = receipt?.layout ?? (receipt && locations[receipt.pinkDocs ? 0 : 1]);
         const conflictFiles = conflictNames(receipt?.formatConflicts);
         for (const root of locations) {

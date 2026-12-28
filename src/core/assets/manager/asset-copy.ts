@@ -16,9 +16,9 @@ import { allocateFreshCopyAlias, isValidAlias, parseAssetAliasRef, readMetaAlias
 import {
     hashImportFile, importRoots, ImportTargetChangedError, installImport, inventory, validImportPath, within, type ImportInventory,
 } from './import-transaction';
-import { fragmentUuid, splitAssetFragment } from '../../tscene/common';
-import { parseYamlSubset } from '../../tscene/yaml-subset';
-import { editTsceneAssets, normalizeTsceneText, remapTsceneClassIds, remapTsceneUuidValues, textYamlAssetOccurrences } from '../../tscene/asset-paths';
+import { assetFragment, fragmentUuid, splitAssetFragment } from '../../tscene/common';
+import { parseYamlSubset, scalarText, type Range, type YValue } from '../../tscene/yaml-subset';
+import { editTsceneAssets, normalizeTsceneText, remapTsceneClassIds, remapTsceneUuidValues, spliceText, textYamlAssetOccurrences } from '../../tscene/asset-paths';
 import { findConflictingSibling, isTextSceneFile, resolveFreshProjectFormatMode, sceneKindOfAny } from '../../tscene/format-registry';
 import { getReservedLiveAliases } from '../asset-handler/utils/resolve-asset-references';
 import assetDBManager from './asset-db';
@@ -114,16 +114,38 @@ function replaceMappedUuids(value: unknown, uuidMap: Map<string, string>): unkno
 }
 
 /** Return undefined only for invalid JSON, so unchanged JSON is never scanned as opaque data. */
-function replaceMappedJsonStrings(content: string, uuidMap: Map<string, string>): string | undefined {
+function replaceMappedJsonStrings(
+    content: string,
+    uuidMap: Map<string, string>,
+    remapPath?: (value: string) => string | undefined,
+): string | undefined {
     try {
         JSON.parse(content);
     } catch {
         return;
     }
 
+    let lastPathKeyEnd = -1;
     // One pass prevents an overwrite mapping A -> B -> C from cascading.
-    return content.replace(/"(?:[^"\\]|\\.)*"/g, token => {
-        const mapped = mappedUuid(JSON.parse(token), uuidMap);
+    return content.replace(/"(?:[^"\\]|\\.)*"/g, (token, offset: number) => {
+        const end = offset + token.length;
+        const decoded = JSON.parse(token) as string;
+        let next = end;
+        while (next < content.length && (content[next] === ' ' || content[next] === '\t' || content[next] === '\r' || content[next] === '\n')) {
+            next++;
+        }
+        if (content[next] === ':') {
+            lastPathKeyEnd = decoded === '__path__' ? end : -1;
+            const mappedKey = mappedUuid(decoded, uuidMap);
+            return mappedKey === undefined ? token : JSON.stringify(mappedKey);
+        }
+        const isPathValue = lastPathKeyEnd >= 0 && /^\s*:\s*$/.test(content.slice(lastPathKeyEnd, offset));
+        lastPathKeyEnd = -1;
+        if (isPathValue && remapPath) {
+            const remapped = remapPath(decoded);
+            if (remapped !== undefined) return JSON.stringify(remapped);
+        }
+        const mapped = mappedUuid(decoded, uuidMap);
         return mapped === undefined ? token : JSON.stringify(mapped);
     });
 }
@@ -247,11 +269,189 @@ function toDbAssetsUrl(filePath: string, assetsRoot: string | undefined): string
     return `db://assets/${basename(filePath)}`;
 }
 
+const FULL_HEX_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const COMPRESSED_UUID_RE = /^[0-9a-zA-Z+/]{22,23}$/;
+
+const ASSET_MAPPING_ROLES: Record<string, 'path' | 'uuid' | 'type'> = {
+    __path__: 'path', url: 'path', path: 'path',
+    __uuid__: 'uuid', uuid: 'uuid',
+    __expectedType__: 'type', type: 'type',
+};
+
+interface TextYamlMappingUuidOccurrence {
+    range: Range;
+    value: string;
+    flow: boolean;
+    hasPath: boolean;
+}
+
+function canonicalUuid(uuid: string): string {
+    const at = uuid.indexOf('@');
+    const main = at < 0 ? uuid : uuid.slice(0, at);
+    const suffix = at < 0 ? '' : uuid.slice(at);
+    if (FULL_HEX_UUID_RE.test(main)) {
+        return main.toLowerCase() + suffix;
+    }
+    if (COMPRESSED_UUID_RE.test(main)) {
+        const expanded = utils.UUID.decompressUUID(main);
+        if (FULL_HEX_UUID_RE.test(expanded)) {
+            return expanded.toLowerCase() + suffix;
+        }
+    }
+    return uuid;
+}
+
+function isValidUuidRefString(raw: string): boolean {
+    const at = raw.indexOf('@');
+    const main = at < 0 ? raw : raw.slice(0, at);
+    if (FULL_HEX_UUID_RE.test(main)) return true;
+    if (COMPRESSED_UUID_RE.test(main)) {
+        return FULL_HEX_UUID_RE.test(utils.UUID.decompressUUID(main));
+    }
+    return false;
+}
+
+function textYamlMappingUuidOccurrences(text: string): TextYamlMappingUuidOccurrence[] | undefined {
+    const parsed = parseYamlSubset(text);
+    if (!parsed.ok) return undefined;
+    const out: TextYamlMappingUuidOccurrence[] = [];
+
+    const visit = (node: YValue, flow: boolean, containerAliasRange?: Range) => {
+        if (node.kind === 'scalar') return;
+        const isContainerAlias = text[node.range.start] === '*';
+        const nextAliasRange = containerAliasRange ?? (isContainerAlias ? node.range : undefined);
+        const inner = flow || text[node.range.start] === '{' || text[node.range.start] === '[';
+        if (node.kind === 'seq') {
+            for (const item of node.items) visit(item, inner, nextAliasRange);
+            return;
+        }
+        if (
+            node.entries.length > 0
+            && node.entries.every(
+                entry => Object.prototype.hasOwnProperty.call(ASSET_MAPPING_ROLES, entry.key)
+                    && entry.value.kind === 'scalar'
+                    && typeof entry.value.value === 'string',
+            )
+        ) {
+            const seenRoles = new Set<string>();
+            let uniqueRoles = true;
+            for (const entry of node.entries) {
+                const role = ASSET_MAPPING_ROLES[entry.key];
+                if (seenRoles.has(role)) {
+                    uniqueRoles = false;
+                    break;
+                }
+                seenRoles.add(role);
+            }
+            if (uniqueRoles) {
+                const uuidEntry = node.entries.find(entry => ASSET_MAPPING_ROLES[entry.key] === 'uuid');
+                const pathEntry = node.entries.find(entry => ASSET_MAPPING_ROLES[entry.key] === 'path');
+                const pathOk = !pathEntry || (
+                    pathEntry.value.kind === 'scalar'
+                    && typeof pathEntry.value.value === 'string'
+                    && (pathEntry.value.value.startsWith('db://') || pathEntry.value.value.startsWith('asset://'))
+                );
+                if (
+                    pathOk
+                    && uuidEntry
+                    && uuidEntry.value.kind === 'scalar'
+                    && typeof uuidEntry.value.value === 'string'
+                    && isValidUuidRefString(uuidEntry.value.value)
+                ) {
+                    const r = uuidEntry.value.range;
+                    const insideAlias = nextAliasRange
+                        && r.start === nextAliasRange.start
+                        && r.end === nextAliasRange.end;
+                    if (!insideAlias) {
+                        out.push({
+                            range: r,
+                            value: uuidEntry.value.value,
+                            flow: inner,
+                            hasPath: Boolean(pathEntry),
+                        });
+                    }
+                    return;
+                }
+            }
+        }
+        for (const entry of node.entries) {
+            if (entry.key === '$raw' || entry.key === '$types') continue;
+            visit(entry.value, inner, nextAliasRange);
+        }
+    };
+
+    visit(parsed.value, false);
+    return out;
+}
+
+function remapTsceneMappingUuids(
+    text: string,
+    map: (uuid: string) => string | undefined,
+): { text: string; count: number } | undefined {
+    const occs = textYamlMappingUuidOccurrences(text);
+    if (!occs) return undefined;
+    const changes: { start: number; end: number; text: string }[] = [];
+    for (const occ of occs) {
+        if (text[occ.range.start] === '*') continue;
+        const next = map(occ.value);
+        if (next === undefined || next === occ.value) continue;
+        let end = occ.range.end;
+        while (end > occ.range.start && (text[end - 1] === '\n' || text[end - 1] === '\r')) end--;
+        const formatted = scalarText(next, occ.flow);
+        if (text.slice(occ.range.start, end) === formatted) continue;
+        changes.push({ start: occ.range.start, end, text: formatted });
+    }
+    if (!changes.length) return { text, count: 0 };
+    return { text: spliceText(text, changes), count: changes.length };
+}
+
+function buildCidMap(uuidMap: ReadonlyMap<string, string>): Map<string, string> {
+    const cidMap = new Map<string, string>();
+    for (const [from, to] of uuidMap) {
+        if (from === to) continue;
+        const root = !from.includes('@') && !to.includes('@');
+        if (!root) continue;
+        cidMap.set(from, to);
+        for (const min of [false, true]) {
+            const compressed = compressAssetUuid(from, min);
+            const replacement = compressAssetUuid(to, min);
+            if (compressed === from || compressed === replacement) continue;
+            cidMap.set(compressed, replacement);
+        }
+    }
+    return cidMap;
+}
+
+function buildJsonUuidMap(uuidMap: ReadonlyMap<string, string>): Map<string, string> {
+    const jsonMap = new Map(uuidMap);
+    for (const [from, to] of uuidMap) {
+        if (from === to) continue;
+        for (const min of [false, true]) {
+            const compressed = compressAssetUuid(from, min);
+            const replacement = compressAssetUuid(to, min);
+            if (compressed === from || compressed === replacement) continue;
+            jsonMap.set(compressed, replacement);
+        }
+    }
+    return jsonMap;
+}
+
+function readExistingMetaAlias(assetPath: string): string | undefined {
+    const metaPath = `${assetPath}.meta`;
+    if (!existsSync(metaPath)) return undefined;
+    try {
+        return readMetaAlias(JSON.parse(readFileSync(metaPath, 'utf8')));
+    } catch {
+        return undefined;
+    }
+}
+
 function replaceMappedTsceneContent(
     content: string,
     uuidMap: Map<string, string>,
     aliasMap: Map<string, string>,
     paths?: Map<string, string>,
+    knownFiles?: ReadonlySet<string>,
 ): string | null {
     let working = content;
     let changed = false;
@@ -259,7 +459,7 @@ function replaceMappedTsceneContent(
     if (aliasMap.size > 0 || paths) {
         const edited = editTsceneAssets(working, (assetPath, uuid) => {
             if (paths && assetPath.startsWith('db://assets/')) {
-                const ref = selectedPath(assetPath, paths);
+                const ref = selectedPath(assetPath, paths, knownFiles);
                 if (!ref) return;
                 return { path: 'db://assets/' + ref.target + ref.suffix, uuid: uuid && mappedUuid(uuid, uuidMap) };
             }
@@ -277,7 +477,7 @@ function replaceMappedTsceneContent(
     }
 
     if (uuidMap.size > 0) {
-        const remapped = remapTsceneUuidValues(working, uuid => paths ? mappedUuid(uuid, uuidMap) : uuidMap.get(uuid));
+        const remapped = remapTsceneUuidValues(working, uuid => mappedUuid(uuid, uuidMap));
         if (remapped && remapped.count > 0) {
             working = remapped.text;
             changed = true;
@@ -291,7 +491,9 @@ async function collectAssetContentCopyEntries(
     source: string,
     metaPaths: string[],
     uuidMap: Map<string, string>,
+    jsonMap: Map<string, string>,
     aliasMap: Map<string, string>,
+    cidMap: ReadonlyMap<string, string>,
 ): Promise<AssetContentCopyEntry[]> {
     const entries: AssetContentCopyEntry[] = [];
     for (const metaPath of metaPaths) {
@@ -306,9 +508,27 @@ async function collectAssetContentCopyEntries(
 
         const content = await readPath(assetPath, 'utf8');
         const text = typeof content === 'string' ? content : content.toString('utf8');
-        const rewritten = isText
-            ? replaceMappedTsceneContent(text, uuidMap, aliasMap)
-            : replaceMappedJsonStrings(text, uuidMap);
+        let rewritten: string | null | undefined;
+        if (isText) {
+            const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+            const body = text.slice(bom.length);
+            let working = replaceMappedTsceneContent(body, uuidMap, aliasMap) ?? body;
+            if (uuidMap.size > 0) {
+                const mappingRewritten = remapTsceneMappingUuids(working, uuid => mappedUuid(uuid, uuidMap));
+                if (mappingRewritten && mappingRewritten.count > 0) {
+                    working = mappingRewritten.text;
+                }
+            }
+            if (cidMap.size > 0) {
+                const cidRewritten = remapTsceneClassIds(working, cidMap);
+                if (cidRewritten && cidRewritten.count > 0) {
+                    working = cidRewritten.text;
+                }
+            }
+            rewritten = working !== body ? bom + working : null;
+        } else {
+            rewritten = replaceMappedJsonStrings(text, jsonMap);
+        }
         if (rewritten == null || rewritten === text) {
             continue;
         }
@@ -381,13 +601,21 @@ export async function copyAssetSource(
         const cloned = replaceMappedUuids(entry.meta, uuidMap) as JsonRecord;
         const oldAlias = readMetaAlias(entry.meta);
         stripMetaAlias(cloned);
-        if (hasCopiedTextScenes && oldAlias && isValidAlias(oldAlias) && typeof cloned.uuid === 'string') {
-            const targetAssetPath = entry.relativePath === null
-                ? target
-                : join(target, entry.relativePath.slice(0, -'.meta'.length));
-            const targetUrl = toDbAssetsUrl(targetAssetPath, assetsRoot);
-            const importer = typeof cloned.importer === 'string' ? cloned.importer : '';
-            if (importer !== 'directory' && importer !== 'typescript' && importer !== 'javascript') {
+        const targetAssetPath = entry.relativePath === null
+            ? target
+            : join(target, entry.relativePath.slice(0, -'.meta'.length));
+        const importer = typeof cloned.importer === 'string' ? cloned.importer : '';
+        const eligibleAlias = importer !== 'directory' && importer !== 'typescript' && importer !== 'javascript';
+        const existingTargetAlias = options?.overwrite && eligibleAlias ? readExistingMetaAlias(targetAssetPath) : undefined;
+        if (eligibleAlias && typeof cloned.uuid === 'string') {
+            if (existingTargetAlias) {
+                reservedLower.add(existingTargetAlias.toLowerCase());
+                setMetaAlias(cloned, existingTargetAlias);
+                if (oldAlias && isValidAlias(oldAlias)) {
+                    aliasMap.set(oldAlias, existingTargetAlias);
+                }
+            } else if (hasCopiedTextScenes && oldAlias && isValidAlias(oldAlias)) {
+                const targetUrl = toDbAssetsUrl(targetAssetPath, assetsRoot);
                 const freshAlias = allocateFreshCopyAlias(targetUrl, cloned.uuid, cand => reservedLower.has(cand.toLowerCase()));
                 reservedLower.add(freshAlias.toLowerCase());
                 setMetaAlias(cloned, freshAlias);
@@ -399,7 +627,9 @@ export async function copyAssetSource(
             content: `${JSON.stringify(cloned, null, 2)}\n`,
         };
     });
-    const rewrittenAssets = await collectAssetContentCopyEntries(source, metaPaths, uuidMap, aliasMap);
+    const jsonMap = buildJsonUuidMap(uuidMap);
+    const cidMap = hasCopiedTextScenes ? buildCidMap(uuidMap) : new Map<string, string>();
+    const rewrittenAssets = await collectAssetContentCopyEntries(source, metaPaths, uuidMap, jsonMap, aliasMap, cidMap);
 
     const transactionId = utils.UUID.generate(false);
     const targetDirectory = dirname(target);
@@ -597,26 +827,42 @@ function registerImportPlan(apply: AssetImportRemapPlan['apply']): string {
     return token;
 }
 
-function selectedPath<T>(url: string, paths: ReadonlyMap<string, T>) {
+function selectedPath<T>(url: string, paths: ReadonlyMap<string, T>, knownFiles?: ReadonlySet<string>) {
     const path = url.slice('db://assets/'.length);
-    // A filename may itself contain '@'. Try the longest actual path first.
+    // A filename may itself contain '@', and sub-assets may use '@' or '/'.
+    // Try the longest actual path first, stopping if an unselected known file matches.
     let source = path;
     while (source) {
         const target = paths.get(source);
-        if (target) return { source, target, suffix: path.slice(source.length) };
-        const at = source.lastIndexOf('@');
-        if (at < 0) break;
-        source = source.slice(0, at);
+        if (target !== undefined && (source === path || !knownFiles || knownFiles.has(source))) {
+            return { source, target, suffix: path.slice(source.length) };
+        }
+        if (knownFiles?.has(source)) return undefined;
+        const sep = Math.max(source.lastIndexOf('@'), source.lastIndexOf('/'));
+        if (sep <= 0) break;
+        source = source.slice(0, sep);
     }
 }
 
 function mappedUuid(uuid: string, map: Map<string, string>): string | undefined {
     const exact = map.get(uuid);
     if (exact) return exact;
-    const at = uuid.indexOf('@');
-    if (at < 0) return;
-    const mapped = map.get(uuid.slice(0, at));
-    return mapped && mapped + uuid.slice(at);
+    const rawAt = uuid.indexOf('@');
+    if (rawAt > 0) {
+        const rawMapped = map.get(uuid.slice(0, rawAt));
+        if (rawMapped) return rawMapped + uuid.slice(rawAt);
+    }
+    const norm = canonicalUuid(uuid);
+    if (norm !== uuid) {
+        const normExact = map.get(norm);
+        if (normExact) return normExact;
+        const at = norm.indexOf('@');
+        if (at > 0) {
+            const mapped = map.get(norm.slice(0, at));
+            if (mapped) return mapped + norm.slice(at);
+        }
+    }
+    return undefined;
 }
 
 function compressAssetUuid(uuid: string, min: boolean): string {
@@ -843,6 +1089,37 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
         }
     }
 
+    const sourceFiles = new Set<string>();
+    for (const [path, kind] of source.entries) {
+        if (kind === 'file') sourceFiles.add(path);
+    }
+
+    const selectedSourceAliasesLower = new Set<string>();
+    for (const from of selected.keys()) {
+        const meta = metas.get(from);
+        const alias = meta ? assetAlias(from, meta, source) : undefined;
+        if (alias) selectedSourceAliasesLower.add(alias.toLowerCase());
+    }
+
+    // Reserve aliases referenced by selected text scenes/prefabs that are owned by unselected source assets
+    // (or external to the selection), so fresh replacement aliases never hijack external references.
+    for (const from of selected.keys()) {
+        if (source.entries.get(from) !== 'file' || !isTextSceneFile(from)) continue;
+        const bytes = source.payloads.get(from);
+        if (!bytes) continue;
+        const text = bytes.toString('utf8');
+        const body = text.startsWith('\uFEFF') ? text.slice(1) : text;
+        for (const { value, scheme } of textYamlAssetOccurrences(body) ?? []) {
+            if (scheme !== 'asset') continue;
+            const parsedAlias = parseAssetAliasRef(value);
+            if (!parsedAlias?.valid) continue;
+            const owner = aliasOwners.get(parsedAlias.alias);
+            if (owner && selected.has(owner)) continue;
+            if (!owner && selectedSourceAliasesLower.has(parsedAlias.alias.toLowerCase())) continue;
+            reservedLower.add(parsedAlias.alias.toLowerCase());
+        }
+    }
+
     // Allocate every identity before interpreting any payload, including cyclic references.
     for (const [from, to] of selected) {
         const meta = metas.get(from);
@@ -947,9 +1224,10 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
                     targetUuid = targetAliasUuids.get(alias);
                 }
             } else if (scheme === 'uuid') {
-                const uuid = value.slice('uuid://'.length);
+                const rawUuid = value.slice('uuid://'.length);
+                const uuid = canonicalUuid(rawUuid);
                 const [main] = uuid.split('@', 1);
-                internal = !!mappedUuid(uuid, uuidMap);
+                internal = !!mappedUuid(rawUuid, uuidMap);
                 const ambiguousUuid = ambiguous.has(uuid) || ambiguous.has(main);
                 uncertain = internal && ambiguousUuid;
                 if (!internal) {
@@ -958,7 +1236,7 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
                 }
             } else if (value.startsWith('db://assets/')) {
                 const { path, fragment } = splitAssetFragment(value);
-                const ref = selectedPath(path, selected);
+                const ref = selectedPath(path, selected, sourceFiles);
                 internal = !!ref;
                 if (fragment) {
                     const uuid = fragmentUuid(path, fragment);
@@ -967,7 +1245,7 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
                     uncertain = internal ? owner !== ref!.source || !uuid || ambiguous.has(uuid) : !!owner && selected.has(owner);
                 }
                 if (!internal) {
-                    const asset = selectedPath(path, source.entries);
+                    const asset = selectedPath(path, source.entries, sourceFiles);
                     if (asset?.target === 'file') sourceOwner = asset.source;
                     targetUuid = sourceOwner ? targetPathUuids.get(sourceOwner.toLowerCase())
                         : selectedPath(path.toLowerCase(), targetPathUuids)?.target;
@@ -985,8 +1263,25 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
                 externalRefs.push(external);
             }
         }
+        for (const { value: rawUuid, hasPath } of textYamlMappingUuidOccurrences(body) ?? []) {
+            const uuid = canonicalUuid(rawUuid);
+            const [main] = uuid.split('@', 1);
+            const internal = !!mappedUuid(rawUuid, uuidMap);
+            const ambiguousUuid = ambiguous.has(uuid) || ambiguous.has(main);
+            if (internal && ambiguousUuid) {
+                report('AMBIGUOUS_REFERENCE', to, 'Conflicting reference uuid://' + rawUuid);
+            } else if (!internal && !hasPath) {
+                const external: AssetImportExternalRef = { target: to, ref: 'uuid://' + rawUuid };
+                const sourceOwner = !ambiguousUuid ? (owners.get(uuid) ?? owners.get(main)) : undefined;
+                if (sourceOwner && !selected.has(sourceOwner) && source.entries.get(sourceOwner) === 'file') {
+                    external.sourceOwner = sourceOwner;
+                }
+                external.sourceUuid = main;
+                externalRefs.push(external);
+            }
+        }
         const expanded = parsed.anchored ? normalizeTsceneText(body)!.text : body;
-        const rewritten = replaceMappedTsceneContent(expanded, uuidMap, aliasMap, selected);
+        const rewritten = replaceMappedTsceneContent(expanded, uuidMap, aliasMap, selected, sourceFiles);
         let afterAssets = rewritten ?? body;
         if (rewritten !== null && parsed.anchored) {
             // Project changed asset scalars before editing class identifiers at the original YAML sites.
@@ -998,12 +1293,46 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
             }
             afterAssets = projected;
         }
-        const cidRewritten = remapTsceneClassIds(afterAssets, cidMap);
+        const mappingRewritten = remapTsceneMappingUuids(afterAssets, uuid => mappedUuid(uuid, uuidMap));
+        if (mappingRewritten === undefined) {
+            report('INVALID_TEXT', to, 'Cannot remap asset mapping references');
+            return;
+        }
+        const afterMapping = mappingRewritten.text;
+        const cidRewritten = remapTsceneClassIds(afterMapping, cidMap);
         if (cidRewritten === undefined) {
             report('INVALID_TEXT', to, 'Cannot remap class identifiers');
             return;
         }
-        return afterAssets !== body || cidRewritten.count > 0 ? bom + cidRewritten.text : null;
+        return cidRewritten.text !== body ? bom + cidRewritten.text : null;
+    }
+
+    function remapJsonPath(value: string): string | undefined {
+        if (value.startsWith('db://assets/')) {
+            const { path, fragment } = splitAssetFragment(value);
+            const ref = selectedPath(path, selected, sourceFiles);
+            if (!ref) return undefined;
+            const nextPath = 'db://assets/' + ref.target + ref.suffix;
+            if (fragment !== undefined) {
+                const oldUuid = fragmentUuid(path, fragment);
+                const nextUuid = oldUuid ? mappedUuid(oldUuid, uuidMap) : undefined;
+                const nextFrag = nextUuid ? assetFragment(nextPath, nextUuid) : undefined;
+                return nextFrag ? `${nextPath}#${nextFrag}` : nextPath;
+            }
+            return nextPath !== value ? nextPath : undefined;
+        }
+        if (value.startsWith('asset://')) {
+            const parsed = parseAssetAliasRef(value);
+            if (!parsed?.valid) return undefined;
+            const mapped = aliasMap.get(parsed.alias);
+            if (!mapped || mapped === parsed.alias) return undefined;
+            return parsed.hasAt ? `asset://${mapped}@${parsed.subSuffix}` : `asset://${mapped}`;
+        }
+        if (value.startsWith('uuid://')) {
+            const mapped = mappedUuid(value.slice('uuid://'.length), uuidMap);
+            return mapped ? `uuid://${mapped}` : undefined;
+        }
+        return undefined;
     }
 
     function rewritePayload(bytes: Buffer, to: string) {
@@ -1014,7 +1343,7 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
         while (bytes[i] === 32 || (bytes[i] >= 9 && bytes[i] <= 13)) ++i;
         if ((bytes[i] === 0x7b || bytes[i] === 0x5b) && isUtf8(bytes)) {
             const content = bytes.toString('utf8', start);
-            const rewritten = replaceMappedJsonStrings(content, jsonMap);
+            const rewritten = replaceMappedJsonStrings(content, jsonMap, remapJsonPath);
             if (rewritten !== undefined) return rewritten === content ? null : (bom ? '\uFEFF' : '') + rewritten;
         }
         const uuidPattern = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:@[\w.-]+)*/gi;
@@ -1037,6 +1366,28 @@ export async function planAssetImportRemap(options: AssetImportRemapOptions): Pr
             const bytes = source.payloads.get(from)!;
             const body = isTextSceneFile(from) ? await rewriteText(bytes.toString('utf8'), to) : rewritePayload(bytes, to);
             add(from, to, body);
+        }
+    }
+
+    // Validate final alias-to-UUID ownership so no unselected external alias reference is silently hijacked.
+    const plannedAliasOwners = new Map<string, { target: string; uuid: string }>();
+    for (const [from, alias] of aliases) {
+        const meta = metas.get(from);
+        const finalUuid = meta ? uuidMap.get(meta.uuid) : undefined;
+        plannedAliasOwners.set(alias, { target: selected.get(from)!, uuid: finalUuid ?? '' });
+    }
+    for (const ext of externalRefs) {
+        if (!ext.ref.startsWith('asset://')) continue;
+        const parsedAlias = parseAssetAliasRef(ext.ref);
+        if (!parsedAlias?.valid) continue;
+        const hijacker = plannedAliasOwners.get(parsedAlias.alias);
+        if (hijacker && (!ext.sourceUuid || hijacker.uuid !== ext.sourceUuid)) {
+            report(
+                'AMBIGUOUS_REFERENCE',
+                ext.target,
+                `External alias reference ${ext.ref} would be hijacked by imported asset ${hijacker.target}`,
+                hijacker.target,
+            );
         }
     }
     if (conflicts.length) return { ok: false, conflicts };

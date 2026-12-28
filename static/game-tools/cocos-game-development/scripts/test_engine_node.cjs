@@ -536,13 +536,15 @@ test('locates real declarations and the existing scene script without invoking P
 test('text scene hints only report a unique enabled script on an active branch', t => {
     const sdk = fixture(t);
     const { project, put } = sdk;
+    const playerUuid = '3795cd20-812f-464d-b969-554fcc45143c';
     put(project, 'assets/Main.scene', '[]');
     put(project, 'assets/Player.ts', "@ccclass('PlayGame')\nexport class Player extends Component {}");
+    put(project, 'assets/Player.ts.meta', JSON.stringify({ importer: 'typescript', uuid: playerUuid }));
     put(project, 'assets/Widgets.ts', '@ccclass("HUD")\nexport class Widgets extends Component {}');
     const scene = put(project, 'assets/Main.tscene', `\uFEFFformat: tscene
 .: {name: Stage}
 $types:
-  PlayGame: asset://game
+  PlayGame: ${playerUuid}
 Disabled:
   PlayGame:
     enabled: false # dormant
@@ -563,7 +565,7 @@ Canvas/Button:
     assert.equal(sceneHint(project), undefined);
     writeFileSync(scene, 'format: tscene\n.: {HUD: {enabled: true}}\n');
     assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/Widgets.ts，YAML 键 .。');
-    for (const address of ['Canvas/Player', '+Inst/NewChild']) {
+    for (const address of ['Canvas/Player', '+Inst/NewChild', 'Canvas/Panel~2']) {
         writeFileSync(scene, 'format: tscene\n.: {name: Main}\n' + address + ': {PlayGame: {}}\n');
         assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/Player.ts，YAML 键 ' + address + '。');
     }
@@ -572,4 +574,105 @@ Canvas/Button:
     writeFileSync(scene, 'format: tscene\n.: {HUD: {}}\n');
     put(project, 'assets/Other.tscene', 'format: tscene\n.: {}\n');
     assert.equal(sceneHint(project), undefined);
+});
+
+test('text scene hints follow $types CID precedence, YAML anchors, ~ addresses and multiline flow collections', t => {
+    const { project, put } = fixture(t);
+    const fooUuid = '11111111-2222-3333-4444-555555555555';
+    const barUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+    put(project, 'assets/Foo.ts', "@ccclass('Foo')\nexport class Foo extends Component {}");
+    put(project, 'assets/Foo.ts.meta', JSON.stringify({ importer: 'typescript', uuid: fooUuid }));
+    put(project, 'assets/Bar.ts', "@ccclass('Bar')\nexport class Bar extends Component {}");
+    put(project, 'assets/Bar.ts.meta', JSON.stringify({ importer: 'typescript', uuid: barUuid }));
+    // $types pins Foo to Bar's UUID -> must resolve to assets/Bar.ts, not assets/Foo.ts.
+    const scene = put(project, 'assets/Main.tscene', `format: tscene
+.: {name: Main}
+$types:
+  Foo: ${barUuid}
+View:
+  Camera: {
+    projection: PERSPECTIVE
+  }
+MeshNode:
+  MeshRenderer:
+    materials: [
+      asset://mat-a,
+      asset://mat-b
+    ]
+Canvas/Panel~2:
+  Foo: {}
+`);
+    assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/Bar.ts，YAML 键 Canvas/Panel~2。');
+    // Unprovable $types entry must omit the hint instead of falling back to @ccclass name.
+    writeFileSync(scene, 'format: tscene\n.: {name: Main}\n$types:\n  Foo: 99999999-9999-9999-9999-999999999999\nGame:\n  Foo: {}\n');
+    assert.equal(sceneHint(project), undefined);
+    // YAML anchors on active / enabled must still mark nodes/components inactive or disabled.
+    writeFileSync(scene, 'format: tscene\n.: {name: Main}\nHidden:\n  active: &off false\n  Foo: {}\n');
+    assert.equal(sceneHint(project), undefined);
+    writeFileSync(scene, 'format: tscene\n.: {name: Main}\nGame:\n  Foo:\n    enabled: &off false\n');
+    assert.equal(sceneHint(project), undefined);
+    // Multiline flow map on a user script or unprovable $types component must omit the hint rather than misreporting a 2nd script.
+    writeFileSync(scene, 'format: tscene\n.: {name: Main}\nA:\n  Foo: {\n    speed: 10\n  }\nB:\n  Bar: {}\n');
+    assert.equal(sceneHint(project), undefined);
+    writeFileSync(scene, 'format: tscene\n.: {name: Main}\n$types:\n  Custom: 99999999-9999-9999-9999-999999999999\nA:\n  Custom: {\n    speed: 10\n  }\nB:\n  Bar: {}\n');
+    assert.equal(sceneHint(project), undefined);
+});
+
+test('projectSceneFormat throws on invalid non-empty declarations only in strict mode', t => {
+    const { projectSceneFormat } = require('./engine-selection.cjs');
+    const { project, put } = fixture(t);
+    assert.equal(projectSceneFormat(project), 'json');
+    assert.equal(projectSceneFormat(project, { strict: true }), 'json');
+    const config = put(project, 'settings/cocos.config.json', '{"sceneFormat":"tex"}');
+    assert.equal(projectSceneFormat(project), 'json');
+    assert.throws(() => projectSceneFormat(project, { strict: true }),
+        error => error.message.includes('cocos.config.json') && error.message.includes('"tex"'));
+    // Valid lower-precedence source still resolves if present.
+    put(project, 'settings/v2/packages/project.json', '{"sceneFormat":"text"}');
+    assert.equal(projectSceneFormat(project, { strict: true }), 'text');
+    writeFileSync(config, '{"sceneFormat":""}');
+    assert.equal(projectSceneFormat(project, { strict: true }), 'text');
+});
+
+test('startup routing matches common English/Chinese scene edit verbs and post-processing without matching Node.js', t => {
+    const { routes } = require('../hooks/pink-startup-check.cjs');
+    const { project, put } = fixture(t);
+    // JSON mode must not route text-only tasks.
+    assert.deepEqual(routes('Add a node to this scene', project), []);
+    assert.deepEqual(routes('Create a prefab', project), []);
+    assert.deepEqual(routes('enable post-processing', project), []);
+    assert.deepEqual(routes('新建场景', project), []);
+    put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+    const cases = [
+        ['Add a node to this scene', 'text-scene'],
+        ['Create a prefab for the enemy', 'text-scene'],
+        ['新建场景', 'text-scene'],
+        ['创建节点并挂载脚本', 'text-scene'],
+        ['enable post-processing on the main camera', 'post-process'],
+        ['update Node.js to 22.17', null],
+        ['upgrade node.js version', null],
+    ];
+    for (const [prompt, expected] of cases) {
+        const matched = routes(prompt, project);
+        if (expected) assert.ok(matched.includes(expected), `${prompt} -> ${JSON.stringify(matched)}`);
+        else assert.equal(matched.includes('text-scene'), false, `${prompt} should not route to text-scene`);
+    }
+});
+
+test('engine-tasks treats legacy install receipt as json and tolerates malformed receipts', t => {
+    const sdk = fixture(t);
+    const { project, put } = sdk;
+    put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+    put(project, 'docs/game-agent/cocos-game-development/.cocos-game-development-install.json', JSON.stringify({
+        format: 1, skill: 'cocos-game-development', layout: 'docs/game-agent/cocos-game-development', files: {},
+    }));
+    const staleLocal = put(project, 'docs/game-agent/cocos-game-development/references/first-playable-3d.md', 'JSON stale guide\n');
+    const out = runEngine(sdk, 'task', 'first-playable-3d').stdout;
+    assert.doesNotMatch(out, new RegExp(staleLocal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(out, /EXAMPLE .*variants[\\/]text[\\/]references[\\/]first-playable-3d\.md/);
+    // Malformed agent-release.json must not crash task guide resolution.
+    put(project, '.cocos-agent/agent-release.json', '{not-json');
+    const outMalformed = runEngine(sdk, 'task', 'first-playable-3d').stdout;
+    assert.match(outMalformed, /TASK first-playable-3d/);
 });

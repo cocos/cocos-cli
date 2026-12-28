@@ -6,7 +6,7 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { isUtf8 } = require('node:buffer');
 const { parseArgs } = require('node:util');
-const { installed, markdownFiles, older, receiptSceneFormat, record, registerDistribution, release, releaseFiles, toolFile } = require('./scripts/agent-release.cjs');
+const { conflictPath, installed, markdownFiles, older, receiptSceneFormat, record, registerDistribution, release, releaseFiles, toolFile } = require('./scripts/agent-release.cjs');
 const { projectSceneFormat, realPath, toolProfile } = require('./scripts/engine-selection.cjs');
 const { ensureStateIgnore } = require('./scripts/engine-state.cjs');
 
@@ -218,7 +218,7 @@ function withInstallRollback(project, apply) {
         writeFile(check(filename), data, mode, previous, journal);
     }
     try {
-        return apply({ write, formatConflicts: [], remove: (filename, expected) => removeFile(check(filename), expected, journal) });
+        return apply({ write, formatConflicts: [], preservedGuides: [], remove: (filename, expected) => removeFile(check(filename), expected, journal) });
     } catch (error) {
         const failures = [];
         for (const { filename, before, published, created } of journal.reverse()) {
@@ -304,15 +304,16 @@ function planTree(project, layout, files, receiptName, options) {
     const receipt = checkedPath(project, receiptName);
     const receiptHash = fileHash(receipt);
     const prior = receiptHash ? readReceipt(receipt, layout) : null;
+    const priorRelease = receiptName === SKILL_RECEIPT ? installed(project, true) : null;
     return planFiles(project, { target, layout, files, receipt, receiptHash,
         previous: prior?.files ?? options.legacy ?? {}, previousFormat: prior?.sceneFormat ?? 'json',
-        previousConflicts: receiptName === SKILL_RECEIPT ? installed(project)?.formatConflicts : undefined, ...options });
+        previousConflicts: priorRelease?.formatConflicts, previousPreserved: priorRelease?.preservedGuides, ...options });
 }
 
 // The normal installer and approved updates must agree on byte ownership.
 // Generated Web files use project-relative paths and their original flat manifest.
 function planFiles(project, { target, layout, files, receipt, receiptHash, previous, upgrade, legacy, automatic,
-    sceneFormat, previousFormat, previousConflicts = [], switching = false }) {
+    sceneFormat, previousFormat, previousConflicts = [], previousPreserved = [], switching = false }) {
     const web = !layout;
     const latest = validateHashes(Object.fromEntries([...files].map(([name, { data }]) => [name, digest(data)])));
     const hashes = [...files.keys()].map(name => [name, localHash(target, name)]);
@@ -331,24 +332,30 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
     const priorDocs = changingDocs ? docsFiles(layout === DOCS_PATH, previousFormat) : undefined;
     const isFileHash = value => typeof value === 'string' && value !== 'occupied';
     const formatConflicts = [];
+    const preservedGuides = [];
     const relative = name => layout ? layout + '/' + name : name;
-    const priorConflictMap = new Map();
-    for (const entry of previousConflicts) {
+    const priorGuideMap = new Map();
+    for (const entry of [...previousPreserved, ...previousConflicts]) {
         const file = typeof entry === 'string' ? entry : entry?.file;
-        if (file) priorConflictMap.set(file, typeof entry === 'string' ? { file, hash: null, format: null } : entry);
+        if (file && !priorGuideMap.has(file)) {
+            priorGuideMap.set(file, typeof entry === 'string' ? { file, hash: null, format: null } : entry);
+        }
     }
-    const stillConflicting = (entry, currentHash) => Boolean(entry
+    const stillMatchesPrior = (entry, currentHash) => Boolean(entry
         && isFileHash(currentHash)
-        && entry.format !== sceneFormat
         && (entry.hash === null || currentHash === entry.hash));
-    // Keep reporting previously retired, unowned guides until the developer removes, edits, or switches back to their format.
-    for (const [file, entry] of priorConflictMap) {
+    // Track preserved retired/unowned guides across format round-trips (text -> json -> text -> json)
+    // separately from write ownership, emitting formatConflicts only when format mismatches sceneFormat.
+    for (const [file, entry] of priorGuideMap) {
         if (!layout || !file.startsWith(layout + '/')) continue;
         const name = file.slice(layout.length + 1);
         if (files.has(name)) continue;
         const currentHash = localHash(target, name);
-        if (stillConflicting(entry, currentHash)) {
-            formatConflicts.push({ file, hash: currentHash, format: entry.format ?? previousFormat });
+        if (stillMatchesPrior(entry, currentHash)) {
+            const originFormat = entry.format ?? previousFormat;
+            const preserved = { file, hash: currentHash, format: originFormat };
+            preservedGuides.push(preserved);
+            if (originFormat !== sceneFormat) formatConflicts.push(preserved);
         }
     }
     if (priorDocs) {
@@ -359,7 +366,13 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
             if (old !== null && matchesRelease(dest, old, previous[name], upgrade)) removals.push({ dest, old });
             else if (old !== null) {
                 kept++;
-                if (isFileHash(old)) formatConflicts.push({ file: relative(name), hash: old, format: previousFormat });
+                if (isFileHash(old)) {
+                    const rel = relative(name);
+                    const originFormat = priorGuideMap.get(rel)?.format ?? previousFormat;
+                    const preserved = { file: rel, hash: old, format: originFormat };
+                    preservedGuides.push(preserved);
+                    if (originFormat !== sceneFormat) formatConflicts.push(preserved);
+                }
                 console.log(`场景格式已切换，保留本地修改的旧指南：${dest}`);
             }
             delete installed[name];
@@ -387,16 +400,14 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
             kept++;
             if (!automatic || switching || changingDocs) console.log(`保留${state}：${dest}`);
             const rel = relative(name);
-            const priorConflict = priorConflictMap.get(rel);
+            const priorGuide = priorGuideMap.get(rel);
             if (isFileHash(old)) {
-                if (priorDocs && !priorDocs.get(name)?.data.equals(files.get(name).data)) {
-                    const originFormat = priorConflict?.format ?? previousFormat;
-                    if (originFormat !== sceneFormat) formatConflicts.push({ file: rel, hash: old, format: originFormat });
-                } else if (web && switching && name.endsWith('.md')) {
-                    const originFormat = priorConflict?.format ?? previousFormat;
-                    if (originFormat !== sceneFormat) formatConflicts.push({ file: rel, hash: old, format: originFormat });
-                } else if (stillConflicting(priorConflict, old)) {
-                    formatConflicts.push({ file: rel, hash: old, format: priorConflict.format ?? previousFormat });
+                const differsByFormat = priorDocs && !priorDocs.get(name)?.data.equals(files.get(name).data);
+                if (differsByFormat || (web && switching && name.endsWith('.md')) || stillMatchesPrior(priorGuide, old)) {
+                    const originFormat = priorGuide?.format ?? previousFormat;
+                    const preserved = { file: rel, hash: old, format: originFormat };
+                    preservedGuides.push(preserved);
+                    if (originFormat !== sceneFormat) formatConflicts.push(preserved);
                 }
             }
             continue;
@@ -407,15 +418,16 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
         writes.push({ dest, data, mode: old === null ? mode : fs.statSync(dest).mode & 0o777, old });
     }
     return {
-        receipt, receiptHash, writes, removals, kept, formatConflicts,
+        receipt, receiptHash, writes, removals, kept, formatConflicts, preservedGuides,
         baseline: !receiptHash && legacy ? receiptBytes(previous, layout, previousFormat) : null,
         latest: web ? jsonBytes(installed) : receiptBytes(installed, layout, sceneFormat),
     };
 }
 
-function applyTree({ receipt, receiptHash, baseline, writes, removals, latest, formatConflicts }, transaction) {
+function applyTree({ receipt, receiptHash, baseline, writes, removals, latest, formatConflicts, preservedGuides }, transaction) {
     const { write, remove } = transaction;
     transaction.formatConflicts?.push(...formatConflicts);
+    transaction.preservedGuides?.push(...preservedGuides);
     let old = receiptHash;
     if (baseline) {
         write(receipt, baseline, 0o644, old);
@@ -435,7 +447,8 @@ function checkFormatUpgrade(previous, target, sceneFormat) {
 // Updating an existing installation must never repeat workspace setup, opt
 // into new hooks, reprovision browsers, or re-authorize a custom preview.
 function planReleaseUpdate(project, previous, target, sceneFormat = projectSceneFormat(project, { strict: true })) {
-    checkFormatUpgrade(previous, target, sceneFormat);
+    const canonical = release(HERE, sceneFormat);
+    checkFormatUpgrade(previous, canonical, sceneFormat);
     const { pinkDocs, web } = previous;
     const switching = previous.sceneFormat !== sceneFormat;
     validateNodeRuntime();
@@ -460,14 +473,15 @@ function planReleaseUpdate(project, previous, target, sceneFormat = projectScene
         const generated = nextFiles(null, pinkDocs, sceneFormat);
         const files = new Map(Object.entries(generated).map(([name, data]) => [name, { data, mode: 0o644 }]));
         plans.push(planFiles(project, { target: project, files, receipt, receiptHash, previous: webHashes, upgrade: true, automatic: true,
-            sceneFormat, previousFormat: previous.sceneFormat, switching, previousConflicts: previous.formatConflicts }));
+            sceneFormat, previousFormat: previous.sceneFormat, switching,
+            previousConflicts: previous.formatConflicts, previousPreserved: previous.preservedGuides }));
     }
     return () => withInstallRollback(project, transaction => {
         for (const plan of plans) applyTree(plan, transaction);
-        const { formatConflicts, write } = transaction;
-        const hash = record(module.exports, project, previous, target, { pinkDocs, web, sceneFormat, formatConflicts }, write);
+        const { formatConflicts, preservedGuides, write } = transaction;
+        const hash = record(module.exports, project, previous, canonical, { pinkDocs, web, sceneFormat, formatConflicts, preservedGuides }, write);
         return {
-            hash, formatConflicts,
+            hash, formatConflicts, preservedGuides,
             count: plans.reduce((count, plan) => count + plan.writes.length, 0),
             kept: plans.reduce((count, plan) => count + plan.kept, 0),
         };
@@ -884,7 +898,7 @@ function main(argv) {
     const pinkDocs = Boolean(values['pink-docs']);
     if (values['pink-playtest'] && !pinkDocs) throw new Error('--pink-playtest 需要 --pink-docs。');
     const registerPreview = values['pink-playtest'] && planPinkPlaytest(project, pinkDocs, upgrade, true);
-    const previous = installed(project);
+    const previous = installed(project, true);
     const sceneFormat = projectSceneFormat(project, { strict: true });
     const target = release(HERE, sceneFormat);
     checkFormatUpgrade(previous, target, sceneFormat);
@@ -905,10 +919,25 @@ function main(argv) {
         // This entry only owns the skill and tools. A managed Web release must
         // still be updated as a unit by setup.cjs or the confirmed updater.
         if (managedWeb) {
-            registerDistribution(module.exports, project, write);
+            if (previous?.hash) {
+                const layoutPrefix = (pinkDocs ? DOCS_PATH : SKILL_PATH) + '/';
+                const keepWeb = entries => (entries || []).filter(entry => {
+                    const file = conflictPath(entry);
+                    return file && !file.startsWith(layoutPrefix);
+                });
+                record(module.exports, project, previous, { version: previous.version, digest: previous.digest }, {
+                    pinkDocs: previous.pinkDocs, web: previous.web, sceneFormat: previous.sceneFormat,
+                    formatConflicts: [...keepWeb(previous.formatConflicts), ...transaction.formatConflicts],
+                    preservedGuides: [...keepWeb(previous.preservedGuides), ...transaction.preservedGuides],
+                }, write);
+            } else {
+                registerDistribution(module.exports, project, write);
+            }
         } else {
             record(module.exports, project, previous, target, {
-                pinkDocs, web: false, sceneFormat, formatConflicts: transaction.formatConflicts,
+                pinkDocs, web: false, sceneFormat,
+                formatConflicts: transaction.formatConflicts,
+                preservedGuides: transaction.preservedGuides,
             }, write);
         }
     });

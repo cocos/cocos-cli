@@ -101,7 +101,16 @@ function sceneField(p) {
     const scene = cc?.director?.getScene();
     if (!scene) return null;
     let node = scene;
-    for (const name of p.node.split('/')) node = node?.getChildByName(name);
+    for (const part of p.node.split('/')) {
+        const match = /^(.+)~([1-9]\d*)$/.exec(part);
+        if (match) {
+            const target = Number(match[2]);
+            let seen = 0;
+            node = (node?.children || []).find(child => child?.name === match[1] && ++seen === target) ?? null;
+        } else {
+            node = node?.getChildByName(part);
+        }
+    }
     let obj = p.component ? node?.getComponent(p.component) : node;
     for (const name of p.field.split('.')) obj = obj?.[name];
     return typeof obj === 'string' || typeof obj === 'boolean' || Number.isFinite(obj) ? obj : null;
@@ -113,7 +122,16 @@ function meshBindings({spec, expected}) {
     const seen = new Map();
     const targets = spec.nodes.map(name => {
         let node = scene;
-        for (const part of name.split('/')) node = node?.getChildByName(part);
+        for (const part of name.split('/')) {
+            const match = /^(.+)~([1-9]\d*)$/.exec(part);
+            if (match) {
+                const target = Number(match[2]);
+                let seenChild = 0;
+                node = (node?.children || []).find(child => child?.name === match[1] && ++seenChild === target) ?? null;
+            } else {
+                node = node?.getChildByName(part);
+            }
+        }
         const renderer = node?.getComponent('cc.MeshRenderer');
         // Reading the actual render material must not create an instance or change the scene.
         const material = renderer?.getRenderMaterial(spec.slot ?? 0);

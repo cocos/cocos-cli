@@ -33,6 +33,7 @@ import type { TextToolOptions, TextToolToken } from '../../../../tscene/tool-wri
 import { limitToScope, type TextToolScope } from '../../../../tscene/text-tool-scope';
 import { MAX_UNPACKED_FOLD_CHAIN_LENGTH } from '../../../../tscene/unpacked-id';
 import {
+    collectSubAssets,
     createAssetDBLookup,
     dependOnAsset,
     getLiveAliasVersion,
@@ -461,6 +462,7 @@ export function compileTsceneSource(asset: Asset, kind: SceneKind): CompiledTsce
         prefabLoader: sourcePrefabs(asset, metadata, maxUnpackedFoldChainLength, asset, tracked, undefined, observedPrefabs),
         unresolved: 'keep',
         tolerantOverrides: true,
+        rosterOpen: metadata.info.rosterOpen,
     });
     if (!compiled.ok) throw new Error(`${asset.url} does not compile: ${describeErrors(text, compiled.diagnostics)}`);
     for (const item of compiled.diagnostics) console.warn(`[tscene] ${asset.url}: ${item.code} ${item.message}`);
@@ -512,17 +514,14 @@ function createLiveAliasResolver(baseLookup: ReferenceLookup): (uuid: string) =>
         const existingInfo = readLiveAssetAlias(liveMain);
         if (existingInfo.invalidAlias !== undefined || !existingInfo.alias) return undefined;
         const alias = existingInfo.alias;
+        const mainCheck = baseLookup.resolvePath(`asset://${alias}`);
+        if (mainCheck.status !== 'found' || mainCheck.target.uuid !== liveMain.uuid) return undefined;
 
         if (resolved.target.uuid === liveMain.uuid) {
             return `asset://${alias}`;
         }
         const subId = resolved.target.uuid.slice(liveMain.uuid.length + 1);
-        const subMetaMap = liveMain.meta?.subMetas ?? {};
-        const subs = Object.entries<any>(subMetaMap).map(([id, sub]) => ({
-            subId: id,
-            subName: typeof sub?.name === 'string' && sub.name ? sub.name : undefined,
-            importer: typeof sub?.importer === 'string' ? sub.importer : '',
-        }));
+        const subs = collectSubAssets(liveMain);
         const targetSub = subs.find(s => s.subId === subId) ?? {
             subId,
             subName: resolved.target.pathUrl.includes('@') ? resolved.target.pathUrl.slice(resolved.target.mainUrl.length + 1) : undefined,

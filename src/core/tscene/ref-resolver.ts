@@ -191,6 +191,7 @@ function checkPairedUuid(
 export interface DecidePathReferenceOptions {
     preferProjectAlias?: boolean;
     allowBareInternalPath?: boolean;
+    requirePinnedUuidForAlias?: boolean;
 }
 
 export interface ResolveReferencesOptions extends DecidePathReferenceOptions {
@@ -310,6 +311,99 @@ export function decidePathReference(
                         code: DiagnosticCode.UUID_CONFLICT,
                         severity: 'error',
                         message: `UUID ${target.uuid} is claimed by ${uuidRes.urls.join(', ')}`,
+                    },
+                };
+            }
+            if (hasUuid) {
+                const paired = checkPairedUuid(rawPath, rawUuid, target, lookup);
+                if (paired.status === 'conflict') {
+                    return { kind: 'unresolved', mainUrl, issue: paired.issue };
+                }
+                if (paired.status === 'stale') {
+                    if (options.requirePinnedUuidForAlias) {
+                        return {
+                            kind: 'resolved',
+                            target,
+                            mainUrl,
+                            issue: {
+                                code: DiagnosticCode.ASSET_REF_NONCANONICAL,
+                                severity: 'warning',
+                                message: `JSON asset reference "${rawPath}" uses alias syntax and its __uuid__ ${JSON.stringify(rawUuid)} is stale; write "${target.pathUrl}" (${target.uuid})`,
+                                candidates: [target.pathUrl],
+                                fix: {
+                                    kind: 'canonical-path',
+                                    oldPath: rawPath,
+                                    newPath: target.pathUrl,
+                                    newUuid: target.uuid,
+                                    hadUuid: true,
+                                    uuidStale: true,
+                                    expectedType: target.type,
+                                },
+                            },
+                        };
+                    }
+                    return {
+                        kind: 'resolved',
+                        target,
+                        mainUrl,
+                        issue: {
+                            code: DiagnosticCode.UUID_STALE,
+                            severity: 'warning',
+                            message: `__uuid__ ${JSON.stringify(rawUuid)} is stale and disagrees with __path__ "${rawPath}" (${target.uuid})`,
+                            candidates: [target.uuid],
+                            fix: {
+                                kind: 'update-uuid',
+                                oldUuid: rawUuid,
+                                newUuid: target.uuid,
+                                pathUrl: target.pathUrl,
+                                expectedType: target.type,
+                            },
+                        },
+                    };
+                }
+                if (options.requirePinnedUuidForAlias) {
+                    return {
+                        kind: 'resolved',
+                        target,
+                        mainUrl,
+                        issue: {
+                            code: DiagnosticCode.ASSET_REF_NONCANONICAL,
+                            severity: 'warning',
+                            message: `JSON asset reference "${rawPath}" uses alias syntax; write "${target.pathUrl}" (${target.uuid})`,
+                            candidates: [target.pathUrl],
+                            fix: {
+                                kind: 'canonical-path',
+                                oldPath: rawPath,
+                                newPath: target.pathUrl,
+                                newUuid: target.uuid,
+                                hadUuid: true,
+                                uuidStale: false,
+                                expectedType: target.type,
+                            },
+                        },
+                    };
+                }
+                return { kind: 'resolved', target, mainUrl };
+            }
+            if (options.requirePinnedUuidForAlias) {
+                return {
+                    kind: 'resolved',
+                    target,
+                    mainUrl,
+                    issue: {
+                        code: DiagnosticCode.UUID_UNPINNED,
+                        severity: 'warning',
+                        message: `JSON asset reference "${rawPath}" is not pinned to a UUID; write "${target.pathUrl}" with __uuid__ "${target.uuid}"`,
+                        candidates: [target.pathUrl],
+                        fix: {
+                            kind: 'canonical-path',
+                            oldPath: rawPath,
+                            newPath: target.pathUrl,
+                            newUuid: target.uuid,
+                            hadUuid: false,
+                            uuidStale: false,
+                            expectedType: target.type,
+                        },
                     },
                 };
             }
@@ -595,6 +689,7 @@ export function resolveAssetReferences<T = JsonValue>(
             const decision = decidePathReference(ref, lookup, {
                 preferProjectAlias: options.preferProjectAlias,
                 allowBareInternalPath: options.allowBareInternalPath,
+                requirePinnedUuidForAlias: options.requirePinnedUuidForAlias,
             });
             if (decision.mainUrl) urlDeps.add(decision.mainUrl);
             if (decision.kind === 'unresolved' && typeof ref.__path__ === 'string' && ref.__path__.startsWith('asset://')) {

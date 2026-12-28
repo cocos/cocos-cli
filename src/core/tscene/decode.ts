@@ -108,6 +108,8 @@ export interface DecodeOptions {
     unresolved?: 'error' | 'keep';
     /** Downgrade dangling override/mount/ref errors to warnings so upstream prefabs can still expand for downstream diagnostics. */
     tolerantOverrides?: boolean;
+    /** True when the static script roster is open (e.g. indirect @ccclass decorators), preventing provisional $types CID rebinding. */
+    rosterOpen?: boolean;
 }
 
 export interface KeptEntry {
@@ -559,7 +561,7 @@ class Decoder {
                 this.types.set(name, cid);
                 continue;
             }
-            const resolved = this.options.typeCid?.(name);
+            const resolved = !this.options.rosterOpen ? this.options.typeCid?.(name) : undefined;
             if (resolved && resolved !== 'ambiguous' && resolved !== cid && !this.defaults.classes.has(resolved)) {
                 this.types.set(name, resolved);
                 this.warn(DiagnosticCode.TYPE_UNKNOWN, `$types entry ${name} refers to unregistered class id ${cid}, using ${resolved}`, item.value.range.start);
@@ -2261,8 +2263,12 @@ class Decoder {
                 this.unregisteredTypes.delete(name);
                 const exact = this.options.typeCidCandidates?.(name);
                 const candidates = exact?.length ? exact : this.options.suggestTypes?.(name)?.slice(0, 3);
-                this.error(DiagnosticCode.TYPE_UNKNOWN, `$types entry ${name} refers to unregistered class id ${fromTable} and has no unique replacement`,
-                    offset, candidates?.length ? { candidates } : {});
+                const message = `$types entry ${name} refers to unregistered class id ${fromTable} and has no unique replacement`;
+                if (this.options.rosterOpen && this.options.unresolved === 'keep') {
+                    this.warn(DiagnosticCode.TYPE_UNKNOWN, message, offset, candidates?.length ? { candidates } : {});
+                } else {
+                    this.error(DiagnosticCode.TYPE_UNKNOWN, message, offset, candidates?.length ? { candidates } : {});
+                }
             }
             return { cid: fromTable };
         }
@@ -3205,32 +3211,43 @@ class Decoder {
         const rawPath = pick('path')?.value;
         const rawUuid = pick('uuid')?.value;
         const rawType = pick('type')?.value;
-        const uuidText = rawUuid?.toLowerCase();
-        const validUuid = uuidText !== undefined && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(@[0-9a-z]+)*$/.test(uuidText)
-            ? uuidText
-            : undefined;
-        if (rawPath !== undefined && !rawPath.startsWith('db://')) return undefined;
+        let validUuid: string | undefined;
+        if (rawUuid !== undefined) {
+            const at = rawUuid.indexOf('@');
+            const base = (at === -1 ? rawUuid : rawUuid.slice(0, at)).toLowerCase();
+            const suffix = at === -1 ? '' : rawUuid.slice(at);
+            if (
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(base)
+                && (!suffix || /^(@[^@#\s]+)+$/.test(suffix))
+            ) {
+                validUuid = base + suffix;
+            }
+        }
+        if (rawPath !== undefined && !rawPath.startsWith('db://') && !rawPath.startsWith('asset://')) return undefined;
         if (rawPath === undefined) {
             const explicit = node.entries.some(entry => entry.key === '__uuid__');
             if (!validUuid || (!explicit && !(kind && 'object' in kind))) return undefined;
         }
         const split = rawPath !== undefined ? splitAssetFragment(rawPath) : undefined;
         const path = split?.path;
+        const isAliasPath = path !== undefined && path.startsWith('asset://');
         const fromFragment = split?.fragment !== undefined ? fragmentUuid(split.path, split.fragment) : undefined;
-        const uuid = (path !== undefined ? this.assets.get(path) : undefined) ?? fromFragment ?? validUuid;
+        const uuid = (path !== undefined && !isAliasPath ? this.assets.get(path) : undefined) ?? fromFragment ?? validUuid;
         const reference: Live = {};
         if (uuid !== undefined) reference.__uuid__ = uuid;
         if (path !== undefined) reference.__path__ = path;
         const expectedType = kind && 'object' in kind ? kind.object : rawType && looksLikeCid(rawType) ? rawType : undefined;
         if (expectedType) reference.__expectedType__ = expectedType;
-        const fragment = path !== undefined && uuid !== undefined ? assetFragment(path, uuid) : undefined;
+        const fragment = path !== undefined && !isAliasPath && uuid !== undefined ? assetFragment(path, uuid) : undefined;
         const scalar = path !== undefined ? (fragment !== undefined ? `${path}#${fragment}` : path) : `uuid://${uuid}`;
         const shown = path !== undefined ? path : `uuid://${uuid}`;
         this.warn(
             DiagnosticCode.ASSET_REF_NONCANONICAL,
-            `Asset reference written as a mapping; write the scalar ${shown}${path !== undefined ? '#<uuid>' : ''} (validate --fix rewrites it)`,
+            `Asset reference written as a mapping; write the scalar ${shown}${path !== undefined && !isAliasPath ? '#<uuid>' : ''} (validate --fix rewrites it)`,
             node.range.start,
-            this.isFlow(node) ? { fix: [{ start: node.range.start, end: node.range.end, text: scalarText(scalar, true) }] } : {},
+            this.isFlow(node) && (!isAliasPath || uuid === undefined)
+                ? { fix: [{ start: node.range.start, end: node.range.end, text: scalarText(scalar, true) }] }
+                : {},
         );
         return reference;
     }

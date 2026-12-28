@@ -218,6 +218,40 @@ describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
             expect(await run({ fix: true })).toMatchObject({ writtenFiles: [], touchedMetas: [], refreshStatus: 'not-needed' });
             expect(mockRefreshAsset).not.toHaveBeenCalled();
         });
+
+        test('rejects explicit empty files: [] in both schema and handler without scanning or writing (NEW-1a)', async () => {
+            const tool = createTsceneMcpTools(projectPath).find(t => t.name === 'tscene-validate')!;
+            expect(tool.inputSchema.files.safeParse([]).success).toBe(false);
+            expect(tool.inputSchema.files.safeParse(undefined).success).toBe(true);
+            expect(tool.inputSchema.files.safeParse([scene]).success).toBe(true);
+
+            const res = await tool.handler({ files: [], fix: true });
+            expect(res).toMatchObject({ status: 'error', refreshStatus: 'not-needed' });
+            expect(validate).not.toHaveBeenCalled();
+            expect(validateStrict).not.toHaveBeenCalled();
+            expect(mockRefreshAsset).not.toHaveBeenCalled();
+        });
+
+        test('refreshes .meta-only .tprefab alias writes in tier 0 before dependent .tprefab source writes (C-Fmt-6)', async () => {
+            const enemy = 'assets/Prefabs/Enemy.tprefab';
+            const weapon = 'assets/Prefabs/Weapon.tprefab';
+            validate.mockImplementationOnce(({ onWrite }: WriteOptions) => {
+                onWrite(enemy);
+                onWrite(weapon + '.meta');
+                return { status: 'valid', fixes: [] };
+            });
+            const res = await run({ fix: true });
+            expect(res).toMatchObject({
+                status: 'valid',
+                refreshStatus: 'refreshed',
+                writtenFiles: [enemy, weapon + '.meta'],
+                touchedMetas: [weapon + '.meta'],
+            });
+            expect(mockRefreshAsset.mock.calls).toEqual([
+                [join(projectPath, weapon)],
+                [join(projectPath, enemy)],
+            ]);
+        });
     });
 
     test('project-mode classifies scene queries separately from authoring and restricts custom tools to tscene-validate', () => {

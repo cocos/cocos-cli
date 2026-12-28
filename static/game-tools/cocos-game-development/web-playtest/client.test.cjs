@@ -1292,3 +1292,74 @@ test('Effect diagnostics distinguish project paths and Cocos importer names with
     assert.match(effectImportError(log, 'other.effect', "Bundle doesn't contain fx/Door"), /EFX2205/);
     assert.equal(effectImportError(log, 'other.effect', 'runtime warning for Door'), '');
 });
+
+test('readPlan detects unmigrated root cocos.config.json sceneFormat mismatch without altering global projectSceneFormat', t => {
+    const { projectSceneFormat } = require('../scripts/engine-selection.cjs');
+    const { root, put } = fixture(t);
+    put('package.json', '{"pink":{"from":"pink"}}');
+    put('cocos.config.json', '{"sceneFormat":"text"}');
+    // Global projectSceneFormat still ignores root cocos.config.json.
+    assert.equal(projectSceneFormat(root), 'json');
+    for (const scene of ['assets/Main.scene', 'assets/Main.tscene']) {
+        put('settings/game-agent-playtest.json', JSON.stringify({ scene }));
+        const driver = put('driver.cjs', `void require(${JSON.stringify(path.join(__dirname, 'client.cjs'))}).main([], ${JSON.stringify({
+            root, clientFile: path.join(root, 'driver.cjs'), tools: { sdk: root, node: process.execPath, playwright: 'pw', chrome: 'ch' }, browser: '',
+        })});`);
+        const res = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], { cwd: root, encoding: 'utf8' });
+        assert.equal(res.status, 2, res.stderr + res.stdout);
+        const receipt = JSON.parse(res.stdout);
+        assert.equal(receipt.status, 'UNVERIFIED');
+        assert.equal(receipt.stage, 'plan');
+        assert.match(receipt.diagnostic, /cocos\.config\.json.*settings\/cocos\.config\.json/);
+    }
+});
+
+test('replay and HUD browser node lookups resolve Name~N occurrence syntax in isolated page context', () => {
+    const vm = require('node:vm');
+    const { renderer } = require('./hud.cjs');
+    const replaySource = fs.readFileSync(path.join(__dirname, 'replay.cjs'), 'utf8');
+    const extractFn = name => {
+        const start = replaySource.indexOf(`function ${name}(`);
+        assert.ok(start >= 0, `missing ${name}`);
+        let depth = 0;
+        let end = -1;
+        const bodyStart = replaySource.indexOf(') {', start);
+        assert.ok(bodyStart >= 0, `missing body for ${name}`);
+        for (let i = bodyStart + 2; i < replaySource.length; i++) {
+            if (replaySource[i] === '{') depth++;
+            else if (replaySource[i] === '}' && --depth === 0) { end = i + 1; break; }
+        }
+        assert.ok(end > start);
+        return replaySource.slice(start, end);
+    };
+    function makeNode(name, { children = [], components = {}, activeInHierarchy = true } = {}) {
+        return {
+            name, children, activeInHierarchy,
+            getChildByName: n => children.find(c => c.name === n) ?? null,
+            getComponent: type => components[type] ?? null,
+        };
+    }
+    const mat1 = { effectAsset: { uuid: 'eff-1' }, effectName: 'e', passes: [{}] };
+    const mat2 = { effectAsset: { uuid: 'eff-1' }, effectName: 'e', passes: [{}] };
+    const mesh1 = { enabled: true, enabledInHierarchy: true, getRenderMaterial: () => mat1 };
+    const mesh2 = { enabled: true, enabledInHierarchy: true, getRenderMaterial: () => mat2 };
+    const label2 = { enabled: true, enabledInHierarchy: true, string: 'second' };
+    const literalDecoy = makeNode('Enemy~2', { components: { 'cc.Label': { enabled: true, enabledInHierarchy: true, string: 'decoy' } } });
+    const enemy1 = makeNode('Enemy', { components: { 'cc.Label': { enabled: true, enabledInHierarchy: true, string: 'first' }, 'cc.MeshRenderer': mesh1 } });
+    const enemy2 = makeNode('Enemy', { components: { 'cc.Label': label2, 'cc.MeshRenderer': mesh2 } });
+    const wave = makeNode('Wave', { children: [literalDecoy, enemy1, enemy2] });
+    const scene = makeNode('Main', { children: [wave] });
+    const cc = { director: { getScene: () => scene } };
+
+    // Evaluate each function in an isolated vm context (matching Playwright page.evaluate serialization).
+    const evalIsolated = (fnSource, arg) => vm.runInNewContext(`(${fnSource})(arg)`, { cc, arg });
+    assert.equal(evalIsolated(extractFn('sceneField'), { node: 'Wave/Enemy~2', component: 'cc.Label', field: 'string' }), 'second');
+    assert.equal(evalIsolated(extractFn('sceneField'), { node: 'Wave/Enemy~3', component: 'cc.Label', field: 'string' }), null);
+    const bindings = evalIsolated(extractFn('meshBindings'), { spec: { nodes: ['Wave/Enemy~1', 'Wave/Enemy~2'], independent: true }, expected: 'eff-1' });
+    assert.equal(bindings.bound, true);
+    assert.equal(bindings.independent, true);
+    // HUD renderer toggles the 2nd Enemy's Label, not the literal 'Enemy~2' decoy.
+    evalIsolated(renderer.toString(), { nodePath: 'Wave/Enemy~2', enabled: false, mesh: false });
+    assert.equal(label2.enabled, false);
+    assert.equal(literalDecoy.getComponent('cc.Label').enabled, true);
+});

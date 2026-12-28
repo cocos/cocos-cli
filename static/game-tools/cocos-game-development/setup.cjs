@@ -160,7 +160,7 @@ function saveProfile(project, chosen, saved, write) {
 function setup(project, values) {
     base.validateNodeRuntime();
     base.validateProject(project);
-    const previous = agent.installed(project);
+    const previous = agent.installed(project, true);
     const sceneFormat = engines.projectSceneFormat(project, { strict: true });
     const release = agent.release(__dirname, sceneFormat);
     base.checkFormatUpgrade(previous, release, sceneFormat);
@@ -203,7 +203,7 @@ function setup(project, values) {
         throw new Error('保留本地修改的 Web 客户端，请核对原登记与本地差异。');
     }
     if (standaloneWeb) {
-        assertManagedProtocol(project, managedPath);
+        assertManagedProtocol(project, managedPath, sceneFormat);
         // A pin authenticates the launcher, not our right to edit it. Older
         // standalone launchers embed paths and ignore the machine profile.
         if (requestedTools) {
@@ -277,7 +277,7 @@ function setup(project, values) {
         }
         base.finishMigration(project, pinkDocs, migration, transaction);
         agent.record(base, project, previous, release, { pinkDocs, sceneFormat, web: !custom && !standaloneWeb,
-            formatConflicts: transaction.formatConflicts }, write);
+            formatConflicts: transaction.formatConflicts, preservedGuides: transaction.preservedGuides }, write);
     });
     console.log(`Cocos 游戏开发 Agent 已安装到 ${project}`);
     base.nextSteps(pinkDocs, sceneFormat);

@@ -13,7 +13,7 @@ const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inpu
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
 const { locateBrowser } = require('./portable-tools.cjs');
-const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
+const { assertUnlinked, fileInfo, openState, playtestGuide, sha, sourceFingerprint } = require('./web-source.cjs');
 
 const CODE = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 const GUIDE = '.cocos-agent/web-playtest.md';
@@ -293,17 +293,40 @@ function replayTimeout(minimumMs, remainingMs) {
     return Math.min(available, Math.max(110000, 45000 + 2 * minimumMs));
 }
 
+function unmigratedRootSceneFormat(root, activeFormat) {
+    try {
+        const rootFile = path.join(root, 'cocos.config.json');
+        if (!fileInfo(rootFile)?.isFile()) return null;
+        const rootConfig = JSON.parse(fs.readFileSync(rootFile, 'utf8').replace(/^\uFEFF/, ''));
+        const legacyFormat = [rootConfig?.sceneFormat, rootConfig?.project?.sceneFormat]
+            .find(mode => mode === 'text' || mode === 'json');
+        if (!legacyFormat || legacyFormat === activeFormat) return null;
+        const settingsFile = path.join(root, 'settings/cocos.config.json');
+        if (fileInfo(settingsFile)?.isFile()) {
+            const settingsConfig = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''));
+            const explicit = [settingsConfig?.sceneFormat, settingsConfig?.project?.sceneFormat]
+                .find(mode => mode === 'text' || mode === 'json');
+            if (explicit) return null;
+        }
+        return legacyFormat;
+    } catch { return null; }
+}
+
 // Check both sides of the host queue before selecting or preparing an SDK.
 function readPlan({ root, planPath }) {
+    const invalid = message => ({ error: receipt('UNVERIFIED', 'plan', message) });
+    const format = projectSceneFormat(root);
+    const legacyFormat = unmigratedRootSceneFormat(root, format);
+    if (legacyFormat) {
+        return invalid(`检测到根目录 cocos.config.json 含未迁移的 sceneFormat=${legacyFormat}（与当前 settings 配置 ${format} 不一致）。请先将根目录 cocos.config.json 迁移到 settings/cocos.config.json 后再运行试玩。`);
+    }
     const info = fs.statSync(planPath, { throwIfNoEntry: false });
     if (!info?.isFile()) return {};
-    const invalid = message => ({ error: receipt('UNVERIFIED', 'plan', message) });
     if (info.size > 128000) return invalid('验收方案超过 128 KB');
     const planBytes = fs.readFileSync(planPath);
     let plan;
     try { plan = JSON.parse(planBytes.toString('utf8')); }
     catch { return invalid(`请核对 ${path.relative(root, planPath)} 的 JSON 格式。`); }
-    const format = projectSceneFormat(root);
     const extension = format === 'text' ? '.tscene' : '.scene';
     const matches = name => typeof name === 'string' && path.extname(name) === extension;
     if (!matches(plan?.scene) || (plan.extraScenes !== undefined &&
@@ -319,7 +342,7 @@ async function run(context, signal) {
     const { plan, planBytes, error } = readPlan(context);
     if (error) return error;
     if (!plan) {
-        return receipt('UNVERIFIED', 'plan', `请根据用户原需求编写 ${path.relative(root, planPath)}，逐项核对玩家输入和可观察变化。格式见 ${GUIDE}。`);
+        return receipt('UNVERIFIED', 'plan', `请根据用户原需求编写 ${path.relative(root, planPath)}，逐项核对玩家输入和可观察变化。${playtestGuide(root).note}`);
     }
     const planDigest = sha(planBytes);
     let resolved;
@@ -343,7 +366,13 @@ async function run(context, signal) {
         fs.writeFileSync(localPlan, planBytes);
         const validation = await capture(node, [runner, localPlan], { timeout: 15000, deadline, signal });
         if (validation.code !== 0) {
-            return receipt('UNVERIFIED', 'plan', `请核对 ${path.relative(root, planPath)} 和 ${GUIDE}。${validation.stderr.trim().slice(0, 500)}`);
+            const guideInfo = playtestGuide(root);
+            const hint = guideInfo.guide
+                ? (guideInfo.conflicting
+                    ? `和 ${guideInfo.guide}（sceneFormat=${guideInfo.format}，需使用 ${guideInfo.extension}）`
+                    : `和 ${guideInfo.guide}`)
+                : `（${guideInfo.note}）`;
+            return receipt('UNVERIFIED', 'plan', `请核对 ${path.relative(root, planPath)} ${hint}。${validation.stderr.trim().slice(0, 500)}`);
         }
         const minimumMs = Number(validation.stdout) || 0;
         if (!replayTimeout(minimumMs, deadline - performance.now())) return receipt('UNVERIFIED', 'plan', splitPlan);

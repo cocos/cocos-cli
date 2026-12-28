@@ -7,7 +7,7 @@ import {
     textYamlAssetOccurrences,
 } from '../asset-paths';
 import { DiagnosticCode } from '../codes';
-import { looksLikeCid, parseComponentKey } from '../common';
+import { looksLikeCid, parseComponentKey, splitAssetFragment } from '../common';
 import { loadFormatDefaults } from '../defaults';
 import { jsonPointer } from '../document';
 import { loadTsceneDocument, metaUuidOf, TsceneProject } from '../document-loader';
@@ -453,7 +453,9 @@ export function backfillTsceneAnchors(
             if (RESERVED_ANCHOR_BLOCK_KEYS.has(child.key)) continue;
             if (nodeTable.byPublic.has(child.key) || nodeTable.byName.has(child.key)) continue;
             if (isRoot && kind === 'scene' && sceneTable.byPublic.has(child.key)) continue;
-            if (child.key.includes('.')) continue;
+            const dotHead = child.key.split(/[.[]/, 1)[0];
+            if (dotHead !== child.key && (nodeTable.byPublic.has(dotHead) || nodeTable.byName.has(dotHead))) continue;
+            if (isRoot && kind === 'scene' && dotHead !== child.key && sceneTable.byPublic.has(dotHead)) continue;
             addTypeName(child.key);
         }
     }
@@ -984,6 +986,16 @@ export function projectAnchoredAssetScalarEdits(
     });
     if (!pass1) return undefined;
 
+    const sameAssetRef = (actual: string, expected: string): boolean => {
+        if (actual === expected) return true;
+        if (actual.startsWith('db://') && expected.startsWith('db://')) {
+            const a = splitAssetFragment(actual);
+            const e = splitAssetFragment(expected);
+            if (a.path === e.path && (e.fragment === undefined || a.fragment === e.fragment)) return true;
+        }
+        return false;
+    };
+
     // Pass 2: verify scalar `*alias` occurrences still evaluate to their intended post-fix values;
     // detach only an `*alias` whose `&anchor` diverged from it.
     const pass2 = editTextYamlAssetScalars(pass1.text, item => {
@@ -993,9 +1005,9 @@ export function projectAnchoredAssetScalarEdits(
         const afterRef = after.get(pointer);
         const origVal = origSourceMap.get(pointer);
         if (afterRef !== undefined && afterRef !== beforeRef) {
-            return item.value !== afterRef ? afterRef : undefined;
+            return !sameAssetRef(item.value, afterRef) ? afterRef : undefined;
         }
-        if (afterRef === beforeRef && origVal !== undefined && item.value !== origVal) {
+        if (afterRef === beforeRef && origVal !== undefined && !sameAssetRef(item.value, afterRef ?? origVal)) {
             return origVal;
         }
         return undefined;

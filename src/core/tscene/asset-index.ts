@@ -394,6 +394,25 @@ export class AssetIndex {
             scored.push({ ref, score });
         };
 
+        const findSubForSuggestion = (subs: readonly AssetEntry[]): AssetEntry | undefined => {
+            const exact = matchSubAsset(subs, subSuffix, { allowCaseInsensitiveId: true });
+            if (exact) return exact;
+            const byPreferred = subs.filter(s => preferredSubName(s)?.toLowerCase() === subLower);
+            if (byPreferred.length === 1) return byPreferred[0];
+            const byName = subs.filter(s => s.subName?.toLowerCase() === subLower);
+            if (byName.length === 1) return byName[0];
+            const byId = subs.filter(s => s.subId?.toLowerCase() === subLower);
+            if (byId.length === 1) return byId[0];
+            const defaultImp = Object.entries(DEFAULT_SUBASSET_IMPORTERS).find(([k]) => k.toLowerCase() === subLower)?.[1];
+            if (defaultImp) {
+                const unnamed = subs.filter(s => !s.subName && s.importer === defaultImp);
+                if (unnamed.length === 1) return unnamed[0];
+                const byImp = subs.filter(s => s.importer === defaultImp);
+                if (byImp.length === 1) return byImp[0];
+            }
+            return undefined;
+        };
+
         for (const [candidateAlias, entries] of this.mainByAlias.entries()) {
             if (entries.length !== 1) continue;
             const main = entries[0];
@@ -405,7 +424,7 @@ export class AssetIndex {
                 let ref = `asset://${candidateAlias}`;
                 if (subLower) {
                     const subs = this.subAssetsByMainUrl.get(main.url) ?? [];
-                    const subMatch = subs.find(s => s.subName?.toLowerCase() === subLower || s.subId?.toLowerCase() === subLower);
+                    const subMatch = findSubForSuggestion(subs);
                     const sel = subMatch ? canonicalSubSelector(candidateAlias, subs, subMatch) : undefined;
                     if (sel) ref = `asset://${candidateAlias}@${sel}`;
                 }
@@ -425,7 +444,7 @@ export class AssetIndex {
                 let ref = main.pathUrl;
                 if (subLower) {
                     const subs = this.subAssetsByMainUrl.get(main.url) ?? [];
-                    const subMatch = subs.find(s => s.subName?.toLowerCase() === subLower || s.subId?.toLowerCase() === subLower);
+                    const subMatch = findSubForSuggestion(subs);
                     if (subMatch) ref = subMatch.pathUrl;
                 }
                 push(ref, dist + 0.1);
@@ -579,14 +598,24 @@ export class AssetIndex {
         if (!matched) return [];
         const lower = subSuffix.toLowerCase();
         const refs = new Set<string>();
+        const resolvesTo = (selector: string | undefined, target: AssetEntry): string | undefined => {
+            if (!selector) return undefined;
+            const ref = `asset://${alias}@${selector}`;
+            const lookup = this.lookupAlias(ref);
+            return lookup.status === 'found' && lookup.entry === target ? ref : undefined;
+        };
         for (const sub of subs) {
             if (sub === matched) continue;
             const name = preferredSubName(sub);
-            const fallback = !sub.subName && name?.toLowerCase() === lower ? canonicalSubSelector(alias, subs, sub) : undefined;
-            for (const selector of [sub.subName ?? fallback, sub.subId]) {
-                if (selector && selector !== subSuffix && selector.toLowerCase() === lower) {
-                    refs.add(`asset://${alias}@${selector}`);
-                }
+            const nameCollides = Boolean(name && name !== subSuffix && name.toLowerCase() === lower);
+            const idCollides = Boolean(sub.subId && sub.subId !== subSuffix && sub.subId.toLowerCase() === lower);
+            if (nameCollides) {
+                const ref = resolvesTo(name, sub) ?? resolvesTo(sub.subId, sub);
+                if (ref) refs.add(ref);
+            }
+            if (idCollides) {
+                const ref = resolvesTo(sub.subId, sub);
+                if (ref) refs.add(ref);
             }
         }
         return [...refs].sort();
@@ -644,48 +673,21 @@ export class AssetIndex {
                     : { status: 'found', entry: mainEntry };
             }
             const subs = this.subAssetsByMainUrl.get(mainEntry.url) ?? [];
-            const byName = subs.find(sub => sub.subName === subSuffix);
-            if (byName) {
+            const matched = matchSubAsset(subs, subSuffix);
+            if (matched) {
+                const actualPath = matched.subId === subSuffix ? `${mainEntry.pathUrl}@${matched.subId}` : matched.pathUrl;
                 return mainCaseMismatch
-                    ? { status: 'case-mismatch', entry: byName, actualPath: byName.pathUrl }
-                    : { status: 'found', entry: byName };
-            }
-            const byId = subs.find(sub => sub.subId === subSuffix);
-            if (byId) {
-                return mainCaseMismatch
-                    ? { status: 'case-mismatch', entry: byId, actualPath: `${mainEntry.pathUrl}@${byId.subId}` }
-                    : { status: 'found', entry: byId };
-            }
-            const importer = DEFAULT_SUBASSET_IMPORTERS[subSuffix];
-            if (importer) {
-                const unnamed = subs.filter(sub => !sub.subName && sub.importer === importer);
-                if (unnamed.length === 1) {
-                    return mainCaseMismatch
-                        ? { status: 'case-mismatch', entry: unnamed[0], actualPath: `${mainEntry.pathUrl}@${unnamed[0].subId}` }
-                        : { status: 'found', entry: unnamed[0] };
-                }
-                const byImp = subs.filter(sub => sub.importer === importer);
-                if (byImp.length === 1) {
-                    return mainCaseMismatch
-                        ? { status: 'case-mismatch', entry: byImp[0], actualPath: byImp[0].pathUrl }
-                        : { status: 'found', entry: byImp[0] };
-                }
-            }
-            const derivedId = subSuffix.split('@').map(subAssetId).join('@');
-            const byDerived = subs.find(sub => sub.subId === derivedId);
-            if (byDerived) {
-                return mainCaseMismatch
-                    ? { status: 'case-mismatch', entry: byDerived, actualPath: byDerived.pathUrl }
-                    : { status: 'found', entry: byDerived };
+                    ? { status: 'case-mismatch', entry: matched, actualPath }
+                    : { status: 'found', entry: matched };
             }
             const lowerSuffix = subSuffix.toLowerCase();
-            const byLowerName = subs.find(sub => sub.subName?.toLowerCase() === lowerSuffix);
-            if (byLowerName) {
-                return { status: 'case-mismatch', entry: byLowerName, actualPath: byLowerName.pathUrl };
+            const byLowerId = subs.filter(sub => sub.subId?.toLowerCase() === lowerSuffix);
+            if (byLowerId.length === 1) {
+                return { status: 'case-mismatch', entry: byLowerId[0], actualPath: `${mainEntry.pathUrl}@${byLowerId[0].subId}` };
             }
-            const byLowerId = subs.find(sub => sub.subId?.toLowerCase() === lowerSuffix);
-            if (byLowerId) {
-                return { status: 'case-mismatch', entry: byLowerId, actualPath: `${mainEntry.pathUrl}@${byLowerId.subId}` };
+            const byLowerName = subs.filter(sub => sub.subName?.toLowerCase() === lowerSuffix);
+            if (byLowerName.length === 1) {
+                return { status: 'case-mismatch', entry: byLowerName[0], actualPath: byLowerName[0].pathUrl };
             }
             return {
                 status: 'subasset-missing',

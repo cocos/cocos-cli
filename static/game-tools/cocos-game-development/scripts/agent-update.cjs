@@ -52,6 +52,15 @@ function check(project, db, { automatic = false, confirm } = {}) {
     const origin = fingerprint(root);
     // Older CLIs may have no variants/text tree to hash at all.
     const version = releaseVersion(root);
+    const textVariant = path.join(path.resolve(root, '../../..'), 'static/game-agent/cocos-game-development/variants/text');
+    const supportsFormat = Boolean(fs.lstatSync(textVariant, { throwIfNoEntry: false })?.isDirectory());
+    if ((formatChanged || currentFormat === 'text') && !supportsFormat) {
+        if (confirm !== undefined) {
+            throw new Error('分发 CLI 不支持 sceneFormat，请使用新版 CLI 执行 cocos agent update。');
+        }
+        if (pending?.origin === origin) put(db, NOTICE, null);
+        return `AGENT_OLDER_CLI ${before.version} (分发 CLI 不支持 sceneFormat=${currentFormat}，请使用新版 CLI 执行 cocos agent update)`;
+    }
     const target = formatChanged && older(before.version, version) ? { version } : release(root, currentFormat);
     const downgrade = older(before.version, target.version);
     const available = !downgrade && (formatChanged || target.digest !== before.digest);
@@ -60,8 +69,23 @@ function check(project, db, { automatic = false, confirm } = {}) {
         return `AGENT_OLDER_CLI ${before.version} (sceneFormat 已变更为 ${currentFormat}，请使用新版 CLI 执行 cocos agent update)`;
     }
     const id = fingerprint([project, origin, before.digest, before.hash, target, currentFormat]).slice(0, 16);
+    const label = item => item.version + '@' + item.digest.slice(0, 8);
+    const updateNotice = () => 'AGENT_UPDATE ' + label(before) + ' → ' + label(target)
+        + (formatChanged ? ` (sceneFormat: ${before.sceneFormat} → ${currentFormat})` : '')
+        + ' 询问开发者是否升级 Agent，未同意沿用当前版。仅明确同意本版后由你执行 cocos agent update --confirm ' + id;
     if (confirm !== undefined) {
-        if (!available || id !== confirm) throw new Error(stale);
+        if (!available) throw new Error(stale);
+        if (id !== confirm) {
+            // Transition cleanly from a pre-sceneFormat (9d8446f8) notice whose ID
+            // hashed the whole tree without sceneFormat, only when inputs still match.
+            const legacyTarget = release(root);
+            const legacyId = fingerprint([project, origin, before.digest, before.hash, legacyTarget]).slice(0, 16);
+            if (confirm === legacyId) {
+                put(db, NOTICE, { origin, id });
+                return `旧版升级确认已切换为按场景格式（sceneFormat=${currentFormat}）校验，请使用新的确认编号。\n` + updateNotice();
+            }
+            throw new Error(stale);
+        }
         const base = require(path.join(root, 'install.cjs'));
         if (typeof base.planReleaseUpdate !== 'function') {
             throw new Error('所选分发 CLI 不支持升级失败回滚，请先更新该 CLI 并重新检查。');
@@ -89,10 +113,7 @@ function check(project, db, { automatic = false, confirm } = {}) {
     }
     if (automatic && pending?.id === id) return;
     put(db, NOTICE, { origin, id });
-    const label = item => item.version + '@' + item.digest.slice(0, 8);
-    return 'AGENT_UPDATE ' + label(before) + ' → ' + label(target)
-        + (formatChanged ? ` (sceneFormat: ${before.sceneFormat} → ${currentFormat})` : '')
-        + ' 询问开发者是否升级 Agent，未同意沿用当前版。仅明确同意本版后由你执行 cocos agent update --confirm ' + id;
+    return updateNotice();
 }
 
 function main(args) {
