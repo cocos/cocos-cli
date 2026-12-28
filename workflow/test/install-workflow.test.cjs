@@ -516,6 +516,11 @@ test('quick-game tools come from plugins, even with a legacy CLI cache', async t
         write(root, cache + '-extra/keep.txt');
     }
     const siblings = archives.map(file => file.slice(0, -4) + '-extra/keep.txt');
+    const remote = 'packages/platforms/oppo@partner/dist/builder/oppo-mini-game/remote';
+    write(root, remote + '/bundle.js');
+    write(root, remote + '/scene.bin');
+    write(root, remote + '-config.json');
+    siblings.push(remote + '-config.json');
     for (const name of obsolete) write(root, 'static/tools/' + name + '/node_modules/old/index.js');
     const manifest = Object.fromEntries(obsolete.map(name => [name, { url: 'old' }]));
     write(root, toolManifestPath, manifest);

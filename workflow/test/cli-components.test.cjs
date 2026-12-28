@@ -200,6 +200,28 @@ function writeUnzipper(platforms, plugin) {
     write(platforms, prefix + 'bin/unzip.exe');
 }
 
+test('OPPO game files left after a failed build never enter the plugin or its revision', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    const options = { source: root, platforms };
+    const remote = 'oppo/dist/builder/oppo-mini-game/remote';
+    write(platforms, 'oppo/package.json', { contributes: { builder: { register: true, platform: 'oppo-mini-game' } } });
+    writeUnzipper(platforms, 'oppo');
+    const archive = 'oppo/tools/quickgame-toolkit.zip';
+    const zip = new (require('jszip'))().file('lib/bin/index.js', 'run()');
+    write(platforms, archive);
+    fs.writeFileSync(path.join(platforms, archive), await zip.generateAsync({ type: 'nodebuffer' }));
+    write(platforms, remote + '-config.json', '{}');
+    const revision = await cliRevision(await planCliComponents(options));
+    write(platforms, remote + '/scene.bin');
+    write(platforms, remote + '/bundle.js');
+    const plan = await planCliComponents(options);
+    const paths = plan.components['platform-oppo'].files.map(file => file.path);
+    assert.ok(paths.includes('packages/platforms/' + remote + '-config.json'));
+    assert.ok(!paths.some(file => file.startsWith('packages/platforms/' + remote + '/')));
+    assert.equal(await cliRevision(plan), revision);
+});
+
 test('npm plugins require the Huawei tool entry in the archive, even if it has been extracted', async t => {
     const { root } = await fixture(t);
     const platforms = temporary(t);

@@ -126,6 +126,9 @@ test('CLI snapshot carries the unzipper from older OPPO manifests without modify
     const manifest = { name: 'oppo', devDependencies: { 'v-unzip': '^1.1.0', unused: '*' },
         contributes: { builder: { register: true, platform: 'oppo-mini-game' } } };
     write(options.source, prefix + 'package.json', manifest);
+    const remote = prefix + 'dist/builder/oppo-mini-game/remote';
+    write(options.source, remote + '/bundle.js', 'old game');
+    write(options.source, remote + '-config.json', '{}');
     const archive = prefix + 'tools/quickgame-toolkit.zip';
     write(options.source, archive, '');
     const zip = new (require('jszip'))().file('lib/bin/index.js', 'tool');
@@ -139,6 +142,8 @@ test('CLI snapshot carries the unzipper from older OPPO manifests without modify
     write(options.source, unzip + 'bin/unzip.exe', 'windows');
     await packSdk(options);
     const deployed = JSON.parse(fs.readFileSync(path.join(options.output, prefix, 'package.json')));
+    assert.ok(!fs.existsSync(path.join(options.output, remote)));
+    assert.ok(fs.existsSync(path.join(options.output, remote + '-config.json')));
     assert.deepEqual(deployed.dependencies, { 'v-unzip': '^1.1.0' });
     assert.deepEqual(deployed.devDependencies, { unused: '*' });
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(options.source, prefix, 'package.json'))), manifest);

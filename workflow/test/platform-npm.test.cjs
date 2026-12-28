@@ -174,6 +174,15 @@ test('a CDN npm platform package must carry the matching server-managed key iden
     await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Missing v-unzip runtime dependency/);
     manifest.dependencies = { 'v-unzip': '^1.1.0' };
     assert.deepEqual((await unpack(oppoIdentity, oppoIdentity)).metadata.installPlatformDependencies, ['packages/platforms/sudv2/']);
+
+    const oldGame = 'dist/builder/oppo-mini-game/remote/bundle';
+    payload[oldGame + '.ccc'] = 'old game';
+    await fs.mkdir(dirname(join(root, oldGame)), { recursive: true });
+    await fs.writeFile(join(root, oldGame + '.ccc'), 'old game');
+    await fs.writeFile(join(root, 'loader/modules.json'), JSON.stringify(['dist/config.js', oldGame + '.js']));
+    await assert.rejects(unpack(undefined, undefined, false), error =>
+        error instanceof require('../release-platform-npm.cjs').StalePlatformNpmError && error.forceRebuild && /game cache/.test(error.message));
+    await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Unexpected game cache/);
 });
 
 test('the FTP origin reuses the verified archive for the same platform commit after re-encryption', async t => {

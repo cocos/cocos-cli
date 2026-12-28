@@ -311,7 +311,7 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
             if (name === '.bin' || isExcludedName(name)) return;
-            if (relative.startsWith('/tools/') && isQuickGameCache(PLATFORMS_DIR + '/' + entry + relative)) return;
+            if (isQuickGameCache(PLATFORMS_DIR + '/' + entry + relative)) return;
             const real = await fsp.realpath(source).catch(error => {
                 // Local plugins may contain dangling links. Every staged release file is required.
                 if (platformLockSha256 || error.code !== 'ENOENT') throw error;

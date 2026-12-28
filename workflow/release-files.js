@@ -19,8 +19,10 @@ const legacySceneRuntimeFiles = [
 const platformsDir = 'packages/platforms';
 // These builders extract their ZIP in place and may leave a previous game's files beside it.
 function isQuickGameCache(file) {
-    const match = /^packages\/platforms\/[^/]+\/tools\/([^/]+)(?:\/|$)/i.exec(file);
-    return Boolean(match && quickGameCaches.has(match[1].toLowerCase()));
+    const match = /^packages\/platforms\/[^/]+\/((?:tools|dist\/builder)\/.+)$/i.exec(file);
+    if (!match) return false;
+    const relative = match[1].toLowerCase();
+    return quickGameCaches.some(cache => relative === cache || relative.startsWith(cache + '/'));
 }
 
 const platformRuntimeDirs = ['dist', 'static', 'i18n', 'tools', 'webgame'];
@@ -36,7 +38,7 @@ function platformRuntimePath(file, { includeDependencies = false, includeDirecto
     const [, , , area, ...children] = file.split('/');
     if (!area) return true;
     if (area === 'node_modules') return includeDependencies;
-    if (area === 'tools' && isQuickGameCache(file)) return false;
+    if (isQuickGameCache(file)) return false;
     if (area === 'loader') {
         const relative = children.join('/');
         if (includeDirectories && (!relative || relative === target)) return true;
@@ -54,7 +56,7 @@ async function collectReleaseFiles(rootDir, ignore, platform = process.platform,
         // Match the ZIP exclusions before hashing the tool payload.
         'static/tools/**/*.DS_Store', 'static/tools/**/*.Thumbs.db'];
     // Prune large unpacked node_modules trees before globbing the platform sources.
-    for (const name of quickGameCaches) ignore.push(platformsDir + '/*/tools/' + name + '/**');
+    for (const cache of quickGameCaches) ignore.push(platformsDir + '/*/' + cache + '/**');
     const tools = getToolsForPlatform(platform);
     // Globs with a literal prefix start inside that directory, even with link traversal disabled.
     const inputDirs = ['static', toolsDir, 'packages', ...tools.map(tool => toolsDir + '/' + tool.dist)];

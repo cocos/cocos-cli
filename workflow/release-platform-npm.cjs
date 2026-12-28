@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, posix } = require('node:path');
 const tar = require('tar');
+const { isQuickGameCache } = require('./release-files');
 const { requiredQuickGameTool } = require('./host-tools');
 const { mapReleaseItems } = require('./utils');
 const { downloadFromMirror } = require('./release-engine-sdk');
@@ -163,17 +164,19 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
             !paths.has('loader/hooks.cjs')))) {
         throw new Error('Platform archive manifest does not match release: ' + platform);
     }
-    // Older protected OPPO packages lost v-unzip when devDependencies were stripped.
-    // A current source commit can still point to such a package in a cached lock.
-    if (requiredQuickGameTool(packaged, platform) && !packaged.dependencies?.['v-unzip']) {
-        const message = 'Missing v-unzip runtime dependency in platform package: ' + platform;
+    // A current source commit can still point to an older package in a cached lock.
+    // Dropping a cached JS module alone would leave a dangling loader entry.
+    const ids = JSON.parse(await fs.readFile(join(output, moduleList), 'utf8'));
+    assertEncryptedModules(ids, paths, platform);
+    const missingUnzip = requiredQuickGameTool(packaged, platform) && !packaged.dependencies?.['v-unzip'];
+    if (missingUnzip || ids.some(id => isQuickGameCache('packages/platforms/' + platform + '/' + id))) {
+        const message = missingUnzip ? 'Missing v-unzip runtime dependency in platform package: ' + platform
+            : 'Unexpected game cache in platform modules: ' + platform;
         if (keyIdentity) throw new Error(message);
         const stale = new StalePlatformNpmError(message + '. Rebuild with the updated platform packer.');
         stale.forceRebuild = true;
         throw stale;
     }
-    const ids = JSON.parse(await fs.readFile(join(output, moduleList), 'utf8'));
-    assertEncryptedModules(ids, paths, platform);
     const runtimeIds = ids.filter(id => !probeIds.has(id));
     try {
         assertPinkBuildEntries(packaged, platform, entry => selectedNames.has(entry));

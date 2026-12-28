@@ -11,7 +11,9 @@ const quickGameTools = new Map([
     ['huawei-quick-game', { name: 'huawei-rpk-tools', entry: 'index.js' }],
     ['honor-mini-game', { name: 'honor-pack-tools', entry: 'package.json' }],
 ]);
-const quickGameCaches = new Set([...quickGameTools.values()].map(tool => tool.name));
+const quickGameCaches = [...quickGameTools.values()].map(tool => 'tools/' + tool.name);
+// OPPO moves the game's remote assets here until RPK packaging succeeds.
+quickGameCaches.push('dist/builder/oppo-mini-game/remote');
 
 function requiredQuickGameTool(manifest, directory) {
     const builder = manifest.contributes?.builder;
