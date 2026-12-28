@@ -187,6 +187,80 @@ test('independent audit binds the browser JSON, log and screenshots and rejects 
     assert.throws(() => audit(root, plan, { ...receipt, evidence: '../browser.json' }));
 });
 
+test('Goal status and Stop recognize the default Playwright browser until the executable changes', t => {
+    const { locateBrowser } = require('../web-playtest/portable-tools.cjs');
+    const { buildInputFingerprint } = require('../web-playtest/build-inputs.cjs');
+    const { root, write } = fixture(t);
+    const sdk = fixture(t);
+    const runtime = fixture(t);
+    sdk.write('dist/cli.js', '');
+    sdk.write('packages/engine/package.json', {});
+    write(plan.scene, []);
+    const browser = path.join(runtime.root, 'browser.exe');
+    runtime.write('playwright/package.json', { name: 'playwright-core' });
+    runtime.write('browser.exe', 'first');
+    fs.chmodSync(browser, 0o755);
+    runtime.write('playwright/launcher.cjs', `exports.chromium = { executablePath: () => ${JSON.stringify(browser)} };`);
+    const original = process.env;
+    t.after(() => { process.env = original; });
+    process.env = { ...original, COCOS_AGENT_SDK: sdk.root, COCOS_AGENT_NODE: process.execPath, COCOS_ENGINE_ROOT: '',
+        PLAYWRIGHT_MODULE: path.join(runtime.root, 'playwright/launcher.cjs'), CHROME_BIN: '', SELENIUM_REMOTE_URL: '' };
+    const goal = command(root, 'set');
+    const resolved = resolvePlaytestEngine(root);
+    const tools = { ...resolved, ...locateBrowser(root, resolved) };
+    assert.equal(tools.chrome, browser);
+    const files = evidence(root, write);
+    const inputs = buildInputFingerprint(tools, root, path.join(root, 'temp/game-agent-web'), performance.now() + 60000);
+    assert.equal(inputs?.reusable, true, inputs?.diagnostic);
+    const source = sourceFingerprint(root);
+    const receipt = { ...files, source, plan_sha256: goal.plan_sha256, sdk: tools.sdk, engine: tools.engine,
+        sdk_initialization: null, engine_key: tools.engineKey, build_inputs: inputs.digest,
+        build_identity: receiptKeyFor({ source, planDigest: goal.plan_sha256, pin: preview.clientPin(root), tools })(inputs) };
+    const play = t.mock.method(preview, 'play', () => receipt);
+    assert.equal(command(root, 'verify').status, 'PASS');
+    assert.equal(command(root, 'status').status, 'PASS');
+    assert.equal(stop(root, 0).reused, true);
+    assert.equal(play.mock.callCount(), 1);
+    runtime.write('browser.exe', 'replaced');
+    assert.equal(command(root, 'status').status, 'UNVERIFIED');
+    process.env.SELENIUM_REMOTE_URL = 'http://localhost:4444';
+    assert.equal(buildInputFingerprint(tools, root, path.join(root, 'temp/game-agent-web'), performance.now() + 60000).reusable, false);
+});
+
+test('browser lookup prefers an explicit executable, then the default headless shell, then full Chromium', t => {
+    const { locateBrowser } = require('../web-playtest/portable-tools.cjs');
+    const original = process.env;
+    t.after(() => { process.env = original; });
+    process.env = { ...original, PWDEBUG: '' };
+    const { root, write } = fixture(t);
+    const shell = path.join(root, 'shell.exe');
+    const full = path.join(root, 'full.exe');
+    write('node_modules/playwright/package.json', { name: 'playwright' });
+    write('node_modules/playwright/index.js', `exports.chromium = { executablePath: () => ${JSON.stringify(full)} };`);
+    write('node_modules/playwright-core/lib/coreBundle.js', `exports.registry = { registry: {
+        findExecutable: name => name === 'chromium-headless-shell' && { executablePath: () => ${JSON.stringify(shell)} },
+    } };`);
+    const lookup = chrome => locateBrowser(root, { node: process.execPath, sdk: root, paths: { chrome } }).chrome;
+    assert.equal(lookup(), '');
+    write('full.exe', 'full');
+    fs.chmodSync(full, 0o755);
+    assert.equal(lookup(), full);
+    write('shell.exe', 'headless');
+    fs.chmodSync(shell, 0o755);
+    assert.equal(lookup(), shell);
+    assert.equal(lookup(full), full);
+    process.env.PWDEBUG = '1';
+    assert.equal(lookup(), full);
+    process.env.PWDEBUG = '';
+    assert.throws(() => lookup(path.join(root, 'missing.exe')), /Chrome/);
+    fs.unlinkSync(full);
+    assert.equal(lookup(), shell);
+    write('node_modules/playwright/package.json', { name: 'custom-launcher' });
+    write('node_modules/playwright/index.js', "require('fs').writeFileSync(__filename + '.ran', '');");
+    assert.equal(lookup(), '');
+    assert.equal(fs.existsSync(path.join(root, 'node_modules/playwright/index.js.ran')), false);
+});
+
 test('Goal reuses a verified turn only with the same normalized build environment and reusable inputs', t => {
     const { root, write } = fixture(t);
     const original = process.env;

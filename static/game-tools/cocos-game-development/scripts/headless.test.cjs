@@ -60,6 +60,58 @@ test('headless rejects an ambiguous type and uses the exact indexed component pa
     assert.equal((await run(check.map(v => v === label.type ? label.path : v), connect)).status, 'UNVERIFIED');
 });
 
+test('snapshot and verify read the Scene API dump shapes without losing falsy values', async () => {
+    const { DumpConverter } = require('tsx/cjs/api').require('../../../../src/core/scene/main-process/proxy/dump-converter.ts', __filename);
+    const field = value => ({ value });
+    const component = { component_path: label.path, type: label.type, cid: 'label-class', value: {
+        uuid: field(label.uuid), name: field('Score<Label>'), enabled: field(false),
+        string: field(''), type: field(0), font: field(null),
+    } };
+    const nodeFields = {
+        active: false, position: { x: 1, y: 0, z: -5 }, rotation: { x: 0, y: 0, z: 90 },
+        scale: { x: 1, y: 1, z: 1 }, mobility: 0, layer: 0,
+    };
+    const info = DumpConverter.toNode({
+        uuid: field('node-id'), name: field('Score'), __comps__: [component],
+        ...Object.fromEntries(Object.entries(nodeFields).map(([key, value]) => [key, field(value)])),
+    }, { path: node });
+    const { connect } = fixture({ 'scene-query-node': info, 'scene-query-component': DumpConverter.toComponent(component) });
+    for (const [selector, fields] of [
+        [[], { name: 'Score', nodeId: 'node-id', ...nodeFields }],
+        [['--component', label.type], { enabled: false, name: 'Score<Label>', uuid: label.uuid, string: '', type: 0, font: null }],
+    ]) {
+        for (const [key, value] of Object.entries(fields)) {
+            const args = ['--node', node, ...selector, '--property', key];
+            const snapshot = await run(['snapshot', ...args], connect);
+            assert.equal(snapshot.status, 'OBSERVED', key);
+            assert.deepEqual(snapshot.property, { name: key, value });
+            const verify = await run(['verify', '--scene', scene, ...args, '--equals', JSON.stringify(value)], connect);
+            assert.equal(verify.status, 'PASS', key);
+        }
+        const hidden = await run(['snapshot', '--node', node, ...selector, '--property', 'properties'], connect);
+        assert.equal(hidden.status, 'UNVERIFIED');
+    }
+});
+
+test('enabled uses confirmed component detail and never guesses from a summary or nested property', async () => {
+    const { data, connect } = fixture();
+    const detail = data['scene-query-component'];
+    const args = ['verify', '--scene', scene, '--node', node, '--component', label.path, '--property', 'enabled', '--equals', 'true'];
+    detail.enabled = false;
+    const result = await run(args, connect);
+    assert.equal(result.status, 'FAIL');
+    assert.equal(result.component.enabled, false);
+    assert.equal(result.property.value, false);
+    detail.properties.enabled = { value: true };
+    delete detail.enabled;
+    assert.equal((await run(args, connect)).status, 'UNVERIFIED');
+    detail.enabled = 'true';
+    assert.equal((await run(args, connect)).status, 'UNVERIFIED');
+    detail.enabled = true;
+    detail.type = 'cc.Sprite';
+    assert.equal((await run(args, connect)).status, 'UNVERIFIED');
+});
+
 test('headless compares typed values strictly and checks the requested asset', async () => {
     const { data, connect } = fixture();
     const args = ['verify', '--scene', scene, '--node', node, '--property', 'active', '--equals'];

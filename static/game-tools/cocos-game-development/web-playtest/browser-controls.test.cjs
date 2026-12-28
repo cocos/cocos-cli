@@ -59,9 +59,13 @@ test('reports the minimum observation and input time when validating a plan', ()
             assert.equal(result.status, 0, result.stderr);
             return Number(result.stdout);
         };
-        assert.equal(minimum(), 2500 + 15000 + (300 + 60) * 2);
-        assert.equal(minimum({ afterStep: 2, targets: [{ name: 'Title', rect: [0, 0, 0.2, 0.3] }] }), 2500 + 15000 + (300 + 60) * 2);
-        assert.equal(minimum(undefined, { performance: { maxP95Ms: 40 } }), minimum() + 15000);
+        const base = minimum();
+        assert.equal(base, 2500 + 15000 + (300 + 60) * 2);
+        assert.equal(minimum({ afterStep: 2, targets: [{ name: 'Title', rect: [0, 0, 0.2, 0.3] }] }), base);
+        assert.equal(minimum(undefined, { performance: { maxP95Ms: 40 } }), base + 15000);
+        const slow = { samples: 180, maxP95Ms: 135 };
+        const { samplingWindow } = require('../scripts/playtest-quality.cjs');
+        assert.equal(minimum(undefined, { performance: slow }), base + samplingWindow(slow).timeoutMs);
         steps.push(step, step);
         assert.equal(minimum(), 4 * 2500 + 15000 + (300 + 60) * 5);
         const validate = (sequence = [step]) => {
@@ -118,6 +122,30 @@ test('quality evidence must match the plan and recomputed observations', () => {
         { intervalsMs: Array(60).fill(25), p95Ms: 25 }]) {
         assert.throws(() => validateEvidence(spec, { ...evidence, performance: { ...evidence.performance, ...patch } }), /quality/);
     }
+});
+
+test('frame sampling reserves enough time for low frame rates and keeps timers in range', async () => {
+    const { inspect } = require('./quality.cjs');
+    const { samplingWindow } = require('../scripts/playtest-quality.cjs');
+    const slow = { samples: 180, maxP95Ms: 135 };
+    const { timeoutMs } = samplingWindow(slow);
+    assert(timeoutMs > (slow.samples + 1) * slow.maxP95Ms);
+    assert(timeoutMs > samplingWindow({ ...slow, samples: 20 }).timeoutMs);
+    assert(timeoutMs > samplingWindow({ ...slow, maxP95Ms: 40 }).timeoutMs);
+    assert.deepEqual(samplingWindow({ maxP95Ms: 400 }), samplingWindow({ samples: 60, maxP95Ms: 400 }));
+    const extreme = samplingWindow({ ...slow, maxP95Ms: Number.MAX_VALUE });
+    assert(Number.isSafeInteger(extreme.timeoutMs) && extreme.timeoutMs >= timeoutMs && extreme.timeoutMs <= 0x7fffffff);
+
+    let received;
+    const result = await inspect({ performance: slow }, {
+        evaluate: async (_, options) => {
+            received = options;
+            return Array(options.samples).fill(100);
+        },
+    });
+    assert.deepEqual(received, { samples: 180, timeoutMs });
+    assert.equal(result.status, 'PASS');
+    assert.equal(result.performance.p95Ms, 100);
 });
 
 test('quality uses nearest-rank P95 and distinguishes missing measurements from failed budgets', async () => {

@@ -5,7 +5,7 @@ const path = require('node:path');
 const hud = require('./hud.cjs');
 const quality = require('./quality.cjs');
 const { planOf } = require('../scripts/playtest-plan.cjs');
-const { sampleTimeoutMs } = require('../scripts/playtest-quality.cjs');
+const { samplingWindow } = require('../scripts/playtest-quality.cjs');
 const { controlLimit, gameCanvas, hasGameImage, holdTime, measureCanvas, observeWithControl, performInputs, withoutStats } = require('../scripts/playtest-control.cjs');
 const { trackLocalBuild } = require('../scripts/playtest-build.cjs');
 const [file, url, output, playwright, chrome, expectedEffect] = process.argv.slice(2);
@@ -24,7 +24,7 @@ function* batches(count) {
     }
 }
 function minimumReplayTime(plan) {
-    let total = plan.quality?.performance ? sampleTimeoutMs : 0;
+    let total = plan.quality?.performance ? samplingWindow(plan.quality.performance).timeoutMs : 0;
     for (const {end} of batches(plan.steps.length)) {
         for (const step of plan.steps.slice(0, end)) {
             total += responseWindow(step) + step.inputs.reduce((ms, input) => ms + holdTime(input), 0);

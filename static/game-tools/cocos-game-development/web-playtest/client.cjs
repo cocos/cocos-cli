@@ -270,7 +270,7 @@ function attachGoalIdentity(root, result, inputs, identity) {
 }
 
 function activeTools(context, resolved = resolvePlaytestEngine(context.root, context)) {
-    const { playwright, chrome } = context.tools ?? locateBrowser(context.root, resolved);
+    const { playwright, chrome } = context.tools?.chrome ? context.tools : locateBrowser(context.root, resolved);
     const tools = { ...resolved, playwright, chrome };
     return { ...tools, key: toolKey(tools) };
 }

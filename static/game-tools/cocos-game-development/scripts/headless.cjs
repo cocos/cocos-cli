@@ -13,7 +13,7 @@ cocos tools headless verify --scene DB_URL [--node PATH] [--component TYPE_OR_PA
   --scene DB_URL      Require the already open scene or prefab to match
   --node PATH         Use a node addressing path, e.g. Canvas/Score
   --component TYPE_OR_PATH  Use a unique type or the full path returned by snapshot
-  --property NAME     Read one node or component property, e.g. active or string
+  --property NAME     Read one node or component property, e.g. name, active, enabled or string
   --equals JSON       Compare without coercion, e.g. true, 3 or '"Victory"'
   --asset DB_URL      Check an imported asset in the same backend
 
@@ -59,6 +59,22 @@ function requireEvidence(ok, message) {
 const identity = x => typeof x === 'string' && x.length > 0;
 const compact = rows => ({ count: rows.length, paths: rows.slice(0, 12).map(row => row.path) });
 
+function readProperty(target, key, isComponent) {
+    // DumpConverter lifts these fields out of properties. Other component keys
+    // (e.g. a script's "type") must still resolve to their own wrapped values.
+    if (isComponent && key === 'enabled') {
+        requireEvidence(typeof target.enabled === 'boolean', 'Property is unavailable.');
+        return target.enabled;
+    }
+    if (key === 'name' || key === (isComponent ? 'uuid' : 'nodeId')) {
+        requireEvidence(typeof target[key] === 'string', 'Property is unavailable.');
+        return target[key];
+    }
+    const { properties } = target;
+    requireEvidence(properties && Object.hasOwn(properties, key), 'Property is unavailable.');
+    return isComponent ? properties[key]?.value : properties[key];
+}
+
 async function observe({ call }, options) {
     const { mode, scene, node, component, property, expected, asset } = options;
     async function read(name, args) {
@@ -78,7 +94,7 @@ async function observe({ call }, options) {
         const info = await read('scene-query-node', { options: { path: node, includeComponents: true, includeChildren: true } });
         requireEvidence(info.path === node && identity(info.nodeId) && Array.isArray(info.components), 'Cannot confirm the requested node.');
         evidence.node = { path: node, id: info.nodeId, active: info.properties?.active };
-        let properties = info.properties;
+        let target = info;
         if (!component) {
             evidence.components = compact(info.components);
             if (Array.isArray(info.children)) evidence.children = compact(info.children);
@@ -93,12 +109,12 @@ async function observe({ call }, options) {
                 const detail = await read('scene-query-component', { component: { componentPath } });
                 // A reloaded component can have a suffixed path. Verify the node's component by UUID.
                 requireEvidence(detail.uuid === uuid && detail.type === type, 'Component changed during inspection.');
-                properties = detail.properties;
+                target = detail;
+                if (typeof detail.enabled === 'boolean') evidence.component.enabled = detail.enabled;
             }
         }
         if (property) {
-            requireEvidence(properties && Object.hasOwn(properties, property), 'Property is unavailable.');
-            const actual = component ? properties[property]?.value : properties[property];
+            const actual = readProperty(target, property, Boolean(component));
             requireEvidence(actual !== undefined && JSON.stringify(actual).length <= 1024, 'Property is missing or too large. Inspect it with tools mcp.');
             evidence.property = { name: property, value: actual };
         }

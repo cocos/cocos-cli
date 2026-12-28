@@ -1,6 +1,6 @@
 'use strict';
 
-const sampleTimeoutMs = 15000;
+const defaultSamples = 60;
 const fields = (item, allowed) => item && typeof item === 'object' && !Array.isArray(item)
     && Object.keys(item).length && Object.keys(item).every(key => allowed.includes(key));
 const positive = value => Number.isFinite(value) && value > 0;
@@ -30,6 +30,13 @@ function validate(spec) {
         const [x, y, w, h] = target.region;
         if (x + w <= x || y + h <= y || x + w > 1 || y + h > 1) throw new Error('Invalid quality.visual region [x,y,width,height]');
     }
+}
+
+function samplingWindow({ samples = defaultSamples, maxP95Ms }) {
+    // The first frame establishes the baseline. Allow 25% for scheduling and slow outliers.
+    // Keep the existing floor and stay within the browser timer range even for huge budgets.
+    const budget = Math.ceil((samples + 1) * maxP95Ms * 1.25);
+    return { samples, timeoutMs: Math.min(0x7fffffff, Math.max(15000, budget)) };
 }
 
 function frameP95(intervals, samples) {
@@ -64,7 +71,7 @@ function validateEvidence(spec, quality) {
         }
     }
     if (spec.performance) {
-        const { samples = 60, maxP95Ms } = spec.performance;
+        const { samples = defaultSamples, maxP95Ms } = spec.performance;
         const row = quality.performance;
         if (row?.status !== 'PASS' || row.maxP95Ms !== maxP95Ms || row.samples !== samples
             || row.p95Ms !== frameP95(row.intervalsMs, samples) || row.p95Ms > maxP95Ms) {
@@ -74,4 +81,4 @@ function validateEvidence(spec, quality) {
     return true;
 }
 
-module.exports = { validate, validateEvidence, frameP95, sampleTimeoutMs };
+module.exports = { validate, validateEvidence, frameP95, samplingWindow };

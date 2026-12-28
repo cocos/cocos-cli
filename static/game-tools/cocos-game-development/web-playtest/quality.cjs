@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { frameP95, sampleTimeoutMs } = require('../scripts/playtest-quality.cjs');
+const { frameP95, samplingWindow } = require('../scripts/playtest-quality.cjs');
 
 // Runs in the blank decoder page. Test the exact saved screenshot, never pixels supplied by game code.
 async function countPixels({ png, targets }) {
@@ -84,9 +84,10 @@ async function inspect(spec, page, decoder, output) {
         }
     }
     if (spec.performance) {
-        const { samples = 60, maxP95Ms } = spec.performance;
+        const { maxP95Ms } = spec.performance;
+        const { samples, timeoutMs } = samplingWindow(spec.performance);
         try {
-            const intervalsMs = await page.evaluate(sampleFrames, { samples, timeoutMs: sampleTimeoutMs });
+            const intervalsMs = await page.evaluate(sampleFrames, { samples, timeoutMs });
             const p95Ms = frameP95(intervalsMs, samples);
             const status = p95Ms <= maxP95Ms ? 'PASS' : 'FAIL';
             if (status === 'FAIL') record(status, `quality.performance 帧间隔 P95 ${p95Ms} ms 超过 ${maxP95Ms} ms`);
