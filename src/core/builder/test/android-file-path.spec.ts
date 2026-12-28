@@ -2,7 +2,7 @@ import { mkdtemp, outputJson, remove } from 'fs-extra';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { resolveAndroidFilePath } from '../platforms/android/src/file-path';
+import { resolveAndroidFilePath } from '../platforms/native-common/file-path';
 import { importAgconnectConfig } from '../platforms/huawei-agc/src/utils';
 import android from '../platforms/android/src/config';
 import agc from '../platforms/huawei-agc/src/config';

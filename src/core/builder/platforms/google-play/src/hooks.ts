@@ -2,7 +2,7 @@
 
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'path';
-import { resolveAndroidFilePath } from '../../android/src/file-path';
+import { resolveAndroidFilePath } from '../../native-common/file-path';
 import { IBuildResult, IGooglePlayInternalBuildOptions } from './type';
 import { BuilderCache, IBuilder } from '../../../@types/protected';
 import { checkAndroidAPILevels, generateAndroidOptions } from './utils';

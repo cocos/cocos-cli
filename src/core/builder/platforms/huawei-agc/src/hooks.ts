@@ -1,7 +1,7 @@
 'use strict';
 
 import { join } from 'path';
-import { resolveAndroidFilePath } from '../../android/src/file-path';
+import { resolveAndroidFilePath } from '../../native-common/file-path';
 import { BuilderCache, IBuilder } from '../../../@types/protected';
 import { IAndroidInternalBuildOptions } from '../../android/src/type';
 import { checkAndroidAPILevels, generateAndroidOptions } from '../../android/src/utils';

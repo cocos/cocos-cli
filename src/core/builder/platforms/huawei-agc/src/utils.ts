@@ -1,7 +1,7 @@
 'use strict';
 
 import { copy, ensureDir, pathExists, readJSON } from 'fs-extra';
-import { resolveAndroidFilePath } from '../../android/src/file-path';
+import { resolveAndroidFilePath } from '../../native-common/file-path';
 import { join, resolve } from 'path';
 
 export const AGCONNECT_SERVICES_FILE = 'agconnect-services.json';
