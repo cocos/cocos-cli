@@ -196,6 +196,18 @@ test('engine list treats a CLI with no default engine yet as pending, and still 
     assert.equal(missing.enginePending, false);
     assert.match(missing.errors[0], /Cannot use Engine SDK/);
 
+    const project = path.join(root, 'game');
+    write(project, 'settings/cocos.config.json', { engineSdk: { version: '4.0.0-beta.5' } });
+    const pinned = diagnose(root, { projectRoot: project });
+    assert.equal(pinned.ok, false);
+    assert.equal(pinned.enginePending, false);
+    for (const version of ['', null, false, 0]) {
+        write(project, 'settings/cocos.config.json', { engineSdk: { version } });
+        const invalid = diagnose(root, { projectRoot: project });
+        assert.equal(invalid.enginePending, false, String(version));
+        assert.equal(invalid.ok, false, String(version));
+    }
+
     const invoke = (cwd, args, env = process.env) => spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e',
         "require('./src/core/base/sentry').initSentry = () => {}; process.argv = [process.execPath, 'cocos', ...process.argv.slice(1)]; require('./src/cli');", '--', ...args],
     { cwd, encoding: 'utf8', timeout: 45000, env });
@@ -237,6 +249,11 @@ test('engine list treats a CLI with no default engine yet as pending, and still 
         pendingEnv);
     assert.equal(isolatedMissing.status, 1, isolatedMissing.stderr);
     assert.equal(JSON.parse(isolatedMissing.stdout).enginePending, false);
+    const invalidProject = path.join(isolated, 'invalid-game');
+    write(invalidProject, 'settings/cocos.config.json', { engineSdk: { version: '' } });
+    const invalidList = invoke(isolated, ['engine', 'list', '--json', '--project', invalidProject], pendingEnv);
+    assert.equal(invalidList.status, 1, invalidList.stderr);
+    assert.equal(JSON.parse(invalidList.stdout).enginePending, false);
     assert.equal(fs.readdirSync(process.env.COCOS_ENGINE_STORE).length, 0);
 });
 test('a failed inspection of the engine parts is reported, not taken for a complete engine', t => {

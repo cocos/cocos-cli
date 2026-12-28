@@ -564,9 +564,10 @@ export async function pruneStore(install: CliInstall = cliInstall()): Promise<st
     for (const name of await readdir(store).catch(() => [] as string[])) {
         const root = join(store, name);
         if (/\.removing-[0-9a-f-]{36}$/.test(name)) {
-            // 改名删到一半的目录也要先对上这份 CLI 自己的记录，旁边碰巧叫这个名字的目录不删
+            // 改名删到一半的目录也要先对上这份 CLI 自己的记录和目录名，旁边碰巧叫这个名字的目录不删
+            const original = name.replace(/\.removing-[0-9a-f-]{36}$/, '');
             const state = readJson<ManagedCli>(join(root, STATE_DIR, 'cli.json'));
-            if (isManagedCli(state)) await rm(root, { recursive: true, force: true }).catch(() => undefined);
+            if (isManagedCli(state) && original === releaseName(state)) await rm(root, { recursive: true, force: true }).catch(() => undefined);
             continue;
         }
         if (root === install.root) continue;
