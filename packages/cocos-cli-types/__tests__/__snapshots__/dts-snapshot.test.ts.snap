@@ -10136,6 +10136,7 @@ export declare interface IScriptService extends IServiceEvents {
 }
 export declare interface ISelectionService {
     select(path: string): void;
+    replace(paths: readonly string[]): void;
     unselect(path: string): void;
     clear(): void;
     query(): string[];
@@ -18099,6 +18100,7 @@ declare interface ISelectionEvents {
     'selection:select': [path: string, paths: string[]];
     'selection:unselect': [path: string, paths: string[]];
     'selection:clear': [];
+    'selection:changed': [paths: readonly string[]];
 }
 declare interface IServiceEvents {
     onEditorOpened?(): void;
@@ -19972,12 +19974,22 @@ declare class ScriptService extends BaseService<IScriptEvents> implements IScrip
 }
 declare class SelectionService extends BaseService<ISelectionEvents> implements ISelectionService {
     private _selections;
+    private _dispatch?;
     private _onNodeChangedHandler?;
     init(): void;
     destroy(): void;
     select(path: string): void;
+    private _select;
+    replace(paths: readonly string[]): void;
+    private _write;
+    private _attempt;
+    private _recordSelection;
+    private _publishSnapshots;
+    private _replace;
     unselect(path: string): void;
+    private _unselect;
     clear(): void;
+    private _clear;
     query(): string[];
     isSelect(path: string): boolean;
     reset(): void;

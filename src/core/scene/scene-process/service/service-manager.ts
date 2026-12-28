@@ -6,7 +6,7 @@ import { messageManager } from './message';
 type AllEvents = IEditorEvents & INodeEvents & IComponentEvents & IScriptEvents & IAssetEvents & ISelectionEvents;
 
 // 排除事件
-type FilteredEvents = Exclude<keyof AllEvents, 'asset-refresh'>;
+type FilteredEvents = Exclude<keyof AllEvents, 'asset-refresh' | 'selection:changed'>;
 
 type EventMap = {
     [K in FilteredEvents]: keyof IServiceEvents;
@@ -14,6 +14,7 @@ type EventMap = {
 
 // 仅需 messageManager 转发、无服务方法扇出的事件
 const MESSAGE_ONLY_EVENTS = [
+    'selection:changed',
     'scene:light-probe-edit-mode-changed',
     'scene:light-probe-bounding-box-edit-mode-changed',
     'dirty:changed',

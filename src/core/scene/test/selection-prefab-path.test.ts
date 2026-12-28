@@ -13,6 +13,7 @@ const mockCc = {
 jest.mock('cc', () => ({
     __esModule: true,
     default: mockCc,
+    ParticleSystem2D: class {},
 }));
 
 jest.mock('../scene-process/service/core/decorator', () => ({
@@ -367,12 +368,12 @@ describe('SelectionService current addresses', () => {
                 selection.unselect('/Other/Parent/Child');
                 expect(selection.query()).toEqual([]);
                 expect(component.onLostFocusInEditor).toHaveBeenCalledTimes(1);
-                expect(broadcast.mock.calls).toEqual([['selection:unselect', 'Other/Parent/Child', []]]);
+                expect(broadcast.mock.calls).toEqual([['selection:unselect', 'Other/Parent/Child', []], ['selection:changed', []]]);
             } else {
                 selection.clear();
                 expect(unselected.mock.calls).toEqual([['Other/Parent/Child', []]]);
                 expect(component.onLostFocusInEditor).toHaveBeenCalledTimes(1);
-                expect(broadcast.mock.calls).toEqual([['selection:clear']]);
+                expect(broadcast.mock.calls).toEqual([['selection:clear'], ['selection:changed', []]]);
             }
         },
     );
@@ -416,7 +417,7 @@ describe('SelectionService current addresses', () => {
         selection.unselect(currentPath);
 
         expect(selection.query()).toEqual([]);
-        expect(broadcast.mock.calls).toEqual([['selection:unselect', currentPath, []]]);
+        expect(broadcast.mock.calls).toEqual([['selection:unselect', currentPath, []], ['selection:changed', []]]);
         expect(component.onFocusInEditor).toHaveBeenCalledTimes(1);
         expect(component.onLostFocusInEditor).not.toHaveBeenCalled();
     });
@@ -439,7 +440,7 @@ describe('SelectionService current addresses', () => {
             ['Parent/Renamed', ['Other']],
             ['Other', []],
         ]);
-        expect(broadcast.mock.calls).toEqual([['selection:clear']]);
+        expect(broadcast.mock.calls).toEqual([['selection:clear'], ['selection:changed', []]]);
         expect(selection.query()).toEqual([]);
     });
 
@@ -485,12 +486,12 @@ describe('SelectionService current addresses', () => {
         if (removal === 'unselect') {
             selection.unselect('Renamed/Child');
             expect(selection.query()).toEqual(['Other']);
-            expect(broadcast.mock.calls).toEqual([['selection:unselect', 'Renamed/Child', ['Other']]]);
+            expect(broadcast.mock.calls).toEqual([['selection:unselect', 'Renamed/Child', ['Other']], ['selection:changed', ['Other']]]);
         } else {
             selection.clear();
             expect(selection.query()).toEqual([]);
             expect(unselected.mock.calls).toEqual([['Renamed/Child', ['Other']], ['Other', []]]);
-            expect(broadcast.mock.calls).toEqual([['selection:clear']]);
+            expect(broadcast.mock.calls).toEqual([['selection:clear'], ['selection:changed', []]]);
         }
     });
 
@@ -506,7 +507,259 @@ describe('SelectionService current addresses', () => {
 
         expect(broadcast.mock.calls).toEqual([
             ['selection:select', 'Other', ['Other', 'Renamed/Child']],
+            ['selection:changed', ['Other', 'Renamed/Child']],
             ['selection:unselect', 'Other', ['Renamed/Child_001']],
+            ['selection:changed', ['Renamed/Child_001']],
+        ]);
+    });
+
+    it('commits the full ordered selection before deltas, retaining focus and skipping an identical replacement', () => {
+        const { selection, ServiceEvents, broadcast, component } = createSelection();
+        selection.select('Parent');
+        selection.select('Parent/Child');
+        broadcast.mockClear();
+        const snapshots: string[][] = [];
+        for (const event of ['selection:select', 'selection:unselect', 'selection:changed']) {
+            ServiceEvents.on(event, () => snapshots.push(selection.query()));
+        }
+
+        selection.replace(['Parent/Child', '/Other', 'Unresolved', 'Other']);
+        selection.replace(['Parent/Child', 'Other', 'Unresolved']);
+        const expected = ['Unresolved', 'Other', 'Parent/Child'];
+        expect(snapshots).toEqual([expected, expected, expected, expected]);
+        expect(broadcast.mock.calls).toEqual([
+            ['selection:unselect', 'Parent', expected],
+            ['selection:select', 'Other', expected],
+            ['selection:select', 'Unresolved', expected],
+            ['selection:changed', expected],
+        ]);
+        expect(component.onFocusInEditor).toHaveBeenCalledTimes(1);
+        expect(component.onLostFocusInEditor).not.toHaveBeenCalled();
+    });
+
+    it('focuses and selects a newly resolved identity exactly once', () => {
+        const { selection, component, paths, child, ServiceEvents } = createSelection();
+        paths.delete(child.uuid);
+        selection.replace(['Parent/Child']);
+        const selected = jest.fn();
+        ServiceEvents.on('selection:select', selected);
+
+        paths.set(child.uuid, 'Parent/Child');
+        selection.replace(['Parent/Child']);
+        selection.replace(['/Parent/Child']);
+        expect(selected.mock.calls).toEqual([['Parent/Child', ['Parent/Child']]]);
+        expect(component.onFocusInEditor).toHaveBeenCalledTimes(1);
+        selection.clear();
+        expect(component.onLostFocusInEditor).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['unresolved', 'removed'])('retains focus when a selected node reuses a path (%s entry)', state => {
+        const { selection, paths, nodes, child, other, component, broadcast } = createSelection();
+        const destination = state === 'removed' ? 'Other' : 'Moved';
+        selection.replace(['Parent/Child', destination]);
+        if (state === 'removed') {
+            nodes.delete(other.uuid);
+            paths.delete(other.uuid);
+        }
+        paths.set(child.uuid, destination);
+        broadcast.mockClear();
+
+        selection.replace([destination]);
+
+        expect(selection.query()).toEqual([destination]);
+        expect(component.onFocusInEditor).toHaveBeenCalledTimes(1);
+        expect(component.onLostFocusInEditor).not.toHaveBeenCalled();
+        expect(broadcast.mock.calls).toEqual([['selection:changed', [destination]]]);
+    });
+
+    it('does not unselect a new occupant of a removed node’s path', () => {
+        const { selection, ServiceEvents, paths, nodes, child, other } = createSelection();
+        selection.select('Parent/Child');
+        nodes.delete(child.uuid);
+        paths.delete(child.uuid);
+        paths.set(other.uuid, 'Parent/Child');
+        const deltas: string[] = [];
+        ServiceEvents.on('selection:unselect', () => deltas.push('removed'));
+        ServiceEvents.on('selection:select', () => deltas.push('added'));
+
+        selection.replace(['Parent/Child']);
+
+        expect(deltas).toEqual(['added']);
+    });
+
+    it('publishes committed snapshots in order even when a listener writes synchronously', () => {
+        const { selection, ServiceEvents } = createSelection();
+        const snapshots: string[][] = [];
+        ServiceEvents.once('selection:select', () => selection.select('Other'));
+        ServiceEvents.on('selection:changed', (paths: string[]) => snapshots.push(paths));
+
+        selection.select('Parent');
+        selection.clear();
+        selection.clear();
+
+        expect(snapshots).toEqual([['Parent'], ['Other', 'Parent'], []]);
+    });
+
+    it('finishes a replace inside a standalone delta with its writes still serialized', () => {
+        const { selection, ServiceEvents } = createSelection();
+        const delivered: string[][] = [];
+        const observed: Record<string, string[]> = {};
+        ServiceEvents.once('selection:select', () => {
+            selection.replace(['Other']);
+            observed.afterReplace = selection.query();
+        });
+        ServiceEvents.on('selection:changed', (paths: string[]) => {
+            delivered.push(paths);
+            if (paths[0] === 'Other') {
+                selection.select('Parent/Child');
+                observed.insideListener = selection.query();
+            }
+        });
+
+        selection.select('Parent');
+
+        expect(delivered).toEqual([['Parent'], ['Other'], ['Parent/Child', 'Other']]);
+        expect(observed).toEqual({ insideListener: ['Other'], afterReplace: ['Parent/Child', 'Other'] });
+    });
+
+    it('delivers later standalone snapshots and reports both delta and snapshot errors', () => {
+        const { selection, ServiceEvents } = createSelection();
+        const delta = new Error('delta');
+        const snapshot = new Error('snapshot');
+        const delivered: string[][] = [];
+        ServiceEvents.once('selection:select', () => {
+            selection.select('Other');
+            throw delta;
+        });
+        ServiceEvents.once('selection:changed', () => { throw snapshot; });
+        ServiceEvents.on('selection:changed', (paths: string[]) => delivered.push(paths));
+
+        let failure: unknown;
+        try {
+            selection.select('Parent');
+        } catch (error) {
+            failure = error;
+        }
+        expect(delivered).toEqual([['Other', 'Parent']]);
+        expect(failure).toBeInstanceOf(AggregateError);
+        expect((failure as AggregateError).errors).toEqual([delta, snapshot]);
+    });
+
+    it('does not drop a replacement requested by a failing snapshot listener', () => {
+        const { selection, ServiceEvents } = createSelection();
+        const error = new Error('snapshot');
+        const delivered: string[][] = [];
+        ServiceEvents.once('selection:changed', () => {
+            selection.replace(['Other']);
+            throw error;
+        });
+        ServiceEvents.on('selection:changed', (paths: string[]) => delivered.push(paths));
+
+        expect(() => selection.select('Parent')).toThrow(error);
+        expect(delivered).toEqual([['Other']]);
+    });
+
+    it('keeps a committed snapshot independent of mutable delta payloads', () => {
+        const { selection, ServiceEvents } = createSelection();
+        const delivered: string[][] = [];
+        ServiceEvents.once('selection:select', (_path: string, paths: string[]) => paths.reverse());
+        ServiceEvents.on('selection:changed', (paths: string[]) => delivered.push(paths));
+
+        selection.replace(['Parent', 'Other']);
+
+        expect(delivered).toEqual([['Other', 'Parent']]);
+    });
+
+    it('finishes each replacement before delivering reentrant writes in order', () => {
+        const { selection, ServiceEvents, component } = createSelection();
+        selection.select('Parent/Child');
+        const snapshots: string[][] = [];
+        component.onLostFocusInEditor.mockImplementationOnce(() => {
+            const input = ['Parent'];
+            selection.replace(input);
+            input.push('Other');
+            snapshots.push(selection.query());
+        });
+        ServiceEvents.once('selection:unselect', () => selection.select('Other'));
+        ServiceEvents.on('selection:changed', () => snapshots.push(selection.query()));
+
+        selection.replace(['Other']);
+        expect(snapshots).toEqual([['Other'], ['Other'], ['Parent'], ['Other', 'Parent']]);
+        expect(selection.query()).toEqual(['Other', 'Parent']);
+    });
+
+    it('preserves synchronous writes inside standalone select and clear callbacks', () => {
+        const { selection, ServiceEvents } = createSelection();
+        const snapshots: string[][] = [];
+        ServiceEvents.once('selection:select', () => {
+            selection.select('Other');
+            snapshots.push(selection.query());
+        });
+        selection.select('Parent');
+        ServiceEvents.once('selection:unselect', () => {
+            selection.select('Parent/Child');
+            snapshots.push(selection.query());
+        });
+        selection.clear();
+        expect(snapshots).toEqual([['Other', 'Parent'], ['Parent/Child', 'Parent']]);
+        expect(selection.query()).toEqual([]);
+    });
+
+    it('finishes replacement notifications and queued writes before rethrowing a listener failure', () => {
+        const { selection, ServiceEvents } = createSelection();
+        selection.select('Parent');
+        const failure = new Error('listener failed');
+        const seen: string[][] = [];
+        ServiceEvents.once('selection:unselect', () => {
+            selection.replace(['Other']);
+            throw failure;
+        });
+        ServiceEvents.on('selection:select', () => seen.push(selection.query()));
+        ServiceEvents.on('selection:changed', () => seen.push(selection.query()));
+
+        expect(() => selection.replace(['Parent/Child'])).toThrow(failure);
+        expect(seen).toEqual([['Parent/Child'], ['Parent/Child'], ['Other'], ['Other']]);
+        expect(selection.query()).toEqual(['Other']);
+    });
+
+    it('reports failures from distinct notifications after draining accepted writes', () => {
+        const { selection, ServiceEvents } = createSelection();
+        selection.select('Parent');
+        const first = new Error('removed');
+        const second = new Error('added');
+        ServiceEvents.once('selection:unselect', () => {
+            selection.replace(['Other']);
+            throw first;
+        });
+        ServiceEvents.once('selection:select', () => { throw second; });
+
+        let failure: unknown;
+        try {
+            selection.replace(['Parent/Child']);
+        } catch (error) {
+            failure = error;
+        }
+        expect(failure).toBeInstanceOf(AggregateError);
+        expect((failure as AggregateError).errors).toEqual([first, second]);
+        expect(selection.query()).toEqual(['Other']);
+    });
+
+    it('signals a primary change without refocusing and publishes an empty snapshot before clearing', () => {
+        const { selection, ServiceEvents, broadcast, component } = createSelection();
+        selection.replace(['Parent/Child', 'Other']);
+        const snapshots: string[][] = [];
+        ServiceEvents.on('selection:unselect', () => snapshots.push(selection.query()));
+        broadcast.mockClear();
+
+        selection.replace(['Other', 'Parent/Child']);
+        expect(selection.query()).toEqual(['Parent/Child', 'Other']);
+        expect(component.onFocusInEditor).toHaveBeenCalledTimes(1);
+        expect(component.onLostFocusInEditor).not.toHaveBeenCalled();
+        selection.replace([]);
+        selection.replace([]);
+        expect(snapshots).toEqual([[], []]);
+        expect(broadcast.mock.calls).toEqual([
+            ['selection:changed', ['Parent/Child', 'Other']], ['selection:clear'], ['selection:changed', []],
         ]);
     });
 
@@ -526,7 +779,7 @@ describe('SelectionService current addresses', () => {
             ['Renamed/Child', ['RenamedOther']],
             ['RenamedOther', []],
         ]);
-        expect(broadcast.mock.calls).toEqual([['selection:clear']]);
+        expect(broadcast.mock.calls).toEqual([['selection:clear'], ['selection:changed', []]]);
         expect(component.onLostFocusInEditor).toHaveBeenCalledTimes(1);
         expect(selection.query()).toEqual([]);
     });
@@ -583,13 +836,16 @@ describe('SelectionService current addresses', () => {
             selection.select(alias);
             expect(selection.isSelect(alias)).toBe(true);
             selection.select(alias);
+            selection.replace([alias, canonicalPath]);
             expect(selection.query()).toEqual([canonicalPath]);
             selection.unselect(alias);
 
             expect(selection.query()).toEqual([]);
             expect(broadcast.mock.calls).toEqual([
                 ['selection:select', canonicalPath, [canonicalPath]],
+                ['selection:changed', [canonicalPath]],
                 ['selection:unselect', canonicalPath, []],
+                ['selection:changed', []],
             ]);
             expect(component.onFocusInEditor).toHaveBeenCalledTimes(1);
             expect(component.onLostFocusInEditor).toHaveBeenCalledTimes(1);

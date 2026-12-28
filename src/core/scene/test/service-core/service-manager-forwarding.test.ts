@@ -41,6 +41,7 @@ const SERVICE_MAP_EVENTS = [
 ];
 
 const MESSAGE_ONLY_EVENTS = [
+    'selection:changed',
     'dirty:changed',
     'gizmo:particle-bounds-visibility-changed',
     'animation:state-changed', 'animation:time-changed', 'animation:clip-changed', 'animation:property-committed',
