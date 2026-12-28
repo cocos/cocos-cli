@@ -1,21 +1,25 @@
 const mockQueryAsset = jest.fn();
 const mockQueryAssets = jest.fn();
+const mockQueryUrl = jest.fn();
 
 jest.mock('../../assets/manager/asset', () => ({
     __esModule: true,
-    default: { queryAsset: mockQueryAsset, queryAssets: mockQueryAssets },
+    default: { queryAsset: mockQueryAsset, queryAssets: mockQueryAssets, queryUrl: mockQueryUrl },
 }));
 jest.mock('../../engine', () => ({ Engine: {} }));
 
-import { checkStartScene, getDefaultScenes, getDefaultStartScene } from '../share/common-options-validator';
+import { checkScenes, checkStartScene, getBuildSceneImportError, getDefaultScenes, getDefaultStartScene } from '../share/common-options-validator';
 
 describe('check-options', () => {
     beforeEach(() => {
         mockQueryAsset.mockReset();
         mockQueryAssets.mockReset().mockReturnValue([]);
+        mockQueryUrl.mockReset().mockImplementation((id: string) =>
+            ['f895c111-fd50-4ed6-b07c-f514972cfbd1', 'db://assets/scene-2d.scene'].includes(id)
+                ? 'db://assets/scene-2d.scene' : undefined);
         mockQueryAsset.mockImplementation((id: string) =>
             ['f895c111-fd50-4ed6-b07c-f514972cfbd1', 'db://assets/scene-2d.scene'].includes(id)
-                ? { url: 'db://assets/scene-2d.scene' } : undefined);
+                ? { url: 'db://assets/scene-2d.scene', uuid: 'f895c111-fd50-4ed6-b07c-f514972cfbd1' } : undefined);
     });
     
     describe('check-start-scene', () => {
@@ -47,6 +51,55 @@ describe('check-options', () => {
         it('does not treat a matching path prefix as a containing bundle', () => {
             mockQueryAssets.mockReturnValue([{ url: 'db://assets/scene' }]);
             expect(checkStartScene('db://assets/scene-2d.scene')).toBe(true);
+        });
+        it('rejects a start scene whose import failed', () => {
+            mockQueryAsset.mockReturnValue({
+                url: 'db://assets/qa.scene',
+                uuid: 'qa-scene-uuid',
+                invalid: true,
+                imported: false,
+            });
+            const result = checkStartScene('db://assets/qa.scene');
+            expect(result).toBeInstanceOf(Error);
+            expect(String(result)).toContain('db://assets/qa.scene');
+        });
+    });
+
+    describe('check-scenes', () => {
+        it('rejects a scene whose import failed', () => {
+            mockQueryAsset.mockReturnValue({
+                url: 'db://assets/qa.scene',
+                uuid: 'qa-scene-uuid',
+                invalid: true,
+                imported: false,
+            });
+            mockQueryUrl.mockReturnValue('db://assets/qa.scene');
+            const result = checkScenes([{ url: 'db://assets/qa.scene', uuid: 'qa-scene-uuid' }]);
+            expect(result).toBeInstanceOf(Error);
+            expect(String(result)).toContain('db://assets/qa.scene');
+        });
+
+        it('names an unimported default scene when the build scene list is empty', () => {
+            mockQueryAssets.mockImplementation((query: { ccType?: string }) => {
+                if (query.ccType === 'cc.SceneAsset') {
+                    return [{
+                        url: 'db://assets/qa.scene',
+                        uuid: 'qa-scene-uuid',
+                        invalid: true,
+                        imported: false,
+                    }];
+                }
+                return [];
+            });
+            mockQueryAsset.mockReturnValue({
+                url: 'db://assets/qa.scene',
+                uuid: 'qa-scene-uuid',
+                invalid: true,
+                imported: false,
+            });
+            const result = getBuildSceneImportError([]);
+            expect(result).toBeInstanceOf(Error);
+            expect(String(result)).toContain('db://assets/qa.scene');
         });
     });
 

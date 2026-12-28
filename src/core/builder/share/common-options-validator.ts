@@ -37,6 +37,58 @@ export const overwriteModuleConfig: Record<string, ModuleConfig> = {
     },
 };
 
+type SceneAssetLike = {
+    url?: string;
+    uuid?: string;
+    invalid?: boolean;
+    imported?: boolean;
+};
+
+function asSceneAsset(asset: unknown): SceneAssetLike | null {
+    return asset && typeof asset === 'object' ? asset as SceneAssetLike : null;
+}
+
+function isSceneImportFailed(asset: SceneAssetLike | null | undefined): boolean {
+    return !!asset && (asset.invalid === true || asset.imported === false);
+}
+
+function sceneImportError(url: string): Error {
+    return new Error(i18n.t('builder.error.scene_import_failed', { url }));
+}
+
+function queryProjectScenes(): SceneAssetLike[] {
+    return (assetManager.queryAssets({ ccType: 'cc.SceneAsset', pattern: '!db://internal/default_file_content/**/*' }) || []) as SceneAssetLike[];
+}
+
+export function getSceneImportError(uuidOrUrl?: string): Error | null {
+    if (!uuidOrUrl) {
+        return null;
+    }
+    const asset = asSceneAsset(assetManager.queryAsset(uuidOrUrl));
+    if (!isSceneImportFailed(asset)) {
+        return null;
+    }
+    return sceneImportError(asset?.url || uuidOrUrl);
+}
+
+export function getBuildSceneImportError(scenes?: IBuildSceneItem[]): Error | null {
+    const targets = Array.isArray(scenes) && scenes.length ? scenes : getDefaultScenes();
+    for (const scene of targets) {
+        const error = getSceneImportError(scene.uuid || scene.url);
+        if (error) {
+            return error;
+        }
+    }
+    if (!Array.isArray(scenes) || !scenes.length) {
+        for (const asset of queryProjectScenes()) {
+            if (isSceneImportFailed(asset)) {
+                return sceneImportError(asset.url || asset.uuid || '');
+            }
+        }
+    }
+    return null;
+}
+
 /**
  * 校验场景数据
  * @returns 校验结果
@@ -58,6 +110,10 @@ export function checkScenes(scenes: IBuildSceneItem[]): boolean | Error {
             url: validScenes[invalidIndex].url,
         }));
     }
+    const importError = getBuildSceneImportError(validScenes);
+    if (importError) {
+        return importError;
+    }
     return true;
 }
 
@@ -66,12 +122,16 @@ export function checkScenes(scenes: IBuildSceneItem[]): boolean | Error {
   * @param uuidOrUrl 
   */
 export function checkStartScene(uuidOrUrl: string): boolean | Error {
-    const asset = assetManager.queryAsset(uuidOrUrl);
+    const asset = asSceneAsset(assetManager.queryAsset(uuidOrUrl));
     if (!asset) {
         return new Error(`can not find asset by uuid or url ${uuidOrUrl}`);
     }
-    const bundleDirInfos = assetManager.queryAssets({ isBundle: true });
-    if (bundleDirInfos.find((info) => asset.url.startsWith(info.url + '/'))) {
+    const importError = getSceneImportError(uuidOrUrl);
+    if (importError) {
+        return importError;
+    }
+    const bundleDirInfos = (assetManager.queryAssets({ isBundle: true }) || []) as SceneAssetLike[];
+    if (bundleDirInfos.find((info) => (asset.url || '').startsWith((info.url || '') + '/'))) {
         return new Error(`asset ${uuidOrUrl} is in bundle, can not be set as start scene`);
     }
 
@@ -202,16 +262,17 @@ function checkIncludeModules(modules: string[]): boolean | string {
 // }
 
 export function getDefaultScenes(): IInternalBuildSceneItem[] {
-    const scenes = assetManager.queryAssets({ ccType: 'cc.SceneAsset', pattern: '!db://internal/default_file_content/**/*' });
+    const scenes = queryProjectScenes();
     if (!scenes) {
         return [];
     }
-    const directory = assetManager.queryAssets({ isBundle: true });
+    const directory = (assetManager.queryAssets({ isBundle: true }) || []) as SceneAssetLike[];
     return scenes.map((asset) => {
+        const url = asset.url || '';
         return {
-            url: asset.url,
-            uuid: asset.uuid,
-            bundle: directory.find((dir) => asset.url.startsWith(dir.url + '/'))?.url || '',
+            url,
+            uuid: asset.uuid || '',
+            bundle: directory.find((dir) => url.startsWith((dir.url || '') + '/'))?.url || '',
         };
     });
 }
@@ -253,6 +314,12 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
     switch (key) {
         case 'scenes':
             {
+                const importError = getBuildSceneImportError(value);
+                if (importError) {
+                    // Empty arrays still pass the builder "valid" rule, so abort with a null replacement.
+                    res = createInvalidCheckResult(importError.message, null);
+                    return res;
+                }
                 const error = checkScenes(value) || false;
                 if (error instanceof Error) {
                     res = createInvalidCheckResult(error.message, getDefaultScenes());
@@ -261,6 +328,12 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
             }
         case 'startScene':
             {
+                const startScene = value || getDefaultStartScene();
+                const importError = getSceneImportError(startScene);
+                if (importError) {
+                    res = createInvalidCheckResult(importError.message, null);
+                    return res;
+                }
                 const error = checkStartScene(value) || false;
                 if (error instanceof Error) {
                     res = createInvalidCheckResult(error.message, getDefaultStartScene());

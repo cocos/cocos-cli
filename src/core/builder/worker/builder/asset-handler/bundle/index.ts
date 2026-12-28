@@ -526,6 +526,11 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
 
             // 场景作为特殊资源管理: 只要包含在 bundle 内默认参与构建 > 没有指定 scenes 的情况下默认参与 > 指定 scenes 按照此名单
             if (assetType === 'cc.SceneAsset' && (bundleWithAsset || !this.options.scenes || this.options.scenes.find(item => item.uuid === assetInfo.uuid))) {
+                if (assetInfo.invalid || assetInfo.imported === false) {
+                    throw new Error(i18n.t('builder.error.scene_import_failed', {
+                        url: assetInfo.url,
+                    }));
+                }
                 // 初始场景加入到初始场景 bundle 内
                 if (launchBundle && this.options.startScene === assetInfo.uuid) {
                     launchBundle.addRootAsset(assetInfo);
