@@ -735,14 +735,18 @@ test('release trims installed TypeScript editor files and launchers without foll
     const root = fixture(t);
     const dir = path.join(root, 'release');
     const external = path.join(root, 'external');
-    for (const prefix of ['', 'packages/engine/', 'node_modules/other/']) {
+    const manifest = 'node_modules/typescript/package.json';
+    const bin = { tsc: 'bin/tsc', tsserver: 'bin/tsserver' };
+    for (const prefix of ['packages/engine/', 'node_modules/other/']) {
         write(dir, prefix + 'node_modules/typescript/package.json', { name: 'typescript' });
     }
-    write(external, 'node_modules/typescript/package.json', { name: 'typescript' });
+    const original = write(external, manifest, { name: 'typescript', bin });
+    fs.mkdirSync(path.join(dir, 'node_modules/typescript'), { recursive: true });
+    fs.linkSync(original, path.join(dir, manifest));
     write(dir, 'node_modules/@cocos/typescript/package.json', { name: '@cocos/typescript' });
     const plugin = 'packages/platforms/foo/node_modules/';
     write(dir, plugin + '@alias/legacy/package.json', { name: 'typescript' });
-    write(dir, plugin + 'typescript/package.json', { name: 'other' });
+    write(dir, plugin + 'typescript/package.json', { name: 'other', bin });
     const keep = [
         write(external, 'node_modules/typescript/lib/tsserver.js'),
         write(dir, 'packages/engine/node_modules/typescript/lib/tsserver.js'),
@@ -769,6 +773,9 @@ test('release trims installed TypeScript editor files and launchers without foll
     if (process.platform === 'win32') fs.writeFileSync(launcher, '"$basedir/../typescript/bin/tsserver"');
     else fs.symlinkSync('../typescript/bin/tsserver', launcher);
     await pruneTypeScriptEditorFiles(dir);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, manifest))).bin, { tsc: 'bin/tsc' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(original)).bin, bin);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, plugin, 'typescript/package.json'))).bin, bin);
     for (const file of keep) assert.ok(fs.existsSync(file), file);
     for (const file of [...remove, launcher]) assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined, file);
 });

@@ -15,7 +15,7 @@ const { foreignHostTool } = require('./host-tools');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
 
 const { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent,
-    installPlatformDependencies, isTypeScriptPackage, isTypeScriptEditorFile, legacySceneRuntimeFiles } = require('./release-files');
+    installPlatformDependencies, isTypeScriptPackage, isTypeScriptEditorFile, typeScriptRuntimeManifest, legacySceneRuntimeFiles } = require('./release-files');
 const { ToolDownloader, getToolsForPlatform, isKnownToolUrl } = require('./download-tools');
 // Snapshots and PinK extras omit nested node_modules. These standalone npm
 // tools cannot run without them. Keep the full installations for release.js
@@ -152,7 +152,9 @@ async function scanUnit(unit, kind, trimmedTools, filteredTools) {
                 if (unit.dependency) filteredTools?.push(destination);
                 return omit();
             }
-            const content = kind === 'cli' && isPlatformPath(destination) ? await platformRuntimeContent(source, destination) : undefined;
+            let content;
+            if (trimEditor && relative === 'package.json') content = typeScriptRuntimeManifest(unit.manifest);
+            else if (kind === 'cli' && isPlatformPath(destination)) content = await platformRuntimeContent(source, destination);
             files.push({ source, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
         }
     }

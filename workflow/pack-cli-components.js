@@ -30,7 +30,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
-const { platformRuntimePath, platformRuntimeContent, findTypeScriptEditorFiles } = require('./release-files');
+const { platformRuntimePath, platformRuntimeContent, planTypeScriptTrim } = require('./release-files');
 const { foreignHostTool, hostToolArchive } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
@@ -338,8 +338,12 @@ async function planPlatformPlugins(directory, platformLockSha256) {
             }
         };
         await walk(root, '', new Set());
-        const omit = await findTypeScriptEditorFiles(new Map(candidates.map(file => [file.path, file.source])));
+        const { omit, manifests } = await planTypeScriptTrim(new Map(candidates.map(file => [file.path, file.source])));
         const files = candidates.filter(file => !omit.has(file.path));
+        for (const file of files) {
+            const content = manifests.get(file.path);
+            if (content) Object.assign(file, { content, bytes: content.length });
+        }
         const paths = new Set(files.map(file => file.path));
         assertPinkBuildEntries(manifest, entry, file => paths.has(`${PLATFORMS_DIR}/${entry}/${file}`));
         plugins.push({ component, platform, filteredTools, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });

@@ -719,16 +719,23 @@ test('CLI snapshots keep each TypeScript compiler but omit the editor services f
         'bin/tsc', 'lib/zh-cn/diagnosticMessages.generated.json', 'LICENSE.txt'];
     const omit = ['lib/tsserver.js', 'lib/_tsserver.js', 'lib/tsserverlibrary.js', 'lib/typescriptServices.js',
         'lib/typingsInstaller.js', 'lib/_typingsInstaller.js', 'bin/tsserver', 'lib/watchGuard.js', 'lib/cancellationToken.js'];
+    const bin = { tsc: './bin/tsc', tsserver: './bin/tsserver' };
     for (const dir of packages) {
-        write(source, dir + '/package.json', { name: dir.split('node_modules/').at(-1), version: '4.9.5' });
+        write(source, dir + '/package.json', { name: dir.split('node_modules/').at(-1), version: '4.9.5', bin });
         for (const file of [...keep, ...omit]) write(source, dir + '/' + file, file);
     }
     const preview = await packSdk({ source, output, kind, dryRun: true });
     const packed = await packSdk({ source, output, kind });
     assert.equal(preview.bytes, packed.bytes);
-    const files = new Set(JSON.parse(fs.readFileSync(path.join(output, 'cli-sdk.json'))).files.map(file => file.path));
+    const files = new Map(JSON.parse(fs.readFileSync(path.join(output, 'cli-sdk.json'))).files.map(file => [file.path, file]));
     assert.ok(files.has('node_modules/tool/lib/tsserver.js'));
     for (const dir of packages) {
+        const manifest = dir + '/package.json';
+        const bytes = fs.readFileSync(path.join(output, manifest));
+        assert.deepEqual(JSON.parse(bytes).bin, { tsc: './bin/tsc' });
+        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(source, manifest))).bin, bin);
+        assert.equal(files.get(manifest).bytes, bytes.length);
+        assert.equal(files.get(manifest).sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
         for (const file of [...keep, ...omit]) {
             const relative = dir + '/' + file;
             assert.equal(files.has(relative), keep.includes(file), relative);

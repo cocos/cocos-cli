@@ -37,24 +37,40 @@ function isTypeScriptEditorFile(relative) {
         || /^lib\/(?:_?tsserver|tsserverlibrary|typescriptServices|_?typingsInstaller|watchGuard|cancellationToken)\.js$/.test(relative);
 }
 
+// Bin entries are relative to the package. Do not advertise a removed launcher
+// or mutate the installed manifest used to resolve the dependency graph.
+function typeScriptRuntimeManifest(manifest) {
+    if (!['bin/tsserver', './bin/tsserver'].includes(manifest.bin?.tsserver)) return;
+    const bin = { ...manifest.bin };
+    delete bin.tsserver;
+    return Buffer.from(JSON.stringify({ ...manifest, bin }, null, 2) + '\n');
+}
+
 // npm aliases change the install path in either direction. For file-based scans,
 // only read manifests already validated by the caller, once per candidate package.
-async function findTypeScriptEditorFiles(sources) {
+async function planTypeScriptTrim(sources) {
     const packages = new Map();
     const omit = new Set();
+    const manifests = new Map();
     for (const file of sources.keys()) {
         const match = /(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/]+\/((?:lib|bin|loc)\/.+)$/.exec(file);
         if (!match || !isTypeScriptEditorFile(match[1])) continue;
         const root = file.slice(0, -match[1].length);
-        const manifest = sources.get(root + 'package.json');
-        if (!manifest) continue;
+        const fileName = root + 'package.json';
+        const source = sources.get(fileName);
+        if (!source) continue;
         if (!packages.has(root)) {
-            const { name } = JSON.parse(await fs.readFile(manifest, 'utf8'));
-            packages.set(root, isTypeScriptPackage(name));
+            const manifest = JSON.parse(await fs.readFile(source, 'utf8'));
+            const trim = isTypeScriptPackage(manifest.name);
+            packages.set(root, trim);
+            if (trim) {
+                const content = typeScriptRuntimeManifest(manifest);
+                if (content) manifests.set(fileName, content);
+            }
         }
         if (packages.get(root)) omit.add(file);
     }
-    return omit;
+    return { omit, manifests };
 }
 
 // npm creates the launchers after the release input scan. Include Unix symlinks
@@ -68,7 +84,7 @@ async function pruneTypeScriptEditorFiles(dir) {
         expandDirectories: false, ignore: ['packages/engine/**'],
     });
     const sources = new Map(entries.filter(entry => entry.dirent.isFile()).map(entry => [entry.path, path.join(dir, entry.path)]));
-    const omit = await findTypeScriptEditorFiles(sources);
+    const { omit, manifests } = await planTypeScriptTrim(sources);
     // A different package can own the tsserver command. Only remove launchers
     // pointing at a bin/tsserver that we are actually removing.
     for (const { path: file, dirent } of entries) {
@@ -84,6 +100,13 @@ async function pruneTypeScriptEditorFiles(dir) {
         }
     }
     for (const file of omit) await fs.unlink(path.join(dir, file));
+    for (const [file, content] of manifests) {
+        // Replace the staged file so hard-linked source manifests stay intact.
+        const target = sources.get(file);
+        const { mode } = await fs.stat(target);
+        await fs.unlink(target);
+        await fs.writeFile(target, content, { flag: 'wx', mode: mode & 0o777 });
+    }
 }
 
 function platformRuntimePath(file, { includeDependencies = false, includeDirectories = false, target = process.platform + '-' + process.arch } = {}) {
@@ -283,5 +306,5 @@ async function installPlatformDependencies(root, platforms) {
 }
 
 module.exports = { filterToolManifest, isPlatformPath, platformRuntimePath, platformRuntimeContent, collectReleaseFiles, copyReleaseFile,
-    isTypeScriptPackage, isTypeScriptEditorFile, findTypeScriptEditorFiles, pruneTypeScriptEditorFiles,
+    isTypeScriptPackage, isTypeScriptEditorFile, typeScriptRuntimeManifest, planTypeScriptTrim, pruneTypeScriptEditorFiles,
     refreshSignedToolDigests, removeForeignDependencyTools, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath, legacySceneRuntimeFiles };
