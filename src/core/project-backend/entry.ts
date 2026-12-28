@@ -1,8 +1,11 @@
 // Spawned by Project.ensureProjectBackend. No editor/private-package dependency.
+import { markInUse } from '../../entry/components';
 import { currentProjectOwnership } from './ownership';
 import { importPackModule } from '../packs';
 
 async function main() {
+    // 这个进程会在拉起它的命令退出之后继续跑。清理旧版本时要看到它还在用这份 CLI。
+    markInUse();
     const project = process.argv[2];
     if (!project) throw new Error('Project path is required');
     const options = JSON.parse(process.argv[3] ?? '{}');

@@ -241,6 +241,8 @@ export function cliInstall(): CliInstall {
 
 /** 组件名会用来拼本机的文件名，只接受小写字母、数字和连字符 */
 const isComponentName = (name: string) => /^[a-z0-9][a-z0-9-]*$/.test(name);
+/** 缓存里的组件压缩包：组件名加上内容摘要。别的 .tgz 不是这份 CLI 放下的。 */
+const isCliArchive = (file: string) => /^[a-z0-9][a-z0-9-]*-[0-9a-f]{64}\.tgz$/.test(file);
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -590,7 +592,12 @@ export async function pruneStore(install: CliInstall = cliInstall()): Promise<st
     const kept = [install.root];
     for (const name of await readdir(store).catch(() => [] as string[])) {
         const root = join(store, name);
-        if (/\.removing-[0-9a-f-]{36}$/.test(name)) { await rm(root, { recursive: true, force: true }).catch(() => undefined); continue; }
+        if (/\.removing-[0-9a-f-]{36}$/.test(name)) {
+            // 改名删到一半的目录也要先对上这份 CLI 自己的记录，旁边碰巧叫这个名字的目录不删
+            const state = readJson<ManagedCli>(join(root, STATE_DIR, 'cli.json'));
+            if (isManagedCli(state)) await rm(root, { recursive: true, force: true }).catch(() => undefined);
+            continue;
+        }
         if (root === install.root) continue;
         const state = readJson<ManagedCli>(join(root, STATE_DIR, 'cli.json'));
         if (!isManagedCli(state)) continue;
@@ -632,7 +639,7 @@ export async function pruneStore(install: CliInstall = cliInstall()): Promise<st
     }
     const cache = join(store, CACHE_DIR);
     for (const file of await readdir(cache).catch(() => [] as string[])) {
-        if (/\.tgz$/.test(file) && !wanted.has(file)) await rm(join(cache, file), { force: true }).catch(() => undefined);
+        if (isCliArchive(file) && !wanted.has(file)) await rm(join(cache, file), { force: true }).catch(() => undefined);
     }
     return removed;
 }

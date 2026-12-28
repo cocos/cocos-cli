@@ -1194,6 +1194,45 @@ test('another version downloads only the components whose content changed, and v
     assert.deepEqual(fs.readdirSync(path.join(root, 'elsewhere')), ['cli']);
 });
 
+test('an entry split by host keeps the shared registry URLs', needsBuild, async t => {
+    const { root, output } = await fixture(t);
+    const summary = await packCliComponents({ source: root, output });
+    const platforms = path.join(root, 'entry-platforms.json');
+    write(root, 'entry-platforms.json', { [`${process.platform}-${process.arch}`]: { revision: summary.revision } });
+    const entry = await packCliEntry({
+        source: root, output, registry: 'https://example.test/cli', engineRegistry: 'https://example.test/engines',
+        entryPlatforms: platforms,
+    });
+    const unpacked = path.join(root, 'unpacked-platforms');
+    fs.mkdirSync(unpacked);
+    await tar.extract({ file: entry.entry.file, cwd: unpacked });
+    assert.deepEqual(read(path.join(unpacked, 'package/cli-entry.json')), {
+        schemaVersion: 1, cliVersion: '1.2.3',
+        platforms: { [`${process.platform}-${process.arch}`]: { revision: summary.revision } },
+        registry: 'https://example.test/cli', engineRegistry: 'https://example.test/engines',
+    });
+});
+
+test('prune leaves store entries that are not CLI releases', needsBuild, async t => {
+    const { pruneStore, STATE_DIR } = manager();
+    const store = temporary(t);
+    const root = path.join(store, 'current');
+    fs.mkdirSync(root);
+    const foreign = 'manual.removing-12345678-1234-1234-1234-123456789abc';
+    write(store, `${foreign}/notes.txt`, 'keep');
+    write(store, 'cache/project-backup.tgz', 'keep');
+    const stale = `base-${'a'.repeat(64)}.tgz`;
+    write(store, `cache/${stale}`, 'stale');
+    const owned = '1.2.3-aaaaaaaaaaaa-darwin-arm64.removing-12345678-1234-1234-1234-123456789abc';
+    write(store, `${owned}/${STATE_DIR}/cli.json`, { schemaVersion: 1, cliVersion: '1.2.3', revision: `sha256:${'b'.repeat(64)}` });
+    const install = { managed: true, root, store, cliVersion: '1.2.3', command: 'cocos', partner: 'cocos-cli' };
+    assert.deepEqual(await pruneStore(install), []);
+    assert.equal(fs.readFileSync(path.join(store, foreign, 'notes.txt'), 'utf8'), 'keep');
+    assert.equal(fs.readFileSync(path.join(store, 'cache', 'project-backup.tgz'), 'utf8'), 'keep');
+    assert.equal(fs.existsSync(path.join(store, 'cache', stale)), false);
+    assert.equal(fs.existsSync(path.join(store, owned)), false);
+});
+
 test('a complete CLI never downloads components', needsBuild, async t => {
     const { resolveCliInstall, ensureComponents, isPackInstalled, describeComponents } = manager();
     const root = temporary(t);

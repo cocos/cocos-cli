@@ -627,11 +627,13 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
             bin: { [name || 'cocos']: './dist/entry/cli.js' },
             dependencies: { commander: installed('commander'), tar: installed('tar') },
         });
+        const registries = {
+            ...(registry ? { registry } : {}), ...(engineRegistry ? { engineRegistry } : {}),
+        };
         await writeJson(path.join(target, 'cli-entry.json'), platforms ? {
-            schemaVersion: 1, cliVersion: planned.version, platforms, ...(name ? { command: name } : {}),
+            schemaVersion: 1, cliVersion: planned.version, platforms, ...registries, ...(name ? { command: name } : {}),
         } : {
-            schemaVersion: 1, cliVersion: planned.version, revision,
-            ...(registry ? { registry } : {}), ...(engineRegistry ? { engineRegistry } : {}), ...(name ? { command: name } : {}),
+            schemaVersion: 1, cliVersion: planned.version, revision, ...registries, ...(name ? { command: name } : {}),
         });
         const file = path.join(output, 'npm', `${packageName.replace(/^@/, '').replace('/', '-')}-${packageVersion}.tgz`);
         await fsp.mkdir(path.dirname(file), { recursive: true });
