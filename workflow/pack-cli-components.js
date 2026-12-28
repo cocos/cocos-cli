@@ -335,8 +335,8 @@ async function planPlatformPlugins(directory, platformLockSha256) {
                     filteredTools.push(destination);
                     return;
                 }
-                const requiredEntry = destination === tool?.path ? tool.entry : undefined;
-                const archive = await hostToolArchive(destination, real, undefined, process.platform, requiredEntry);
+                const requiredTool = destination === tool?.path ? tool : undefined;
+                const archive = await hostToolArchive(destination, real, undefined, process.platform, requiredTool);
                 const content = archive ?? await platformRuntimeContent(real, destination);
                 // Mac signing can change any tool ZIP. The release lock covers its original bytes.
                 const hostArchive = Boolean(archive || (platformLockSha256 && /^\/tools\/.+\.zip$/i.test(relative)));

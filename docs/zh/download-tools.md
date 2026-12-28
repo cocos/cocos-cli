@@ -62,7 +62,7 @@ node workflow/download-tools.js
 
 - keystore - 调试密钥库
 
-OPPO、华为和荣耀插件各自携带 `tools/*.zip`，首次使用时由插件解压。发布时会跳过解压缓存和 OPPO 构建失败后可能残留的 `dist/builder/oppo-mini-game/remote` 游戏资源，保留本地文件。CLI 不再下载或发布 `static/tools` 下的 `quickgame-toolkit`、`huawei-rpk-tools` 和 `xiaomi-pack-tools`。当前发布清单不含小米插件。升级后旧目录会保留在本地，下载脚本会清理旧清单记录。
+平台专用工具随插件发布，由 `cocos-platform-protection` 管理。CLI 仅打包当前工具清单中的全局工具，不会删除本地旧缓存。
 
 ## 目录结构
 

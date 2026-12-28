@@ -562,13 +562,6 @@ class ToolDownloader {
         this.ensureDir(this.toolsDir);
 
         // 获取工具列表
-        // Retire old records on download only. Snapshot planning must leave the input cache intact.
-        for (const name of ['quickgame-toolkit', 'huawei-rpk-tools', 'xiaomi-pack-tools']) {
-            if (Object.hasOwn(this.manifest, name)) {
-                delete this.manifest[name];
-                this.manifestDirty = true;
-            }
-        }
         let allTools = getToolsForPlatform(this.platform);
 
         if (this.minimal) {

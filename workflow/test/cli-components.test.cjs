@@ -257,6 +257,27 @@ test('OPPO game files left after a failed build never enter the plugin or its re
     assert.equal(await cliRevision(plan), revision);
 });
 
+test('npm plugins use the packaged tool declaration ahead of legacy builder defaults', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    const plugin = 'huawei@demo';
+    const tool = { archive: 'tools/new-pack.zip', entry: 'lib/start.js', extraCaches: ['dist/builder/new/staging'] };
+    write(platforms, plugin + '/package.json', {
+        contributes: { builder: { register: true, platform: 'huawei-quick-game' } },
+        dependencies: { 'v-unzip': '^1.1.0' }, cocosPlatformTool: tool,
+    });
+    writeUnzipper(platforms, plugin);
+    write(platforms, plugin + '/tools/new-pack/old-game.bin');
+    write(platforms, plugin + '/dist/builder/new/staging/game.js');
+    const archive = plugin + '/' + tool.archive;
+    const zip = new (require('jszip'))().file(tool.entry, 'run()');
+    fs.writeFileSync(path.join(platforms, archive), await zip.generateAsync({ type: 'nodebuffer' }));
+    const plan = await planCliComponents({ source: root, platforms });
+    const files = plan.components['platform-huawei-demo'].files.map(file => file.path);
+    assert.ok(files.includes('packages/platforms/' + archive));
+    assert.ok(!files.some(file => file.endsWith('old-game.bin') || file.endsWith('staging/game.js')));
+});
+
 test('npm plugins reject links into extracted quick-game tools but allow links to other runtime files', async t => {
     const { root } = await fixture(t);
     const platforms = temporary(t);

@@ -62,7 +62,7 @@ node workflow/download-tools.js
 
 - keystore - Debug keystore
 
-OPPO, Huawei and Honor plugins extract their own `tools/*.zip` on first use. Packaging skips the extracted tools and any game assets left in `dist/builder/oppo-mini-game/remote` after a failed OPPO build. Local files stay in place. The CLI no longer downloads or ships `quickgame-toolkit`, `huawei-rpk-tools` or `xiaomi-pack-tools` under `static/tools`. The current release has no Xiaomi plugin. The downloader removes obsolete manifest entries and leaves existing local directories intact.
+Platform-specific tools ship with their plugins and are managed by `cocos-platform-protection`. The CLI packages only the global tools on its current list and leaves old local caches in place.
 
 ## Directory Structure
 

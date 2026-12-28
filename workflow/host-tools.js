@@ -6,22 +6,35 @@ const { crc32 } = require('node:zlib');
 const adbEntry = /^((?:.*\/)?node_modules\/adb-driver\/bin\/)([^/]+)\//;
 const adbDirectory = platform => platform === 'win32' ? 'window' : 'mac';
 
-// Match the registered builder, including partner directories with an @ suffix.
-const quickGameTools = new Map([
-    ['oppo-mini-game', { name: 'quickgame-toolkit', entry: 'lib/bin/index.js' }],
-    ['huawei-quick-game', { name: 'huawei-rpk-tools', entry: 'index.js' }],
-    ['honor-mini-game', { name: 'honor-pack-tools', entry: 'package.json' }],
+// Compatibility only for raw local checkouts and packages predating cocosPlatformTool.
+// New tool definitions belong in cocos-platform-protection.
+const legacyTools = new Map([
+    ['oppo-mini-game', { archive: 'tools/quickgame-toolkit.zip', entry: 'lib/bin/index.js',
+        extraCaches: ['dist/builder/oppo-mini-game/remote'] }],
+    ['huawei-quick-game', { archive: 'tools/huawei-rpk-tools.zip', entry: 'index.js' }],
+    ['honor-mini-game', { archive: 'tools/honor-pack-tools.zip', entry: 'package.json', scripts: ['build', 'release'] }],
 ]);
 
 function requiredQuickGameTool(manifest, directory) {
     const builder = manifest.contributes?.builder;
-    const tool = builder?.register === true && quickGameTools.get(builder.platform);
-    if (!tool) return;
-    const cache = 'tools/' + tool.name;
-    const caches = [cache];
-    // OPPO moves the game's remote assets here until RPK packaging succeeds.
-    if (builder.platform === 'oppo-mini-game') caches.push('dist/builder/oppo-mini-game/remote');
-    return { path: 'packages/platforms/' + directory + '/' + cache + '.zip', entry: tool.entry, caches };
+    if (builder?.register !== true) return;
+    const legacy = !Object.hasOwn(manifest, 'cocosPlatformTool');
+    const tool = legacy ? legacyTools.get(builder.platform) : manifest.cocosPlatformTool;
+    if (legacy && !tool) return;
+    const { archive, entry, scripts, extraCaches = [] } = tool ?? {};
+    // Cache paths are also passed to globbing code. Only literal relative names are allowed.
+    const literal = value => typeof value === 'string' && value.split('/').every(part =>
+        /^[\w-][\w.-]*$/.test(part) && !part.endsWith('.'));
+    const validArchive = literal(archive) && /^tools\/[^/]+\.zip$/.test(archive) && !archive.endsWith('..zip');
+    const validCaches = Array.isArray(extraCaches) && extraCaches.every(cache =>
+        literal(cache) && cache.startsWith('dist/builder/') && cache.split('/').length >= 4);
+    const validScripts = scripts === undefined || (entry === 'package.json' && Array.isArray(scripts)
+        && scripts.every(script => typeof script === 'string' && /^[\w:-]+$/.test(script)));
+    if (!validArchive || !literal(entry) || !validCaches || !validScripts) {
+        throw new Error('Invalid cocosPlatformTool for ' + directory);
+    }
+    const caches = [archive.slice(0, -4), ...extraCaches].map(cache => cache.toLowerCase());
+    return { path: 'packages/platforms/' + directory + '/' + archive, entry, scripts, caches, legacy };
 }
 
 function isQuickGameCache(relative, tool) {
@@ -45,7 +58,7 @@ function assertQuickGameUnzip(directory, hasFile) {
     throw new Error('Missing v-unzip runtime for ' + directory);
 }
 
-async function validateToolEntry(zip, entry) {
+async function validateToolEntry(zip, { entry, scripts: requiredScripts }) {
     const file = zip.file(entry);
     if (!file || file.unsafeOriginalName !== entry || (file.unixPermissions & 0o170000) === 0o120000) {
         throw new Error('Missing regular file ' + entry);
@@ -59,9 +72,9 @@ async function validateToolEntry(zip, entry) {
     if (!Number.isInteger(expected) || crc32(bytes) !== (expected >>> 0)) {
         throw new Error('CRC mismatch for ' + entry);
     }
-    if (entry === 'package.json') {
+    if (requiredScripts) {
         const { scripts } = JSON.parse(content);
-        for (const script of ['build', 'release']) {
+        for (const script of requiredScripts) {
             if (typeof scripts?.[script] !== 'string' || !scripts[script].trim()) throw new Error('Missing npm script ' + script);
         }
     }
@@ -110,16 +123,16 @@ function foreignHostTool(file, platform, source, content) {
 // Some plugins (notably Honor) extract their own npm toolchain at build time.
 // Filter the ZIP in memory so neither the checkout nor the verified download
 // changes. Leave unrelated archives byte-for-byte intact.
-async function hostToolArchive(file, source, content, platform = process.platform, requiredEntry) {
+async function hostToolArchive(file, source, content, platform = process.platform, requiredTool) {
     if (!/^packages\/platforms\/[^/]+\/tools\/.+\.zip$/i.test(file)) return;
     const bytes = content ?? await fs.promises.readFile(source);
     const checkAdb = bytes.includes('node_modules/adb-driver/bin/');
-    if (!requiredEntry && !checkAdb) return;
+    if (!requiredTool && !checkAdb) return;
     // Local releases can bypass the protection extension. Check the same ZIP we filter.
     let zip;
     try {
         zip = await require('jszip').loadAsync(bytes);
-        if (requiredEntry) await validateToolEntry(zip, requiredEntry);
+        if (requiredTool) await validateToolEntry(zip, requiredTool);
     } catch (error) {
         throw new Error('Invalid platform tool ZIP ' + file + ': ' + error.message, { cause: error });
     }

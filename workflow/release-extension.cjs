@@ -63,7 +63,7 @@ async function prepareReleaseFiles(options) {
     const platformManifests = new Map();
     const excluded = new Set();
     const archives = [];
-    const requiredEntries = new Map();
+    const requiredTools = new Map();
     const pluginTools = new Map();
     const manifests = [];
     // release.js copies from the checkout. Only pack-sdk.js follows an extension's source override.
@@ -101,10 +101,10 @@ async function prepareReleaseFiles(options) {
         const tool = pluginTools.get(name);
         if (tool) {
             if (!platformFiles.has(tool.path)) throw new Error('Missing platform tool ZIP: ' + tool.path);
-            requiredEntries.set(tool.path, tool.entry);
+            requiredTools.set(tool.path, tool);
             // Older OPPO checkouts put the runtime unzipper in devDependencies.
             // The SDK dependency graph and the shipped manifest must agree.
-            if (!manifest.dependencies?.['v-unzip'] && manifest.devDependencies?.['v-unzip']) {
+            if (tool.legacy && !manifest.dependencies?.['v-unzip'] && manifest.devDependencies?.['v-unzip']) {
                 manifest.dependencies = { ...manifest.dependencies, 'v-unzip': manifest.devDependencies['v-unzip'] };
                 delete manifest.devDependencies['v-unzip'];
                 const content = Buffer.from(JSON.stringify(manifest, null, 4) + '\n');
@@ -136,7 +136,7 @@ async function prepareReleaseFiles(options) {
         assertEncryptedModules(ids, platformFiles, name, prefix);
     }
     for (const { file, source } of archives) {
-        const content = await hostToolArchive(file.path, source, file.content, process.platform, requiredEntries.get(file.path));
+        const content = await hostToolArchive(file.path, source, file.content, process.platform, requiredTools.get(file.path));
         if (content) Object.assign(file, { content, bytes: content.length });
     }
     const files = excluded.size ? prepared.files.filter(file => !excluded.has(file)) : prepared.files;

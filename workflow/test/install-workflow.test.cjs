@@ -551,7 +551,7 @@ test('quick-game tools come from plugins, even with a legacy CLI cache', async t
         return { success: true, skipped: true };
     };
     await downloader.run();
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), {});
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, toolManifestPath))), manifest);
     for (const name of obsolete) assert.ok(fs.existsSync(path.join(root, 'static/tools', name, 'node_modules/old/index.js')));
 });
 

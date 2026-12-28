@@ -79,6 +79,32 @@ test('quick-game ZIP validation reads the file each release target actually copi
     await prepareReleaseFiles({ ...input, target: 'cli-sdk' });
 });
 
+test('the platform package declares its ZIP, entry, required scripts and private build caches', async t => {
+    const input = await fixture(t);
+    const prefix = 'packages/platforms/partner@demo/';
+    const tool = { archive: 'tools/partner-tool.zip', entry: 'package.json',
+        scripts: ['pack'], extraCaches: ['dist/builder/partner/staging'] };
+    const plugin = { contributes: { builder: { register: true, platform: 'partner' } }, cocosPlatformTool: tool,
+        dependencies: { 'v-unzip': '^1.1.0' } };
+    const manifest = { path: prefix + 'package.json', content: JSON.stringify(plugin) };
+    const keep = { path: prefix + 'dist/builder/partner/staging-config.json' };
+    input.files = [keep, { path: prefix + 'tools/partner-tool/tmp.js' },
+        { path: prefix + 'dist/builder/partner/staging/game.bin' }, manifest];
+    await assert.rejects(prepareReleaseFiles(input), /Missing platform tool ZIP: .*partner-tool/);
+    const archive = { path: prefix + tool.archive };
+    const zip = new (require('jszip'))();
+    input.files.unshift(archive);
+    archive.content = await zip.file('package.json', '{}').generateAsync({ type: 'nodebuffer' });
+    await assert.rejects(prepareReleaseFiles(input), /Missing npm script pack/);
+    archive.content = await zip.file('package.json', '{"scripts":{"pack":"run"}}').generateAsync({ type: 'nodebuffer' });
+    assert.deepEqual((await prepareReleaseFiles(input)).files, [archive, keep, manifest]);
+    for (const invalid of [{ archive: 'tools/../other.zip' }, { entry: '../script' },
+        { extraCaches: ['dist'] }, { extraCaches: ['dist/builder/**/*'] }, { scripts: 'pack' }]) {
+        manifest.content = JSON.stringify({ ...plugin, cocosPlatformTool: { ...tool, ...invalid } });
+        await assert.rejects(prepareReleaseFiles(input), /Invalid cocosPlatformTool/);
+    }
+});
+
 test('release inputs omit extracted partner tools and retain other runtime files', async t => {
     const input = await fixture(t);
     const tools = 'packages/platforms/honor@partner/tools/';
