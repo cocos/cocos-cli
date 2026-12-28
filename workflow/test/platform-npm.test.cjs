@@ -173,6 +173,25 @@ test('a CDN npm platform package must carry the matching server-managed key iden
         error instanceof require('../release-platform-npm.cjs').StalePlatformNpmError && error.forceRebuild && /v-unzip/.test(error.message));
     await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Missing v-unzip runtime dependency/);
     manifest.dependencies = { 'v-unzip': '^1.1.0' };
+    await assert.rejects(unpack(undefined, undefined, false), error =>
+        error instanceof require('../release-platform-npm.cjs').StalePlatformNpmError && error.forceRebuild && /Missing platform tool ZIP/.test(error.message));
+    await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Missing platform tool ZIP: .*quickgame-toolkit\.zip/);
+
+    // Signing can rewrite the ZIP and collapse duplicate entries. Check the original download.
+    const toolPath = 'tools/quickgame-toolkit.zip';
+    const JSZip = require('jszip');
+    const tool = new JSZip().file('lib/bin/index.js', 'run()', { createFolders: false });
+    const original = await tool.generateAsync({ type: 'nodebuffer' });
+    payload[toolPath] = original;
+    await fs.mkdir(join(root, 'tools'));
+    await fs.writeFile(join(root, toolPath), await tool.file('./lib/bin/index.js', 'other()').generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Duplicate ZIP entry lib\/bin\/index.js/);
+    const badHeader = Buffer.from(original);
+    badHeader[14] ^= 1; // Local CRC only. The central directory and file data still agree.
+    await fs.writeFile(join(root, toolPath), badHeader);
+    await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Local header CRC mismatch/);
+    await fs.writeFile(join(root, toolPath), original);
+
     // Old archives may still contain a previous game's assets. Don't stage those for signing.
     const cached = 'tools/quickgame-toolkit/old-game.zip';
     const staged = 'dist/builder/oppo-mini-game/remote/scene.bin';
@@ -184,6 +203,7 @@ test('a CDN npm platform package must carry the matching server-managed key iden
     }
     const partner = await unpack(oppoIdentity, oppoIdentity);
     assert.deepEqual(partner.metadata.installPlatformDependencies, ['packages/platforms/sudv2/']);
+    assert.deepEqual(partner.files.find(file => file.path === 'packages/platforms/sudv2/' + toolPath).content, original);
     const stagedPaths = partner.files.map(file => file.path);
     assert.ok(!stagedPaths.includes('packages/platforms/sudv2/' + cached));
     assert.ok(!stagedPaths.includes('packages/platforms/sudv2/' + staged));

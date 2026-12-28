@@ -34,7 +34,7 @@ function requiredQuickGameTool(manifest, directory) {
         throw new Error('Invalid cocosPlatformTool for ' + directory);
     }
     const caches = [archive.slice(0, -4), ...extraCaches].map(cache => cache.toLowerCase());
-    return { path: 'packages/platforms/' + directory + '/' + archive, entry, scripts, caches, legacy };
+    return { path: 'packages/platforms/' + directory + '/' + archive, archive, entry, scripts, caches, legacy };
 }
 
 function isQuickGameCache(relative, tool) {
@@ -98,6 +98,16 @@ function foreignHostTool(file, platform, source, content) {
         : magic.startsWith('4d5a');
 }
 
+async function loadToolArchive(file, bytes, requiredTool) {
+    try {
+        const zip = await require('jszip').loadAsync(bytes);
+        if (requiredTool) await validateToolEntry(bytes, zip, requiredTool);
+        return zip;
+    } catch (error) {
+        throw new Error('Invalid platform tool ZIP ' + file + ': ' + error.message, { cause: error });
+    }
+}
+
 // Some plugins (notably Honor) extract their own npm toolchain at build time.
 // Filter the ZIP in memory so neither the checkout nor the verified download
 // changes. Leave unrelated archives byte-for-byte intact.
@@ -107,13 +117,7 @@ async function hostToolArchive(file, source, content, platform = process.platfor
     const checkAdb = bytes.includes('node_modules/adb-driver/bin/');
     if (!requiredTool && !checkAdb) return;
     // Local releases can bypass the protection extension. Check the same ZIP we filter.
-    let zip;
-    try {
-        zip = await require('jszip').loadAsync(bytes);
-        if (requiredTool) await validateToolEntry(bytes, zip, requiredTool);
-    } catch (error) {
-        throw new Error('Invalid platform tool ZIP ' + file + ': ' + error.message, { cause: error });
-    }
+    const zip = await loadToolArchive(file, bytes, requiredTool);
     if (!checkAdb) return;
     // All publishers must classify this ZIP alike, even when using the original bytes.
     if (platform !== 'win32' && platform !== 'darwin') {
@@ -164,4 +168,4 @@ function generateToolArchive(zip, file) {
     return zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'DEFLATE' });
 }
 
-module.exports = { isQuickGameCache, requiredQuickGameTool, assertQuickGameUnzip, foreignHostTool, hostToolArchive, filterArchiveAdb, generateToolArchive };
+module.exports = { isQuickGameCache, requiredQuickGameTool, assertQuickGameUnzip, foreignHostTool, hostToolArchive, loadToolArchive, filterArchiveAdb, generateToolArchive };
