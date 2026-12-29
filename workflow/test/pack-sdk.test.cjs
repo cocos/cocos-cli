@@ -56,7 +56,9 @@ test('CLI snapshot omits engine, secrets, test outputs and source lifecycle scri
     assert.equal(fs.readFileSync(path.join(options.output, 'docs/en/guide.md'), 'utf8'), 'MCP documentation');
     assert.equal(fs.readFileSync(path.join(options.output, 'workflow/engine-path.js'), 'utf8'), 'prepared');
     assert.equal(typeof require(path.join(options.output, 'workflow/engine-update.js')).newerDefaultEngine, 'function');
-    const release = await require('../release-files').collectReleaseFiles(options.source, []);
+    const rules = fs.readFileSync(path.join(__dirname, '../../.vscodeignore'), 'utf8');
+    const ignore = rules.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+    const release = await require('../release-files').collectReleaseFiles(options.source, ignore);
     assert.ok(release.files.includes('workflow/engine-update.js'));
     assert.equal(fs.readFileSync(path.join(options.output, 'docs/dev/environment-setup.md'), 'utf8'), 'environment guide');
     assert.equal(JSON.parse(fs.readFileSync(path.join(options.output, 'config.local.example.json'))).enginePath, 'packages/engine');

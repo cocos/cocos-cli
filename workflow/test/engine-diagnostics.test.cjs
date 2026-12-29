@@ -296,6 +296,44 @@ test('a downloaded engine older than the registry default is kept, and the newer
     assert.deepEqual(JSON.parse(listed.stdout).engineUpdate, { current: '4.0.0-beta.4', available: '4.0.0-beta.5' });
     assert.equal(fs.readdirSync(store).join(','), '4.0.0-beta.4');
 });
+test('engine install exits while the registry update notice is still pending', async t => {
+    const { root, engine } = fixture(t);
+    const previousStore = process.env.COCOS_ENGINE_STORE;
+    const previousRegistry = process.env.COCOS_ENGINE_REGISTRY;
+    t.after(() => {
+        if (previousStore === undefined) delete process.env.COCOS_ENGINE_STORE; else process.env.COCOS_ENGINE_STORE = previousStore;
+        if (previousRegistry === undefined) delete process.env.COCOS_ENGINE_REGISTRY; else process.env.COCOS_ENGINE_REGISTRY = previousRegistry;
+    });
+    fs.rmSync(engine, { recursive: true });
+    fs.unlinkSync(path.join(root, 'config.local.json'));
+    fs.writeFileSync(path.join(root, 'engine-parts.json'), fs.readFileSync(path.join(cli, 'engine-parts.json')));
+    const store = fs.mkdtempSync(path.join(os.tmpdir(), 'engine store '));
+    t.after(() => { fs.rmSync(store, { recursive: true, force: true }); });
+    const installed = path.join(store, '4.0.0-beta.4');
+    write(installed, 'package.json', { version: '4.0.0-beta.4' });
+    for (const file of [...policy.requiredFiles.source, ...policy.requiredFiles.runtime]) write(installed, file, file.endsWith('.json') ? {} : '');
+    write(installed, '.engine-parts/parts/core.json', { name: 'core' });
+
+    const http = require('node:http');
+    let held;
+    const server = http.createServer((request, response) => { held = response; });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => { held?.destroy(); server.close(); });
+    const registry = `http://127.0.0.1:${server.address().port}`;
+    write(installed, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: '4.0.0-beta.4', revision: 'sha256:parts', registry });
+
+    const isolated = isolateCli(t);
+    const started = Date.now();
+    const child = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e',
+        "require('./src/core/base/sentry').initSentry = () => {}; process.argv = [process.execPath, 'cocos', ...process.argv.slice(1)]; require('./src/cli');",
+        '--', 'engine', 'install', 'core'], {
+        cwd: isolated, encoding: 'utf8', timeout: 15000,
+        env: { ...process.env, COCOS_ENGINE_STORE: store, COCOS_ENGINE_REGISTRY: registry },
+    });
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    assert.match(child.stdout, /Nothing to install/);
+    assert.ok(Date.now() - started < 10000, `engine install waited ${Date.now() - started}ms for the registry`);
+});
 test('opening a project does not wait for the registry update notice', t => {
     const { root, engine, project } = fixture(t);
     write(project, 'settings/cocos.config.json', { version: '1.0.0', engineSdk: { path: '../custom engine', version: '4.0.0' } });
