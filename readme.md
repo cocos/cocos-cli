@@ -20,14 +20,32 @@
 
 ## 📋 Prerequisites
 
-- Node.js 22.17.0
-- Git
-- Visual Studio with C++ build tools (for Windows)
-- Xcode (for macOS)
+- Node.js 22 (22.17.0 or a later 22.x release)
+- macOS on Apple silicon or Windows x64, when installing with npm
+- Git and a C++ toolchain, only when [installing from source](#install-from-source)
 
 For native development, please refer to the [Native Development Setup Guide](https://docs.cocos.com/creator/3.8/manual/en/editor/publish/setup-native-development.html) for detailed setup instructions.
 
 ## 🛠️ Installation
+
+### Install with npm
+
+```bash
+npm install -g @cocos/cocos-cli
+cocos --help
+```
+
+Use the scoped package name `@cocos/cocos-cli`. The unscoped `cocos-cli` on npm is a different package.
+
+The npm package contains only the command entry. The first time you run a command, the CLI downloads the components and engine parts that command needs. Later runs reuse them.
+
+### Install from source
+
+Follow these steps to develop or debug the CLI itself. You also need:
+
+- Git
+- Visual Studio with C++ build tools (for Windows)
+- Xcode (for macOS)
 
 1. **Clone the repository**
 

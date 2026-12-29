@@ -20,14 +20,32 @@
 
 ## 📋 环境要求
 
-- Node.js 22.17.0
-- Git
-- Visual Studio with C++ build tools (Windows 系统)
-- Xcode (macOS 系统)
+- Node.js 22（22.17.0 或更高的 22.x 版本）
+- 通过 npm 安装时：macOS（Apple 芯片）或 Windows（x64）
+- 仅[从源码安装](#从源码安装)时：Git 和 C++ 编译工具
 
 原生开发请参考 [原生开发环境搭建指南](https://docs.cocos.com/creator/3.8/manual/en/editor/publish/setup-native-development.html) 获取详细的搭建说明。
 
 ## 🛠️ 安装
+
+### 通过 npm 安装
+
+```bash
+npm install -g @cocos/cocos-cli
+cocos --help
+```
+
+请使用带 `@cocos/` 前缀的包名。npm 上不带前缀的 `cocos-cli` 是另一个包。
+
+npm 包只包含命令入口。第一次运行某个命令时，CLI 会自动下载它需要的组件和引擎分包，之后直接复用。
+
+### 从源码安装
+
+以下步骤用于开发或调试 CLI 本身，还需要：
+
+- Git
+- Visual Studio with C++ build tools (Windows 系统)
+- Xcode (macOS 系统)
 
 1. **克隆仓库**
 
