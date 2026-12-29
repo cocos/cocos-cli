@@ -96,6 +96,22 @@ function installed(project, allowLegacy = false) {
     return { ...data, hash: sha(bytes) };
 }
 
+// Only infer a parent for an installed game. A nested package, checkout or
+// partial installation owns its own scope, even if it has no turn database.
+function playtestProject(cwd = process.cwd()) {
+    const start = fs.realpathSync.native(cwd);
+    for (let dir = start; ; dir = path.dirname(dir)) {
+        const manifest = lstat(path.join(dir, 'package.json'));
+        const state = lstat(path.join(dir, '.cocos-agent'));
+        if (state) {
+            if (dir !== start && state.isDirectory() && manifest?.isFile() && installed(dir)) return dir;
+            return start;
+        }
+        if (manifest || path.dirname(dir) === dir || ['.git', 'project.json', 'cocos.config.json'].some(
+            name => lstat(path.join(dir, name)))) return start;
+    }
+}
+
 // Keep the compiler location outside the game and any portable launcher.
 function registerDistribution(base, project, write = base.writeFile) {
     const root = base.HERE;
@@ -117,4 +133,4 @@ function record(base, project, previous, { version, digest }, { pinkDocs, web, h
     return hash;
 }
 
-module.exports = { installed, record, registerDistribution, release, releaseFiles, toolFile };
+module.exports = { installed, playtestProject, record, registerDistribution, release, releaseFiles, toolFile };

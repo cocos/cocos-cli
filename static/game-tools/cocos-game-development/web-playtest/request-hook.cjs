@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { emitHook, nodeToolCommand } = require('../hooks/hook-io.cjs');
+const { playtestProject } = require('../scripts/agent-release.cjs');
 const { ROLE_RECEIPTS, commandTurn, requiresPlaytest, submissionBaseline, verdict } = require('../hooks/pink-command-preview.cjs');
 const { play, matchesCompilerCache } = require('../hooks/pink-project-preview.cjs');
 const { plan, assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
@@ -14,18 +15,32 @@ const { fileHash } = require('../scripts/project-files.cjs');
 const transcriptTail = 256 * 1024;
 const maxEventBytes = 1024 * 1024;
 
-function state(root) {
+function state(root, create = true) {
     const folder = assertUnlinked(root, path.join('temp', 'game-agent-web'));
-    fs.mkdirSync(folder, { recursive: true });
-    return openState(path.join(folder, 'turns.sqlite3'), 0x43575431,
+    const file = path.join(folder, 'turns.sqlite3');
+    if (create) fs.mkdirSync(folder, { recursive: true });
+    else if (!fileInfo(file)?.size) return null;
+    return openState(file, 0x43575431, create &&
         `CREATE TABLE IF NOT EXISTS web_turns (session TEXT PRIMARY KEY, id TEXT UNIQUE, prompt TEXT,
             baseline TEXT, check_unedited INTEGER, plan TEXT, selected TEXT, prompted INTEGER DEFAULT 0)`);
 }
 
-function goalAssociation(db, root) {
-    const current = activeGoal(root)?.active(root);
-    if (current) db.exec('CREATE TABLE IF NOT EXISTS web_goal_turns (session TEXT PRIMARY KEY, request TEXT, goal TEXT)');
-    return current;
+// Older installations and projects without a Game Goal have no link table.
+function takeGoalLink(db, session) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_goal_turns'").get()) {
+        return db.prepare('DELETE FROM web_goal_turns WHERE session=? RETURNING request,goal').get(session);
+    }
+}
+
+function associate(db, session, id, digest, selected, goal) {
+    const changed = db.prepare('UPDATE web_turns SET plan=?, selected=?, prompted=0 WHERE session=? AND id=?')
+        .run(digest, selected, session, id).changes;
+    if (!changed) throw new Error('本轮已由新请求替代，请使用新请求编号。');
+    if (goal) {
+        db.exec('CREATE TABLE IF NOT EXISTS web_goal_turns (session TEXT PRIMARY KEY, request TEXT, goal TEXT)');
+        db.prepare('INSERT OR REPLACE INTO web_goal_turns VALUES (?,?,?)').run(session, id, goal);
+    } else takeGoalLink(db, session);
+    db.prepare("UPDATE command_sessions SET baseline='',phase='pending' WHERE id=? AND phase IN ('checked','halted','pending')").run(id);
 }
 
 function bind(db, root, id, steps) {
@@ -42,14 +57,9 @@ function bind(db, root, id, steps) {
             throw new Error(`“${name}”须同时是本轮用户原文片段和已登记的步骤名称、alsoCovers 或 profilerHud 目标名称。`);
         }
     }
-    const current = goalAssociation(db, root);
-    if (current && current.plan_sha256 === digest) {
-        db.prepare('INSERT OR REPLACE INTO web_goal_turns VALUES (?,?,?)').run(prior.session, id, current.goal);
-    }
-    const changed = db.prepare('UPDATE web_turns SET plan=?, selected=?, prompted=0 WHERE id=?')
-        .run(digest, JSON.stringify(steps), id).changes;
-    if (!changed) throw new Error('本轮已由新请求替代，请使用新请求编号。');
-    db.prepare("UPDATE command_sessions SET baseline='',phase='pending' WHERE id=? AND phase IN ('checked','halted','pending')").run(id);
+    const current = activeGoal(root)?.active(root);
+    if (current && current.plan_sha256 !== digest) throw new Error('验收方案已变化，请先核对锁定的 Game Goal。');
+    associate(db, prior.session, id, digest, JSON.stringify(steps), current?.goal);
     return { request: id, plan_sha256: digest, requirements: steps };
 }
 
@@ -126,33 +136,53 @@ function activeGoal(root) {
     return fileInfo(path.join(root, '.cocos-agent/game-goal.sqlite3')) ? require('../scripts/game-goal.cjs') : null;
 }
 
+const continuation = /^(?:继续(?:修复|修复上次问题|完成当前目标)?|继续上次任务|continue(?: fixing)?|resume)(?:[。.!！])?$/iu;
+
+// Retire the last request in the same transaction as the host turn. Reading
+// the plan is optional for inheritance, never a prerequisite for registration.
+function replaceTurn(db, session, request, prompt, baseline, checkUnedited) {
+    const old = db.prepare('SELECT id,plan,selected FROM web_turns WHERE session=?').get(session);
+    const link = old && takeGoalLink(db, session);
+    if (old) db.prepare('DELETE FROM command_sessions WHERE id=?').run(old.id);
+    db.prepare('INSERT OR REPLACE INTO web_turns (session,id,prompt,baseline,check_unedited) VALUES (?,?,?,?,?)')
+        .run(session, request, prompt, baseline, Number(checkUnedited));
+    return old && link?.request === old.id ? { ...old, goal: link.goal } : null;
+}
+
+function carryOver(root, active, old) {
+    if (!old?.selected || old.goal !== active.goal || old.plan !== active.plan_sha256) return {};
+    let digest;
+    try { ({ digest } = plan(root)); }
+    catch { return { diagnostic: '无法读取或解析 settings/game-agent-playtest.json，请恢复锁定的方案。' }; }
+    if (digest !== old.plan) return { diagnostic: 'settings/game-agent-playtest.json 已变化，请核对锁定的方案。' };
+    return { selected: old.selected };
+}
+
 function submit(db, root, document, session, fingerprint, compact) {
     const { prompt } = document;
     if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('缺少本轮用户原文，请检查 UserPromptSubmit 事件。');
     const request = randomUUID().replace(/-/g, '');
-    const verifyUnedited = requiresPlaytest(prompt);
-    const current = submissionBaseline(fingerprint);
+    const goals = activeGoal(root);
+    const active = goals?.active(root);
+    const continuing = Boolean(active && continuation.test(prompt.trim()));
+    const verifyUnedited = continuing || requiresPlaytest(prompt);
+    // A continuation always needs verification. A broken input must not
+    // prevent it from replacing the previous turn before the next Stop.
+    const current = continuing ? '' : submissionBaseline(fingerprint);
     commandTurn(db, 'UserPromptSubmit', request, () => current, null, 480, { verifyUnedited });
-    const old = db.prepare('SELECT id,plan,selected FROM web_turns WHERE session=?').get(session);
-    const active = goalAssociation(db, root);
-    // Only carry an explicit continuation of this session's immediately preceding
-    // binding. A different goal, changed plan or unrelated prompt must bind anew.
-    const resume = active && old?.plan === active.plan_sha256 && old.selected &&
-        /^(?:继续(?:修复|修复上次问题|完成当前目标)?|继续上次任务|continue(?: fixing)?|resume)(?:[。.!！])?$/iu.test(prompt.trim()) &&
-        db.prepare('SELECT 1 FROM web_goal_turns WHERE session=? AND request=? AND goal=?').get(session, old.id, active.goal) &&
-        plan(root).digest === old.plan;
-    if (old) db.prepare('DELETE FROM command_sessions WHERE id=?').run(old.id);
-    db.prepare('INSERT OR REPLACE INTO web_turns (session,id,prompt,baseline,check_unedited) VALUES (?,?,?,?,?)')
-        .run(session, request, prompt, current, Number(verifyUnedited));
-    const goal = active && activeGoal(root).context(root, active);
-    if (resume) {
-        db.prepare('UPDATE web_turns SET plan=?, selected=? WHERE id=?').run(old.plan, old.selected, request);
-        db.prepare('UPDATE web_goal_turns SET request=? WHERE session=?').run(request, session);
-        db.prepare("UPDATE command_sessions SET baseline='' WHERE id=?").run(request);
+    const old = replaceTurn(db, session, request, prompt, current, verifyUnedited);
+    const goal = active && goals.context(root, active);
+    const { selected, diagnostic } = continuing ? carryOver(root, active, old) : {};
+    if (selected) {
+        associate(db, session, request, active.plan_sha256, selected, active.goal);
         return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: goal + ' 已沿用上轮关联步骤。' } };
     }
-    if (goal) return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit',
-        additionalContext: goal + ' 先 cocos tools playtest bind ' + request + ' "原文步骤"。' } };
+    if (goal) {
+        const hint = 'cocos tools playtest bind ' + request + ' "原文步骤"';
+        const action = continuing ? (diagnostic ?? '') + '本轮无法沿用。仅当本轮原文含所需步骤时运行 ' + hint +
+            '，否则请用户重发原需求，再用新回执绑定。' : '先 ' + hint + '。';
+        return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: goal + ' ' + action } };
+    }
     return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: compact
         ? `玩法交付按 .cocos-agent/web-playtest.md 自行验收，先 cocos tools playtest bind ${request} "原文步骤"。`
         : '涉及玩法交付时先实现，再验收。' + bindHint(root, request) } };
@@ -197,6 +227,10 @@ function event(db, root, document, { compact = false } = {}) {
     if (!row.plan || row.plan !== digest) {
         const prompted = db.prepare('UPDATE web_turns SET prompted=1 WHERE id=? AND prompted=0').run(request).changes;
         if (!prompted) return stopped('本轮仍缺实际试玩证据。交付状态待验。');
+        if (!row.plan && row.check_unedited && continuation.test(row.prompt.trim())) {
+            return { hookSpecificOutput: { hookEventName: name, decision: 'block',
+                reason: '试玩 UNVERIFIED。本轮未能沿用上轮步骤，缺少需求原文时请用户重发原需求。' } };
+        }
         const reason = unchanged
             ? 'Agent 需继续完成本轮任务。需要新增玩法时先做到可玩，再按开工指引自行准备并运行验收。'
             : 'Agent 需按开工指引自行核对当前试玩方案并实际验收。';
@@ -245,9 +279,11 @@ async function main(args) {
     let db;
     try {
         if (args.length && (!binding || args.length < 3)) throw new Error('Usage: cocos tools playtest bind <request-id> <原文步骤...>');
-        const root = fs.realpathSync.native(process.cwd());
+        const root = binding ? playtestProject() : fs.realpathSync.native(process.cwd());
         const document = binding ? null : await readEvent();
-        db = state(root);
+        if (!binding && !['UserPromptSubmit', 'Stop'].includes(document?.hook_event_name)) return emitHook({});
+        db = state(root, document?.hook_event_name === 'UserPromptSubmit');
+        if (!db) throw new Error('缺少开工回执，请从游戏工程根目录运行，并先通过宿主提交请求。');
         result = binding ? bind(db, root, args[1], args.slice(2)) : event(db, root, document);
         if (db.isTransaction) db.exec('COMMIT');
     } catch (error) {

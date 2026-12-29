@@ -6,6 +6,7 @@ const { parseArgs } = require('node:util');
 const { randomUUID } = require('node:crypto');
 const { plan, assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('../web-playtest/web-source.cjs');
 const { ensureStateIgnore } = require('./engine-state.cjs');
+const { playtestProject } = require('./agent-release.cjs');
 const { identify } = require('./game-profile.cjs');
 const { receiptKeyFor } = require('./playtest-identity.cjs');
 const { planOf } = require('./playtest-plan.cjs');
@@ -190,7 +191,7 @@ function main(args) {
     if (!['set', 'status', 'verify', 'pause', 'resume', 'clear'].includes(action) || ids.length !== Number(action === 'clear')) {
         throw new Error(usage);
     }
-    const root = fs.realpathSync.native(path.resolve(values.project || '.'));
+    const root = values.project === undefined ? playtestProject() : fs.realpathSync.native(path.resolve(values.project));
     if (values['engine-path'] && ['set', 'resume', 'status', 'verify'].includes(action) &&
         fs.realpathSync.native(values['engine-path']) !== resolvePlaytestEngine(root).engine) {
         throw new Error('Game Goal 与宿主使用同一个已登记引擎。请先用 cocos --engine-path <目录> agent install 登记所选引擎。');

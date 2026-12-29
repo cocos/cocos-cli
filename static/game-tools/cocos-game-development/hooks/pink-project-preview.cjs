@@ -7,6 +7,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { EXIT, compact, executeReceipt, unverified } = require('./pink-command-preview.cjs');
 const { emitHook } = require('./hook-io.cjs');
 const { realPath } = require('../scripts/engine-selection.cjs');
+const { playtestProject } = require('../scripts/agent-release.cjs');
 
 const PIN = '.cocos-agent/preview-client.sha256';
 const MANAGED_CLIENT = 'tools/cocos-game-development/web-playtest/bench-preview.cjs';
@@ -225,7 +226,6 @@ function invokeApproved(project, expected, args, engine) {
 }
 
 function main(args) {
-    const project = realpathSync(process.cwd());
     let result;
     try {
         let engine;
@@ -233,6 +233,8 @@ function main(args) {
             engine = realPath(args[1]);
             args = args.slice(2);
         }
+        // The internal launcher must use exactly the working directory it approved.
+        const project = args[0] === '--approved-client' ? realpathSync(process.cwd()) : playtestProject();
         if (args[0] === '--approved-client' && args.length === 2 || args.length === 1 && args[0] === '--serve') {
             const served = args[0] === '--serve';
             const exit = invokeApproved(project, served ? clientPin(project) : args[1], served ? args : [], engine);
@@ -240,6 +242,9 @@ function main(args) {
             result = unverified('请核对工程已登记的试玩客户端和摘要。');
         } else if (args.length) {
             result = unverified('从工程根运行试玩命令，使用 --serve 可启动已登记的试玩宿主。');
+        } else if (!clientPin(project)) {
+            // No registered project owns a preview history in this directory.
+            result = unverified('请从游戏工程根目录运行试玩，并核对已登记的试玩客户端和摘要。');
         } else result = play(project, undefined, { engine });
     } catch (error) { result = unverified(compact(error.message)); }
     emitHook(result);

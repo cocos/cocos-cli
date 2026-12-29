@@ -150,21 +150,33 @@ test('resume preserves a paused legacy goal whose locked plan exceeds the replay
     } finally { db.close(); }
 });
 
-test('only an explicit continuation of the last bound game goal carries over in the same session', t => {
+function goalTurns(t) {
     const { root, write } = fixture(t);
     const web = require('../web-playtest/request-hook.cjs');
+    const db = web.state(root);
     function prompt(text, session = 'one') {
         const result = web.event(db, root, { hook_event_name: 'UserPromptSubmit', session_id: session, prompt: text });
         if (db.isTransaction) db.exec('COMMIT');
         return result.hookSpecificOutput.additionalContext;
     }
-    function associate() {
-        const id = prompt('fire').match(/bind ([0-9a-f]{32})/)[1];
-        web.bind(db, root, id, ['fire']);
-        db.exec('COMMIT');
+    function bind(id) {
+        try {
+            const result = web.bind(db, root, id, ['fire']);
+            db.exec('COMMIT');
+            return result.request;
+        } finally {
+            if (db.isTransaction) db.exec('ROLLBACK');
+        }
     }
+    const request = hint => hint.match(/bind ([0-9a-f]{32})/)[1];
+    const associate = () => bind(request(prompt('fire')));
+    const finish = () => web.event(db, root, { hook_event_name: 'Stop', session_id: 'one' });
+    return { root, write, db, prompt, request, associate, bind, finish };
+}
+
+test('only an explicit continuation of the last bound game goal carries over in the same session', t => {
+    const { root, write, db, prompt, associate } = goalTurns(t);
     // Windows requires the database to be closed before fixture cleanup runs.
-    const db = web.state(root);
     try {
         const first = command(root, 'set');
         associate();
@@ -179,7 +191,62 @@ test('only an explicit continuation of the last bound game goal carries over in 
         assert.match(prompt('继续修复'), /playtest bind/);
         associate();
         write('settings/game-agent-playtest.json', { ...plan, intent: 'fire again' });
-        assert.match(prompt('继续修复'), /playtest bind/);
+        const changed = prompt('继续修复');
+        assert.match(changed, /playtest bind/);
+        assert.match(changed, /原需求|需求原文/);
+    } finally { db.close(); }
+});
+
+test('binding a goal set after submission works without a prior link table and respects its locked plan', t => {
+    const { root, write, db, prompt, request, bind } = goalTurns(t);
+    try {
+        const id = request(prompt('fire'));
+        // A project may still use the previous installer when its CLI is updated.
+        db.exec('DROP TABLE IF EXISTS web_goal_turns');
+        command(root, 'set');
+        write('settings/game-agent-playtest.json', { ...plan, intent: 'a different goal' });
+        assert.throws(() => bind(id), /方案已变化/);
+        write('settings/game-agent-playtest.json', plan);
+        assert.equal(bind(id), id);
+        assert.match(prompt('继续'), /沿用上轮/);
+    } finally { db.close(); }
+});
+
+test('a broken continuation plan starts an unbound turn and prevents inheritance across the gap', t => {
+    const { root, write, db, prompt, request, associate, bind, finish } = goalTurns(t);
+    const file = 'settings/game-agent-playtest.json';
+    try {
+        command(root, 'set');
+        for (const broken of ['{', undefined, {}]) {
+            const previous = associate();
+            if (broken === undefined) fs.unlinkSync(path.join(root, file));
+            else write(file, broken);
+
+            const hint = prompt('继续');
+            assert.ok(hint.includes(file), hint);
+            assert.match(hint, /原需求|需求原文/);
+            const current = request(hint);
+            assert.notEqual(current, previous);
+            const turn = db.prepare('SELECT plan, selected FROM web_turns WHERE id=?').get(current);
+            assert.equal(turn.plan, null);
+            assert.equal(turn.selected, null);
+            assert.equal(db.prepare('SELECT 1 FROM web_goal_turns').get(), undefined);
+            assert.equal(db.prepare('SELECT 1 FROM command_sessions WHERE id=?').get(previous), undefined);
+            assert.throws(() => bind(current));
+            assert.equal(command(root, 'verify').status, 'UNVERIFIED');
+
+            write(file, plan);
+            assert.throws(() => bind(previous), /请求已结束|替代/);
+            assert.throws(() => bind(current), /原文/);
+            const stop = finish().hookSpecificOutput;
+            assert.equal(stop.decision, 'block');
+            assert.match(stop.reason, /原需求/);
+            const retry = prompt('继续');
+            assert.match(retry, /playtest bind/);
+            assert.match(retry, /原需求|需求原文/);
+            associate();
+            assert.match(prompt('继续'), /沿用上轮/);
+        }
     } finally { db.close(); }
 });
 

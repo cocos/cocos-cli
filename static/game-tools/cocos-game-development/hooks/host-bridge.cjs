@@ -1,9 +1,10 @@
 'use strict';
 
 const { createHash, randomBytes } = require('node:crypto');
-const { realpathSync } = require('node:fs');
+const { lstatSync, realpathSync } = require('node:fs');
 const { isAbsolute, relative, resolve, sep } = require('node:path');
 const { readHook, emitHook, statePath } = require('./hook-io.cjs');
+const { playtestProject } = require('../scripts/agent-release.cjs');
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const context = (hookEventName, ...parts) => {
@@ -43,15 +44,20 @@ function delivery(db, root, event, web) {
     return require('./pink-delivery-stop.cjs').handle(event, root, { projectPreview: true });
 }
 
+const missingTurn = () => ({ systemMessage: '试玩 UNVERIFIED。缺少当前轮的开工回执，请核对宿主 Hook。' });
+
 // Keep only hashes and a continuation marker. A Stop retry must not create
 // a new Web request, discard the binding or reset the retry budget.
-function turn(db, event, root, host, web) {
+function turn(db, document, root, host, web) {
+    const event = { ...document, cwd: root };
     const { hook_event_name: name, session_id: session, turn_id: id, prompt } = event;
-    db.exec('PRAGMA trusted_schema=OFF; CREATE TABLE IF NOT EXISTS host_turns (session TEXT PRIMARY KEY, turn TEXT, prompt TEXT, reply TEXT)');
+    db.exec('PRAGMA trusted_schema=OFF');
+    if (name === 'UserPromptSubmit') {
+        db.exec('CREATE TABLE IF NOT EXISTS host_turns (session TEXT PRIMARY KEY, turn TEXT, prompt TEXT, reply TEXT)');
+    } else if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_turns'").get()) return missingTurn();
     const key = id ? digest(id) : '';
     const prior = db.prepare('SELECT * FROM host_turns WHERE session=?').get(session);
     if (name === 'UserPromptSubmit') {
-        if (typeof prompt !== 'string' || !prompt.trim()) return {};
         const text = digest(prompt.trim());
         if (prior && ((prior.reply && (prompt.includes(prior.reply) || event.stop_hook_active === true))
             || (key && key === prior.turn && text === prior.prompt))) {
@@ -63,11 +69,12 @@ function turn(db, event, root, host, web) {
         db.prepare('INSERT OR REPLACE INTO host_turns VALUES (?,?,?,NULL)').run(session, key, text);
         if (db.isTransaction) db.exec('COMMIT');
         const startup = require('./pink-startup-check.cjs').handle(event, root);
-        return context(name, host === 'claude' && !prior && 'Cocos 项目入口见 AGENTS.md。',
+        return context(name, document.cwd !== root && '请将本轮命令的工作目录设为游戏工程根目录 ' + JSON.stringify(root) + '。',
+            host === 'claude' && !prior && 'Cocos 项目入口见 AGENTS.md。',
             startup.hookSpecificOutput?.additionalContext, result.hookSpecificOutput?.additionalContext);
     }
     if (!prior || key && prior.turn && key !== prior.turn && !(event.stop_hook_active && prior.reply)) {
-        return { systemMessage: '试玩 UNVERIFIED。缺少当前轮的开工回执，请核对宿主 Hook。' };
+        return missingTurn();
     }
     const result = delivery(db, root, event, web);
     const stop = result.hookSpecificOutput;
@@ -94,13 +101,23 @@ function handle(document, root, host, mode) {
     const current = realpathSync.native(cwd);
     const local = relative(root, current);
     if (isAbsolute(local) || local === '..' || local.startsWith('..' + sep)) return {};
+    if (local && playtestProject(current) !== root) return {};
     const event = { ...document, session_id: host + ':' + digest(session), cwd: current, transcript_path: undefined };
     if (name.endsWith('ToolUse') || name === 'PostToolUseFailure') return tool(event, root, host, mode);
     const web = mode === 'web' && require('../web-playtest/web-request.cjs');
-    const db = web ? web.state(root)
-        : new (require('node:sqlite').DatabaseSync)(statePath(root, 'cocos-playtest-hooks.sqlite3'), { timeout: 4000 });
+    const submit = name === 'UserPromptSubmit';
+    if (submit && (typeof event.prompt !== 'string' || !event.prompt.trim())) return {};
+    let db;
+    if (web) db = web.state(root, submit);
+    else {
+        const file = statePath(root, 'cocos-playtest-hooks.sqlite3', submit);
+        if (submit || lstatSync(file, { throwIfNoEntry: false })?.size) {
+            db = new (require('node:sqlite').DatabaseSync)(file, { timeout: 4000 });
+        }
+    }
+    if (!db) return missingTurn();
     try {
-        const result = turn(db, { ...event, cwd: root }, root, host, web);
+        const result = turn(db, event, root, host, web);
         if (db.isTransaction) db.exec('COMMIT');
         return result;
     } finally { db.close(); }

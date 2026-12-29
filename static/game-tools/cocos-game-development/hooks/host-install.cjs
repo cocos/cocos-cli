@@ -43,6 +43,7 @@ function checkRuntime(project, host, custom) {
     if (custom) hooks.push('pink-delivery-stop');
     if (host === 'claude') hooks.push('claude-asset-review');
     const files = hooks.map(name => ['hooks/' + name + '.cjs']);
+    files.push(['scripts/agent-release.cjs']);
     if (!custom) files.push(['web-playtest/web-request.cjs', 'web-playtest/request-hook.cjs'], ['web-playtest/web-source.cjs'],
         ['web-playtest/portable-tools.cjs'], ['web-playtest/build-inputs.cjs'], ['scripts/game-goal.cjs'], ['scripts/game-qa.cjs'], ['scripts/playtest-identity.cjs']);
     for (const [name, source = name] of files) {

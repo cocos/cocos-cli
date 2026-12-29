@@ -7,6 +7,7 @@ const { tmpdir } = require('node:os');
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { planHost } = require('./host-install.cjs');
+const { sourceFingerprint } = require('../scripts/project-files.cjs');
 
 const config = { codex: '.codex/hooks.json', claude: '.claude/settings.json' };
 const tools = 'tools/cocos-game-development';
@@ -18,8 +19,12 @@ function fixture(t) {
     const game = join(home, 'game & docs');
     const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, LOCALAPPDATA: home, CLAUDE_PROJECT_DIR: game };
     for (const name of Object.keys(env)) if (/^COCOS_|^PATH$/i.test(name)) delete env[name];
-    env.PATH = dirname(process.execPath);
-    if (process.platform === 'win32') env.PATH += ';' + join(env.SystemRoot, 'System32/WindowsPowerShell/v1.0');
+    if (process.platform === 'win32') env.PATH = dirname(process.execPath) + ';' + join(env.SystemRoot, 'System32/WindowsPowerShell/v1.0');
+    else {
+        // A global cocos shim next to Node would discover the developer's SDK.
+        fs.symlinkSync(process.execPath, join(home, 'node'));
+        env.PATH = home;
+    }
     const file = name => join(game, name);
     const write = (name, data) => {
         fs.mkdirSync(dirname(file(name)), { recursive: true });
@@ -33,7 +38,8 @@ function fixture(t) {
         assert.ifError(result.error);
         assert.equal(result.signal, null);
         assert.equal(result.status === 0, !reject, result.stderr + result.stdout);
-        return reject ? result.stderr + result.stdout : result.stdout;
+        // A nonzero verify can still return a JSON receipt on stdout.
+        return reject && !result.stdout ? result.stderr : result.stdout;
     };
     const install = (host, args = []) => run(process.execPath, [join(__dirname, '../setup.cjs'), game, '--host', host, ...args]);
     const hook = (host, name, extra = {}, cwd = game) => {
@@ -111,6 +117,7 @@ test('Codex Stop continues the existing request once, binds the original require
     const submit = hook('codex', 'UserPromptSubmit', prompt, subdir);
     const text = submit.hookSpecificOutput.additionalContext;
     assert.match(text, /Cocos 开工检查/);
+    assert.ok(text.includes(JSON.stringify(game)));
     const id = /playtest bind ([a-f0-9]{32})/.exec(text)[1];
     assert.deepEqual(hook('codex', 'UserPromptSubmit', prompt, subdir), {});
     const stop = hook('codex', 'Stop', { turn_id: 'first' }, subdir);
@@ -128,12 +135,75 @@ test('Codex Stop continues the existing request once, binds the original require
     assert.deepEqual(hook('claude', 'Stop'), {});
     write('settings/game-agent-playtest.json', { steps: [{ requirement: 'three clicks' }] });
     const args = [file(tools + '/web-playtest/web-request.cjs'), 'bind', id, 'three clicks'];
-    assert.equal(JSON.parse(run(process.execPath, args)).request, id);
+    const before = sourceFingerprint(game);
+    assert.equal(JSON.parse(run(process.execPath, args, undefined, subdir)).request, id);
+    assert.equal(sourceFingerprint(game), before);
+    assert.ok(!fs.existsSync(file('assets/temp')));
     const next = hook('codex', 'UserPromptSubmit', { ...prompt, turn_id: 'new' });
     assert.ok(!next.hookSpecificOutput.additionalContext.includes(id));
     assert.match(run(process.execPath, args, undefined, undefined, true), /请求已结束/);
     assert.match(hook('codex', 'Stop', { turn_id: 'first' }).systemMessage, /UNVERIFIED/);
     assert.match(hook('codex', 'Stop', { turn_id: 'repair', stop_hook_active: true }).systemMessage, /UNVERIFIED/);
+});
+
+test('the installed goal, bind and Stop share the host project through a broken continuation', t => {
+    const { install, file, write, hook, run, game } = fixture(t);
+    const subdir = file('assets');
+    const planFile = 'settings/game-agent-playtest.json';
+    const plan = { scene: 'assets/Demo.scene', intent: 'Move', steps: [{ requirement: 'Move',
+        inputs: [{ key: 'Space' }], observe: { node: 'Hero', field: 'x' }, before: 1, after: 2 }] };
+    write(planFile, plan);
+    install('claude');
+    const goal = file(tools + '/scripts/game-goal.cjs');
+    const invoke = (args, reject = false) => run(process.execPath, args, undefined, subdir, reject);
+    const active = JSON.parse(run(process.execPath, [goal, 'set']));
+    assert.equal(JSON.parse(invoke([goal, 'status'])).goal, active.goal);
+    assert.equal(JSON.parse(invoke([goal, 'status', '--project', subdir])).status, 'EMPTY');
+    const submit = (turn_id, prompt) => {
+        const { additionalContext } = hook('claude', 'UserPromptSubmit', { turn_id, prompt }, subdir).hookSpecificOutput;
+        assert.ok(additionalContext.includes(JSON.stringify(game)));
+        assert.match(additionalContext, /goal verify/);
+        return additionalContext;
+    };
+    const id = /bind ([a-f0-9]{32})/.exec(submit('A', 'Move'))[1];
+    const args = [join(__dirname, '../web-playtest/request-hook.cjs'), 'bind', id, 'Move'];
+    assert.equal(JSON.parse(invoke(args)).request, id);
+    assert.match(submit('B', '继续'), /沿用上轮/);
+    write(planFile, '{');
+    assert.match(submit('C', '继续'), /game-agent-playtest\.json.*原需求/);
+    const result = JSON.parse(invoke([goal, 'verify'], true));
+    assert.equal(result.goal, active.goal);
+    assert.equal(result.status, 'UNVERIFIED');
+    write(planFile, plan);
+    assert.equal(hook('claude', 'Stop', { turn_id: 'C' }, subdir).decision, 'block');
+    assert.match(submit('D', '继续'), /原需求/);
+    assert.ok(!fs.existsSync(file('assets/temp')));
+});
+
+test('missing turns never create a database and nested checkouts cannot bind an outer request', t => {
+    const { install, hook, run, file, write } = fixture(t);
+    install('claude');
+    const bind = [file(tools + '/web-playtest/web-request.cjs'), 'bind', '0'.repeat(32), 'Move'];
+    const child = file('assets');
+    assert.match(run(process.execPath, bind, undefined, child, true), /工程根目录/);
+    assert.match(hook('claude', 'Stop', {}, child).systemMessage, /缺少当前轮/);
+    assert.ok(!fs.existsSync(file('temp/game-agent-web')));
+    const preview = file(tools + '/hooks/pink-project-preview.cjs');
+    write('settings/game-agent-playtest.json', { steps: [{ requirement: 'Move' }] });
+    const event = { prompt: 'Move', turn_id: 'outer' };
+    const text = hook('claude', 'UserPromptSubmit', event).hookSpecificOutput.additionalContext;
+    bind[2] = /bind ([a-f0-9]{32})/.exec(text)[1];
+    for (const boundary of ['.git', 'package.json', '.cocos-agent/partial']) {
+        const marker = 'assets/nested/' + boundary;
+        write(marker, '{}');
+        const nested = file('assets/nested');
+        assert.deepEqual(hook('claude', 'UserPromptSubmit', { ...event, turn_id: 'inner' }, nested), {});
+        assert.match(run(process.execPath, bind, undefined, nested, true), /工程根目录/);
+        assert.equal(JSON.parse(run(process.execPath, [preview], undefined, nested, true)).status, 'UNVERIFIED');
+        assert.ok(!fs.existsSync(join(nested, 'temp')));
+        fs.unlinkSync(file(marker));
+    }
+    assert.equal(JSON.parse(run(process.execPath, bind)).request, bind[2]);
 });
 
 test('Claude shell failures produce targeted hints without impersonating a passing receipt', t => {
@@ -157,7 +227,7 @@ test('Claude shell failures produce targeted hints without impersonating a passi
 });
 
 test('custom client uses the existing retry budget and never replays an unchanged failure', t => {
-    const { write, file, install, hook } = fixture(t);
+    const { write, file, install, hook, run } = fixture(t);
     write('bench-preview.cjs', [
         "require('node:fs').appendFileSync('temp/attempts', '1');",
         "console.log(JSON.stringify({ status: 'FAIL', exit_code: 1, diagnostic: 'test failed' }));",
@@ -172,4 +242,8 @@ test('custom client uses the existing retry budget and never replays an unchange
     assert.deepEqual(hook('codex', 'UserPromptSubmit', { prompt: first.reason }), {});
     assert.match(hook('codex', 'Stop', { stop_hook_active: true }).systemMessage, /test failed/);
     assert.equal(read(file('temp/attempts')), '1');
+    const preview = file(tools + '/hooks/pink-project-preview.cjs');
+    assert.match(run(process.execPath, [preview], undefined, file('assets'), true), /test failed/);
+    assert.equal(read(file('temp/attempts')), '11');
+    assert.ok(!fs.existsSync(file('assets/temp')));
 });
