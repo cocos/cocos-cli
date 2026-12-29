@@ -416,6 +416,9 @@ test('task discovery, startup routing and bundled guides follow the project scen
     }
     assert(runEngine(sdk, 'task', 'first-playable-3d').stdout.includes(path.join('variants/text/references/first-playable-3d.md')));
     const reference = '.agents/skills/cocos-game-development/references/tscene.md';
+    put(project, '.cocos-agent/skill-install.json', JSON.stringify({
+        format: 1, skill: 'cocos-game-development', layout: '.agents/skills/cocos-game-development', sceneFormat: 'text', files: {},
+    }));
     put(project, reference, '# Text scenes');
     assert.equal(runEngine(sdk, 'check').status, 0);
     const context = startup({ hook_event_name: 'UserPromptSubmit', cwd: project,
@@ -747,4 +750,174 @@ test('engine-tasks treats legacy install receipt as json and tolerates malformed
     put(project, '.cocos-agent/agent-release.json', '{not-json');
     const outMalformed = runEngine(sdk, 'task', 'first-playable-3d').stdout;
     assert.match(outMalformed, /TASK first-playable-3d/);
+});
+
+test('projectSceneFormat strict and projectConfigSection fail on ENOTDIR instead of swallowing it', t => {
+    const { projectConfigSection, projectSceneFormat } = require('./engine-selection.cjs');
+    const { project, put } = fixture(t);
+    // Genuinely absent settings default to json in both strict and non-strict modes.
+    assert.equal(projectSceneFormat(project), 'json');
+    assert.equal(projectSceneFormat(project, { strict: true }), 'json');
+    assert.deepEqual(projectConfigSection(project, 'engineSdk').value, {});
+
+    // Replacing settings/v2 with a regular file causes ENOTDIR -> strict throws, non-strict defaults to json.
+    put(project, 'settings/v2', 'not-a-dir');
+    assert.equal(projectSceneFormat(project), 'json');
+    assert.throws(() => projectSceneFormat(project, { strict: true }), /project\.json/);
+
+    // Replacing settings with a regular file causes ENOTDIR in projectConfigSection.
+    rmSync(path.join(project, 'settings'), { recursive: true, force: true });
+    put(project, 'settings', 'not-a-dir');
+    assert.throws(() => projectConfigSection(project, 'engineSdk'), error => error.code === 'ENOTDIR');
+    assert.throws(() => projectSceneFormat(project, { strict: true }), /cocos\.config\.json/);
+});
+
+test('sceneHint aligns with roster.ts for data classes, bare @ccclass stem, duplicate components, plugins, unprovable scripts and block scalars', t => {
+    const DIGITS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const compressCid = uuid => {
+        const code = uuid.replace(/-/g, '').toLowerCase();
+        let packed = code.slice(0, 5);
+        for (let offset = 5; offset < 32; offset += 3) {
+            const bits = Number.parseInt(code.slice(offset, offset + 3), 16);
+            packed += DIGITS[bits >> 6] + DIGITS[bits & 63];
+        }
+        return packed;
+    };
+
+    // 1. Plain @ccclass data class does not bind .ts.meta CID and poisons byName.
+    {
+        const { project, put } = fixture(t);
+        const origUuid = '12345678-1234-4123-8123-123456789abc';
+        const origCid = compressCid(origUuid);
+        put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put(project, 'assets/Original.ts', "@ccclass('Stats')\nexport class Stats {}\n");
+        put(project, 'assets/Original.ts.meta', JSON.stringify({ importer: 'typescript', uuid: origUuid }));
+        put(project, 'assets/New.ts', "@ccclass('Foo')\nexport class Foo extends Component {}\n");
+        const scene = put(project, 'assets/Main.tscene', `format: tscene\n.: {name: Main}\n$types:\n  Foo: ${origCid}\nGame:\n  Foo: {}\n`);
+        assert.equal(sceneHint(project), undefined);
+        // Same-name data class poisons byName so Component 'Foo' is ambiguous -> omitted.
+        put(project, 'assets/Original.ts', "@ccclass('Foo')\nexport class Foo {}\n");
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\nGame:\n  Foo: {}\n');
+        assert.equal(sceneHint(project), undefined);
+    }
+
+    // 2. Bare @ccclass and @ccclass() on Component subclasses register under file stem, not class name.
+    for (const decorator of ['@ccclass', '@ccclass()']) {
+        const { project, put } = fixture(t);
+        put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put(project, 'assets/Original.ts', `${decorator}\nexport class Foo extends Component {}\n`);
+        put(project, 'assets/Foo.ts', `${decorator}\nexport class Health extends Component {}\n`);
+        put(project, 'assets/Main.tscene', 'format: tscene\n.: {name: Main}\nPlayer:\n  Foo: {}\n');
+        const hint = sceneHint(project);
+        assert.equal(hint, '场景 assets/Main.tscene（Main）已挂载 assets/Foo.ts，YAML 键 Player。');
+    }
+
+    // 3. Only the 1st Component subclass per module gets the slot (2nd is ignored per Cocos 3615).
+    {
+        const { project, put } = fixture(t);
+        put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put(project, 'assets/Pair.ts', "@ccclass('First')\nexport class First extends Component {}\n@ccclass('Second')\nexport class Second extends Component {}\n");
+        put(project, 'assets/Main.tscene', 'format: tscene\n.: {name: Main}\nPlayer:\n  Second: {}\n');
+        assert.equal(sceneHint(project), undefined);
+    }
+
+    // 4. instance: |- block scalar bails out cleanly.
+    {
+        const { project, put } = fixture(t);
+        put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put(project, 'assets/Hero.ts', "@ccclass('Hero')\nexport class Hero extends Component {}\n");
+        put(project, 'assets/Main.tscene', 'format: tscene\n.: {name: Main}\nEnemy:\n  instance: |-\n    asset://enemy\nPlayer:\n  Hero: {}\n');
+        assert.equal(sceneHint(project), undefined);
+    }
+
+    // 5. Plugin script does not bind UUID in byCid; anonymous class extends does not capture "extends";
+    //    stacked decorator with inner ")" & @cc._decorator.ccclass work; unprovable script in 2-script scene omits hint.
+    {
+        const { project, put } = fixture(t);
+        const pluginUuid = '22222222-3333-4444-5555-666666666666';
+        const pluginCid = compressCid(pluginUuid);
+        put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put(project, 'assets/Plug.ts', "@ccclass('Plug')\nexport class Plug extends Component {}\n");
+        put(project, 'assets/Plug.ts.meta', JSON.stringify({ importer: 'typescript', uuid: pluginUuid, userData: { isPlugin: true } }));
+        put(project, 'assets/Anon.ts', '@ccclass\nexport default class extends Component {}\n');
+        put(project, 'assets/Hero.ts', "@cc._decorator.ccclass('Hero')\n@menu('UI/Hero (Main)')\nexport class Hero extends Component {}\n");
+        put(project, 'assets/Custom.ts', "@ccclass('Custom')\nexport class Custom extends BaseActor {}\n");
+        const scene = put(project, 'assets/Main.tscene', `format: tscene\n.: {name: Main}\n$types:\n  Plug: ${pluginCid}\nGame:\n  Plug: {}\n`);
+        assert.equal(sceneHint(project), undefined);
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\nGame:\n  extends: {}\n');
+        assert.equal(sceneHint(project), undefined);
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\nPlayer:\n  Hero: {}\n');
+        assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/Hero.ts，YAML 键 Player。');
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\nNodeA:\n  Custom: {}\nNodeB:\n  Hero: {}\n');
+        assert.equal(sceneHint(project), undefined);
+    }
+
+    // 6. Inline stacked decorator, 2nd Component & anonymous class poisoning, unprovable superclass stem/slot taint,
+    //    nested generics in class header, and indent-first YAML block scalar (|2-).
+    {
+        // Inline decorator + 2nd Component poison + anonymous named Component poison.
+        const { project, put } = fixture(t);
+        put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put(project, 'assets/B.ts', "@ccclass('Dup')\nexport class Dup extends Component {}\n");
+        const scene = put(project, 'assets/Main.tscene', 'format: tscene\n.: {name: Main}\nPlayer:\n  Dup: { speed: 1 }\n');
+        assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/B.ts，YAML 键 Player。');
+
+        const aFile = put(project, 'assets/A.ts', "@executeInEditMode @ccclass('Dup')\nexport class Other extends Component {}\n");
+        assert.equal(sceneHint(project), undefined);
+
+        writeFileSync(aFile, "@ccclass('First')\nexport class First extends Component {}\n@ccclass('Dup')\nexport class Dup extends Component {}\n");
+        assert.equal(sceneHint(project), undefined);
+
+        writeFileSync(aFile, "@ccclass('Dup')\nexport default class extends Component {}\n");
+        assert.equal(sceneHint(project), undefined);
+
+        // Anonymous default Component taints slot so 2nd Component in same file cannot claim it.
+        writeFileSync(aFile, "@ccclass\nexport default class extends Component {}\n@ccclass('Solo')\nexport class Solo extends Component {}\n");
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\nPlayer:\n  Solo: {}\n');
+        assert.equal(sceneHint(project), undefined);
+
+        // Unprovable superclass taints slot and poisons file stem when bare.
+        writeFileSync(aFile, "@ccclass('BaseFirst')\nexport class BaseFirst extends BaseActor {}\n@ccclass('Solo')\nexport class Solo extends Component {}\n");
+        assert.equal(sceneHint(project), undefined);
+
+        rmSync(aFile);
+        put(project, 'assets/a/Hero.ts', '@ccclass\nexport class CustomHero extends BaseActor {}\n');
+        put(project, 'assets/b/Hero.ts', '@ccclass\nexport class OtherHero extends Component {}\n');
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\nPlayer:\n  Hero: {}\n');
+        assert.equal(sceneHint(project), undefined);
+
+        // Nested generic type parameter parses extends Component cleanly.
+        put(project, 'assets/Gen.ts', "@ccclass('Gen')\nexport class Gen<T = Array<number>> extends Component {}\n");
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\nPlayer:\n  Gen: {}\n');
+        assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/Gen.ts，YAML 键 Player。');
+
+        // Indent-first YAML block scalar (|2-) does not leak its body as scene nodes.
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\n$doc: |2-\n  Player:\n    Gen: {}\n');
+        assert.equal(sceneHint(project), undefined);
+    }
+});
+
+test('engine-tasks and pink-project-preview reject unreceipted local JSON guides and invalid skill-install.json in text mode', t => {
+    const { guidance } = require('../hooks/pink-project-preview.cjs');
+    const sdk = fixture(t);
+    const { project, put } = sdk;
+    put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+    const staleLocal = put(project, 'docs/game-agent/cocos-game-development/references/first-playable-3d.md', 'stale json guide\n');
+    const staleCli = put(project, 'docs/game-agent/cocos-game-development/references/cli.md', '# 把游戏脚本绑定到真实场景对象\nstale json\n');
+
+    // No receipts at all in text mode -> must NOT trust unowned local JSON guides; fall back to distribution variants/text.
+    const outNoReceipt = runEngine(sdk, 'task', 'first-playable-3d').stdout;
+    assert.doesNotMatch(outNoReceipt, new RegExp(staleLocal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(outNoReceipt, /EXAMPLE .*variants[\\/]text[\\/]references[\\/]first-playable-3d\.md/);
+    const hookNoReceipt = guidance(project, 'missing script on node');
+    assert.ok(hookNoReceipt.knowledge && !hookNoReceipt.knowledge.includes(staleCli), hookNoReceipt.knowledge);
+    assert.match(hookNoReceipt.knowledge, /variants[\\/]text[\\/]references[\\/]cli\.md/);
+
+    // Invalid skill-install.json (missing format/skill/layout) must NOT unlock local guides.
+    put(project, '.cocos-agent/skill-install.json', JSON.stringify({ sceneFormat: 'text' }));
+    const outBadSkill = runEngine(sdk, 'task', 'first-playable-3d').stdout;
+    assert.doesNotMatch(outBadSkill, new RegExp(staleLocal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(outBadSkill, /EXAMPLE .*variants[\\/]text[\\/]references[\\/]first-playable-3d\.md/);
+    const hookBadSkill = guidance(project, 'missing script on node');
+    assert.match(hookBadSkill.knowledge, /variants[\\/]text[\\/]references[\\/]cli\.md/);
 });

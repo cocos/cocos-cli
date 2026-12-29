@@ -101,7 +101,7 @@ function resolveSceneNode(scene, nodePath) {
                 diagnostic: `节点路径 ${nodePath} 中的 ${segment} 存在 ${matches.length} 个同名子节点，无法唯一确定；请改用唯一节点名或通过组件 $ref 属性观察。`,
             };
         }
-        if (/^(.+)~(\d+)$/.test(segment)) {
+        if (/^(.+)~(?:[1-9]\d*|[A-Za-z_][A-Za-z0-9_-]{0,63})$/.test(segment)) {
             return {
                 ok: false,
                 reason: 'unmapped',

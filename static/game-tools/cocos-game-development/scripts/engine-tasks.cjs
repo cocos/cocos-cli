@@ -146,6 +146,17 @@ function taskFor(project, task) {
     return { text, definition: tasks[task] };
 }
 
+function validSkillReceipt(data, locations) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    if (data.format !== 1 || data.skill !== 'cocos-game-development') return null;
+    if (!locations.includes(data.layout)) return null;
+    try {
+        return { layout: data.layout, sceneFormat: receiptSceneFormat(data) };
+    } catch {
+        return null;
+    }
+}
+
 function guide(project, example, text) {
     if (!example.startsWith('references/')) return path.join(__dirname, '..', example);
     const format = text ? 'text' : 'json';
@@ -155,8 +166,12 @@ function guide(project, example, text) {
     let receiptValid = true;
     try {
         const skill = path.join(project, '.cocos-agent/skill-install.json');
-        receipt = installed(project) ?? (statIfPresent(skill)?.isFile() ? readJson(skill) : null);
-        if (!receipt) {
+        receipt = installed(project);
+        if (!receipt && statIfPresent(skill)?.isFile()) {
+            receipt = validSkillReceipt(readJson(skill), locations);
+            if (!receipt) receiptValid = false;
+        }
+        if (receiptValid && !receipt) {
             const legacyRoot = locations.find(root =>
                 statIfPresent(path.join(project, root, '.cocos-game-development-install.json'))?.isFile());
             if (legacyRoot) receipt = { layout: legacyRoot, sceneFormat: 'json' };
@@ -165,7 +180,7 @@ function guide(project, example, text) {
     } catch {
         receiptValid = false;
     }
-    if (receiptValid && (!receipt || receiptFormat === format)) {
+    if (receiptValid && (receipt ? receiptFormat === format : format !== 'text')) {
         const layout = receipt?.layout ?? (receipt && locations[receipt.pinkDocs ? 0 : 1]);
         const conflictFiles = conflictNames(receipt?.formatConflicts);
         for (const root of locations) {

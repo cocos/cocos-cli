@@ -10,6 +10,43 @@ const TEXT_SEGMENT = /^[\p{L}\p{N}_ .-]+(?:~[A-Za-z0-9_-]+)?$/u;
 const DIGITS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const AMBIGUOUS = Symbol('ambiguous');
 const MULTILINE_FLOW = Symbol('multiline-flow');
+const BLOCK_SCALAR = Symbol('block-scalar');
+
+const NODE_FIELDS = new Set([
+    'name', 'active', 'layer', 'position', 'rotation', 'euler', 'scale',
+    'lpos', 'lrot', 'lscale', 'mobility', 'id', 'parentId', '_id', 'instance',
+    'globals', 'autoReleaseAssets', '-Components', '$fields', '$editorExtras',
+    '$asset', '$raw', '$instance',
+]);
+
+const KNOWN_BUILTIN_COMPONENTS = new Set([
+    'Camera', 'MeshRenderer', 'SkinnedMeshRenderer', 'BatchedSkinningModelComponent',
+    'Sprite', 'Label', 'LabelOutline', 'LabelShadow', 'RichText',
+    'UITransform', 'UIOpacity', 'UIMeshRenderer', 'UICoordinateTracker',
+    'Canvas', 'Button', 'Widget', 'Layout', 'Mask', 'Graphics',
+    'ScrollView', 'ScrollBar', 'PageView', 'PageViewIndicator', 'EditBox',
+    'Toggle', 'ToggleContainer', 'Slider', 'ProgressBar', 'BlockInputEvents',
+    'SafeArea', 'RenderRoot2D', 'SubContextView', 'WXSubContextView',
+    'Light', 'DirectionalLight', 'SphereLight', 'SpotLight', 'RangedDirectionalLight',
+    'PointLight', 'ReflectionProbe', 'LightProbeGroup',
+    'AudioSource', 'Animation', 'SkeletalAnimation', 'ParticleSystem', 'ParticleSystem2D',
+    'MotionStreak', 'TiledMap', 'TiledLayer', 'TiledObjectGroup', 'TiledTile',
+    'VideoPlayer', 'WebView', 'Terrain', 'Billboard', 'Line', 'LODGroup',
+    'RigidBody', 'RigidBody2D', 'Collider', 'BoxCollider', 'SphereCollider',
+    'CapsuleCollider', 'CylinderCollider', 'ConeCollider', 'MeshCollider',
+    'PlaneCollider', 'SimplexCollider', 'TerrainCollider', 'Collider2D',
+    'BoxCollider2D', 'CircleCollider2D', 'PolygonCollider2D', 'ConstantForce',
+    'HingeConstraint', 'PointToPointConstraint', 'FixedConstraint', 'ConfigurableConstraint',
+    'Joint2D', 'DistanceJoint2D', 'FixedJoint2D', 'HingeJoint2D', 'MouseJoint2D',
+    'RelativeJoint2D', 'SliderJoint2D', 'SpringJoint2D', 'WheelJoint2D',
+    'BuiltinPipelineSettings', 'PostProcess', 'BlitScreen', 'Bloom', 'ColorGrading',
+    'FSR', 'FXAA', 'HBAO', 'TAA', 'MissingScript', 'Skeleton', 'ArmatureDisplay',
+]);
+
+function isBuiltinComponent(typeKey) {
+    return typeKey.startsWith('cc.') || typeKey.startsWith('sp.')
+        || typeKey.startsWith('dragonBones.') || KNOWN_BUILTIN_COMPONENTS.has(typeKey);
+}
 
 function validTextPath(value) {
     return typeof value === 'string' && value.length >= 1 && value.length <= 140
@@ -84,16 +121,112 @@ function stripComments(source) {
         match => match.startsWith('//') ? '' : match.startsWith('/*') ? match.replace(/[^\r\n]/g, ' ') : match);
 }
 
-function ccclassNames(source) {
+function skipBalanced(text, start, open = '(', close = ')') {
+    let depth = 0;
+    for (let i = start; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '"' || ch === "'" || ch === '`') {
+            i++;
+            while (i < text.length && text[i] !== ch) {
+                if (text[i] === '\\') i++;
+                i++;
+            }
+            continue;
+        }
+        if (ch === open) depth++;
+        else if (ch === close && !(close === '>' && text[i - 1] === '=')) {
+            depth--;
+            if (depth === 0) return i + 1;
+        }
+    }
+    return -1;
+}
+
+function analyzeTsScript(source, filename) {
     const clean = stripComments(source);
-    const names = [];
-    for (const [, , name] of clean.matchAll(/(?:^|;)[ \t]*@(?:_decorator\.)?ccclass\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/gm)) {
-        names.push(name);
+    const stem = path.basename(filename, path.extname(filename));
+    let componentName = null;
+    let componentSlotUsed = false;
+    let slotTainted = false;
+    const poisonNames = new Set();
+    const pattern = /(?<![\w$.])@(?:(?:cc\.)?_decorator\.)?ccclass\b/g;
+    for (const match of clean.matchAll(pattern)) {
+        let pos = match.index + match[0].length;
+        while (pos < clean.length && /\s/.test(clean[pos])) pos++;
+        let ccclassArg = 'bare';
+        if (clean[pos] === '(') {
+            const end = skipBalanced(clean, pos);
+            if (end < 0) continue;
+            const raw = clean.slice(pos + 1, end - 1).trim();
+            if (raw === '') {
+                ccclassArg = 'bare';
+            } else {
+                const str = /^(['"])([^'"\r\n]+)\1$/.exec(raw);
+                if (!str) continue;
+                ccclassArg = str[2];
+            }
+            pos = end;
+        }
+        // Skip stacked decorators (supporting parentheses inside quoted strings).
+        let decoratorError = false;
+        while (pos < clean.length) {
+            while (pos < clean.length && /\s/.test(clean[pos])) pos++;
+            if (clean[pos] !== '@') break;
+            pos++;
+            const idMatch = /^[A-Za-z_$][\w$.]*/.exec(clean.slice(pos));
+            if (!idMatch) { decoratorError = true; break; }
+            pos += idMatch[0].length;
+            while (pos < clean.length && /\s/.test(clean[pos])) pos++;
+            if (clean[pos] === '(') {
+                const end = skipBalanced(clean, pos);
+                if (end < 0) { decoratorError = true; break; }
+                pos = end;
+            }
+        }
+        if (decoratorError) continue;
+        const headMatch = /^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b(?:\s+(?!extends\b|implements\b)([A-Za-z_$][\w$]*))?/.exec(clean.slice(pos));
+        if (!headMatch) continue;
+        const localName = headMatch[1] || '';
+        pos += headMatch[0].length;
+        while (pos < clean.length && /\s/.test(clean[pos])) pos++;
+        if (clean[pos] === '<') {
+            const end = skipBalanced(clean, pos, '<', '>');
+            if (end < 0) continue;
+            pos = end;
+        }
+        const extendsMatch = /^\s*extends\s+([A-Za-z_$][\w$.]*)/.exec(clean.slice(pos));
+        const baseName = extendsMatch ? extendsMatch[1] : '';
+        if (baseName === 'Component' || baseName === 'cc.Component') {
+            const name = ccclassArg === 'bare' ? stem : ccclassArg;
+            if (!localName) {
+                if (name) poisonNames.add(name);
+                slotTainted = true;
+                continue;
+            }
+            if (componentSlotUsed || slotTainted) {
+                if (name) poisonNames.add(name);
+                continue;
+            }
+            componentSlotUsed = true;
+            componentName = name;
+        } else if (baseName) {
+            // Unprovable custom superclass: may extend Component at runtime,
+            // so taint the module slot and poison both localName and stem (when bare).
+            slotTainted = true;
+            if (ccclassArg === 'bare') {
+                if (localName) poisonNames.add(localName);
+                if (stem) poisonNames.add(stem);
+            } else {
+                poisonNames.add(ccclassArg);
+            }
+        } else {
+            // Plain @ccclass data class: never consumes the module component slot
+            // or binds .meta CID, and poisons byName to prevent ambiguous hints.
+            const name = ccclassArg === 'bare' ? localName : ccclassArg;
+            if (name) poisonNames.add(name);
+        }
     }
-    for (const [, name] of clean.matchAll(/(?:^|;)[ \t]*@(?:_decorator\.)?ccclass(?:\s*\(\s*\))?(?:\s+@[A-Za-z_$][\w$.]*(?:\([^)]*\))?)*\s+(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\b/gm)) {
-        names.push(name);
-    }
-    return [...new Set(names)];
+    return { componentName, hasComponent: componentSlotUsed, poisonNames };
 }
 
 // Startup can run without an SDK or YAML package. Read only the three levels
@@ -158,7 +291,13 @@ function sceneFields(source) {
         while (stack.at(-1).indent >= indent) stack.pop();
         const colon = pair.indexOf(':');
         const rawVal = colon >= 1 ? stripAnchor(pair.slice(colon + 1).trim()) : '';
-        if (/^[|>][+-]?\d*$/.test(rawVal)) {
+        if (/^[|>](?:[1-9][+-]?|[+-][1-9]?)?$/.test(rawVal)) {
+            if (colon >= 1 && stack.length <= 3) {
+                const key = pair.slice(0, colon).trim().replace(/^(['"])(.*)\1$/, '$2');
+                const parent = stack.at(-1).fields;
+                if (parent.has(key)) throw new SyntaxError('ambiguous field');
+                parent.set(key, BLOCK_SCALAR);
+            }
             blockIndent = indent;
             continue;
         }
@@ -197,6 +336,7 @@ function textBinding(scene, { byCid, byName }) {
         if (inactive(clean)) continue;
         if (fields.has('instance')) return;
         for (const [key, properties] of fields) {
+            if (NODE_FIELDS.has(key) || key.startsWith('$') || key.startsWith('-')) continue;
             const typeKey = key.replace(/^\+/, '').split('~')[0];
             let script;
             if (types?.has(typeKey)) {
@@ -211,8 +351,13 @@ function textBinding(scene, { byCid, byName }) {
             } else {
                 script = byCid.get(typeKey) ?? byName.get(typeKey);
                 if (script === AMBIGUOUS) return;
+                if (!script) {
+                    if (!isBuiltinComponent(typeKey) && (properties === MULTILINE_FLOW
+                        || (typeof properties === 'string' && properties.startsWith('*'))
+                        || (properties instanceof Map && !isFalseOrUnresolved(properties.get('enabled'))))) return;
+                    continue;
+                }
             }
-            if (!script) continue;
             if (!(properties instanceof Map)) return;
             if (isFalseOrUnresolved(properties.get('enabled'))) continue;
             if (match) return;
@@ -253,20 +398,19 @@ function singleBinding(project) {
     }
     const registeredScripts = new Set();
     for (const filename of tsFiles) {
-        const names = ccclassNames(smallText(filename, 1024 * 1024));
-        if (!names.length) continue;
+        const { componentName, hasComponent, poisonNames } = analyzeTsScript(smallText(filename, 1024 * 1024), filename);
+        for (const name of poisonNames) byName.set(name, AMBIGUOUS);
+        if (!hasComponent || !componentName) continue;
         registeredScripts.add(filename);
-        for (const name of names) {
-            if (byName.has(name) && byName.get(name) !== filename) byName.set(name, AMBIGUOUS);
-            else byName.set(name, filename);
-        }
+        if (byName.has(componentName) && byName.get(componentName) !== filename) byName.set(componentName, AMBIGUOUS);
+        else byName.set(componentName, filename);
     }
     for (const filename of tsMetas) {
         const script = filename.slice(0, -5);
         if (!statIfPresent(script)?.isFile() || lstatSync(script).isSymbolicLink()) continue;
         if (text && !registeredScripts.has(script)) continue;
         const meta = smallJson(filename, 16384);
-        if (meta?.importer !== 'typescript') continue;
+        if (meta?.importer !== 'typescript' || meta.userData?.isPlugin === true) continue;
         for (const id of componentIds(meta.uuid, text)) {
             if (byCid.has(id)) return;
             byCid.set(id, script);

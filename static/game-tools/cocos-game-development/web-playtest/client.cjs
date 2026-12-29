@@ -295,12 +295,12 @@ function replayTimeout(minimumMs, remainingMs) {
 
 function unmigratedRootSceneFormat(root, activeFormat) {
     const rootFile = path.join(root, 'cocos.config.json');
-    if (!fileInfo(rootFile)?.isFile()) return null;
     const isPlain = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
     let rootConfig;
     try {
         rootConfig = JSON.parse(fs.readFileSync(rootFile, 'utf8').replace(/^\uFEFF/, ''));
-    } catch {
+    } catch (error) {
+        if (error?.code === 'ENOENT') return null;
         return 'corrupt';
     }
     if (!isPlain(rootConfig)) return 'corrupt';
@@ -309,11 +309,12 @@ function unmigratedRootSceneFormat(root, activeFormat) {
     if (!hasRootFormat) return null;
     let settingsConfig = {};
     const settingsFile = path.join(root, 'settings/cocos.config.json');
-    if (fileInfo(settingsFile)?.isFile()) {
-        try {
-            const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''));
-            if (isPlain(parsed)) settingsConfig = parsed;
-        } catch { /* Handled by strict config checks or treated as empty settings overlay. */ }
+    try {
+        const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''));
+        if (!isPlain(parsed)) return 'corrupt';
+        settingsConfig = parsed;
+    } catch (error) {
+        if (error?.code !== 'ENOENT') return 'corrupt';
     }
     const merged = mergeSection(rootConfig, settingsConfig);
     const mergedCandidates = [];
@@ -322,15 +323,22 @@ function unmigratedRootSceneFormat(root, activeFormat) {
         mergedCandidates.push(merged.project.sceneFormat);
     }
     if (!mergedCandidates.length) return null;
+    for (const candidate of mergedCandidates) {
+        if (candidate !== 'text' && candidate !== 'json') return 'corrupt';
+    }
     const effective = mergedCandidates[0];
-    if (effective !== 'text' && effective !== 'json') return 'corrupt';
     return effective === activeFormat ? null : effective;
 }
 
 // Check both sides of the host queue before selecting or preparing an SDK.
 function readPlan({ root, planPath }) {
     const invalid = message => ({ error: receipt('UNVERIFIED', 'plan', message) });
-    const format = projectSceneFormat(root);
+    let format;
+    try {
+        format = projectSceneFormat(root, { strict: true });
+    } catch (error) {
+        return invalid(error.message);
+    }
     const legacyFormat = unmigratedRootSceneFormat(root, format);
     if (legacyFormat) {
         return invalid(legacyFormat === 'corrupt'

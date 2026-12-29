@@ -1145,3 +1145,28 @@ test('legacy UserPromptSubmit hook writing agent-update cannot clobber new forma
     setFormat(game, 'text');
     assert.match(run(update, ['--confirm', idB2], { reject: true }), /升级确认与当前版本不符/);
 });
+
+test('ENOTDIR on settings/v2 fails closed before any writes while absent config preserves json default', t => {
+    const { cli, game, docs, release, update, run } = fixture(t);
+    setFormat(game, 'text');
+    run(update, ['--confirm', notice(run(update))]);
+    const tsceneGuide = join(docs, 'references/tscene.md');
+    assert.equal(fs.existsSync(tsceneGuide), true);
+    const receipts = [release, ...['skill', 'tools', 'web'].map(n => join(game, '.cocos-agent', `${n}-install.json`))];
+    const beforeFiles = new Map([tsceneGuide, ...receipts].map(file => [file, fs.readFileSync(file)]));
+
+    // Replace settings/v2 with a regular file (ENOTDIR when reading settings/v2/packages/project.json).
+    fs.rmSync(join(game, 'settings/v2'), { recursive: true, force: true });
+    fs.writeFileSync(join(game, 'settings/v2'), 'not-a-directory');
+    const err = run(update, [], { reject: true });
+    assert.match(err, /project\.json/);
+    for (const [file, bytes] of beforeFiles) assert.deepEqual(fs.readFileSync(file), bytes, file);
+
+    // Remove settings/v2 and settings/cocos.config.json -> genuinely absent config defaults to json.
+    fs.unlinkSync(join(game, 'settings/v2'));
+    fs.rmSync(join(game, 'settings/cocos.config.json'), { force: true });
+    const id = notice(run(update));
+    assert.match(run(update, ['--confirm', id]), /\bAGENT_UPDATED\b/);
+    assert.equal(JSON.parse(read(release)).sceneFormat, 'json');
+    assert.equal(fs.existsSync(tsceneGuide), false);
+});

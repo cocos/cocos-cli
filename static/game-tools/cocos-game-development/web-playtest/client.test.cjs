@@ -1329,6 +1329,39 @@ test('unmigratedRootSceneFormat detects top-level root override of nested settin
     assert.equal(unmigratedRootSceneFormat(root, 'text'), 'corrupt');
     put('cocos.config.json', '[]');
     assert.equal(unmigratedRootSceneFormat(root, 'text'), 'corrupt');
+    // mergedCandidates[1] invalid value is flagged as corrupt.
+    put('cocos.config.json', JSON.stringify({ sceneFormat: 'json', project: { sceneFormat: 'tex' } }));
+    fs.rmSync(path.join(root, 'settings/cocos.config.json'), { force: true });
+    assert.equal(unmigratedRootSceneFormat(root, 'json'), 'corrupt');
+    put('cocos.config.json', JSON.stringify({ project: { sceneFormat: 'tex' } }));
+    put('settings/cocos.config.json', JSON.stringify({ sceneFormat: 'text' }));
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), 'corrupt');
+    // Symlinked settings/cocos.config.json is followed instead of dropped.
+    put('cocos.config.json', JSON.stringify({ sceneFormat: 'json' }));
+    const targetConfig = put('real-settings.json', JSON.stringify({ sceneFormat: 'text' }));
+    fs.unlinkSync(path.join(root, 'settings/cocos.config.json'));
+    fs.symlinkSync(targetConfig, path.join(root, 'settings/cocos.config.json'));
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), null);
+    // Directory at cocos.config.json is flagged as corrupt (EISDIR, not skipped).
+    fs.unlinkSync(path.join(root, 'cocos.config.json'));
+    fs.mkdirSync(path.join(root, 'cocos.config.json'));
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), 'corrupt');
+});
+
+test('readPlan surfaces corrupt settings/cocos.config.json as UNVERIFIED instead of falling back to json', t => {
+    const { root, put } = fixture(t);
+    put('settings/cocos.config.json', '{bad-json');
+    put('settings/game-agent-playtest.json', JSON.stringify({ scene: 'assets/Main.tscene' }));
+    const driver = put('driver.cjs', `void require(${JSON.stringify(path.join(__dirname, 'client.cjs'))}).main([], ${JSON.stringify({
+        root, clientFile: path.join(root, 'driver.cjs'), tools: { sdk: root, node: process.execPath, playwright: 'pw', chrome: 'ch' }, browser: '',
+    })});`);
+    const res = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], { cwd: root, encoding: 'utf8' });
+    assert.equal(res.status, 2, res.stderr + res.stdout);
+    const receipt = JSON.parse(res.stdout);
+    assert.equal(receipt.status, 'UNVERIFIED');
+    assert.equal(receipt.stage, 'plan');
+    assert.match(receipt.diagnostic, /无法读取场景格式配置.*cocos\.config\.json/);
+    assert.doesNotMatch(receipt.diagnostic, /sceneFormat=json/);
 });
 
 test('playtestGuide trusts only validated matching receipts and proven install layouts', t => {
@@ -1410,8 +1443,8 @@ test('replay and HUD shared node resolver resolves lone literal Enemy~2 and retu
     evalIsolated(renderer, { nodePath: 'Wave/Enemy~2', enabled: false, mesh: false });
     assert.equal(labelLiteral.enabled, false);
 
-    // 2. Sticky .tscene keys after deletion/reordering (Box~2, Box~3, Box~1) produce UNVERIFIED, never guessing by index.
-    for (const sticky of ['Wave/Box~1', 'Wave/Box~2', 'Wave/Box~3']) {
+    // 2. Sticky .tscene keys (numeric ~N and semantic ~tag) produce UNVERIFIED, never guessing by index or returning missing.
+    for (const sticky of ['Wave/Box~1', 'Wave/Box~2', 'Wave/Box~3', 'Wave/Panel~left', 'Wave/Panel~hud_1']) {
         const fieldRes = evalIsolated(sceneField, { node: sticky, component: 'cc.Label', field: 'string' });
         assert.equal(typeof fieldRes, 'object');
         assert.match(fieldRes.__unverified, /粘性后缀键/);

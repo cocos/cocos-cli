@@ -183,8 +183,12 @@ function projectConfigSection(project, section, { local = false, onSection } = {
     if (local) sources.push('profiles/cocos.config.json');
     for (const name of sources) {
         const file = path.join(project, name);
-        const info = statIfPresent(file);
-        if (!info) continue;
+        let info;
+        try { info = statSync(file); }
+        catch (error) {
+            if (error?.code === 'ENOENT') continue;
+            throw error;
+        }
         const config = readJson(file);
         if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`项目配置需要 JSON 对象：${file}`);
         if (Object.hasOwn(config, section)) {
@@ -210,7 +214,7 @@ function projectSceneFormat(project, { strict = false } = {}) {
         const file = path.join(project, name);
         try { config = readJson(file); }
         catch (error) {
-            if (strict && !missing(error)) throw new Error(`无法读取场景格式配置 ${file}：${error.message}`, { cause: error });
+            if (strict && error?.code !== 'ENOENT') throw new Error(`无法读取场景格式配置 ${file}：${error.message}`, { cause: error });
             continue;
         }
         if (!config || typeof config !== 'object' || Array.isArray(config)) {
