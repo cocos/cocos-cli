@@ -2,7 +2,11 @@ name: PR Test
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
+  workflow_call:
+    secrets:
+      FEISHU_WEBHOOK_URL:
+        required: false
   issue_comment:
     types: [created]
 
@@ -10,7 +14,6 @@ on:
 concurrency:
   group: >-
     pr-test-${{ github.event_name == 'pull_request' && github.run_attempt == 1 &&
-    (github.event.action != 'edited' || github.event.changes.title || github.event.changes.base) &&
     format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: true
 
@@ -18,8 +21,7 @@ jobs:
   check-changes:
     # 检查是否有需要运行 pr-test 的文件变更
     if: |
-      (github.event_name == 'pull_request' &&
-        (github.event.action != 'edited' || github.event.changes.title || github.event.changes.base)) ||
+      github.event_name == 'pull_request' ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, 'rerun pr test'))
     runs-on: ubuntu-latest
     outputs:
