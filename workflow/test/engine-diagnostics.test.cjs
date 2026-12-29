@@ -63,14 +63,15 @@ test('diagnostics use the project path and check the version on explicit overrid
         assert.match(result.errors[0], /engineSdk.version requires 4.0.1; actual 4.0.0/);
     }
 });
-test('doctor ignores retired engine settings without migrating them', t => {
+test('doctor reports unmigrated engine settings without modifying them', t => {
     const { root, project } = fixture(t);
     const legacy = path.join(project, 'cocos.config.json');
     write(project, 'cocos.config.json', { engineSdk: { path: './missing' } });
     const before = fs.readFileSync(legacy);
-    assert.equal(diagnose(root, { projectRoot: project }).ok, true);
+    assert.match(diagnose(root, { projectRoot: project }).errors[0], /engineSdk.*package.json/);
+    assert.equal(diagnose(root, { projectRoot: project, explicitPath: path.join(root, 'custom engine') }).ok, true);
     fs.unlinkSync(path.join(project, 'settings/cocos.config.json'));
-    assert.equal(diagnose(root, { projectRoot: project }).ok, true);
+    assert.match(diagnose(root, { projectRoot: project }).errors[0], /engineSdk.*package.json/);
     write(project, 'package.json', { engineSdk: { type: 'custom', dirName: 'missing', version: '4.0.0' } });
     const report = diagnose(root, { projectRoot: project, defaultRegistry: 'https://example.invalid' });
     assert.equal(report.ok, false);

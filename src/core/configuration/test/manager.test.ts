@@ -650,8 +650,8 @@ describe('ConfigurationManager', () => {
         });
 
         it('should save configuration and have correct static properties', async () => {
-            // Retired engine selection must not be written back into settings.
-            manager['projectConfig'] = { version: '1.0.0', test: 'value', engineSdk: { path: '../old' } };
+            // Save configuration
+            manager['projectConfig'] = { version: '1.0.0', test: 'value' };
             await manager['save']();
             expect(mockFse.ensureDir).toHaveBeenCalledWith(path.dirname(configPath));
             // 采用「写临时文件 + 原子重命名」的方式落盘（见 writeConfigWithRetry），

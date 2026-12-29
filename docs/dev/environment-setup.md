@@ -58,7 +58,7 @@ CLI 和 PinK 共用 `workflow/engine-path.js`。运行时按以下顺序选择�
 
 ### 迁移与集成
 
-旧项目请将 `settings/cocos.config.json` 或根目录 `cocos.config.json` 的 `engineSdk` 改写到 `package.json`。旧的 `path` 无法自动判断引擎类型，请根据引擎来源填写类型、实际版本和对应目录名。CLI 忽略旧字段，下次保存工程设置时会移除其中的 `engineSdk`。CLI 不读取或改写 PinK 的 `cocos.toolchain`。临时使用其他引擎目录可以运行以下命令。
+旧项目请将 `settings/cocos.config.json` 或根目录 `cocos.config.json` 的 `engineSdk` 改写到 `package.json`。旧的 `path` 无法自动判断引擎类型，请根据引擎来源填写类型、实际版本和对应目录名。只有旧路径或版本时，CLI 会保留原配置并提示迁移，避免误用全局默认引擎。项目根目录的旧配置搬到 `settings/` 时也会保留这些字段。写入格式有效的 `package.json` 引擎配置后，CLI 优先使用新配置，并在下次保存工程设置时清除旧字段。若要改用全局默认引擎，请移除旧配置中的 `engineSdk`。CLI 不读取或改写 PinK 的 `cocos.toolchain`。临时使用其他引擎目录可以运行以下命令。
 
 ```sh
 cocos build --project D:/projects/game --engine-path "D:/engines/custom engine" --platform web-desktop

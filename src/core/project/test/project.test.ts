@@ -78,7 +78,7 @@ describe('Project', () => {
                 return path === mockPackageJsonPath;
 
             });
-            mockReadJSON.mockResolvedValue(mockProjectInfo);
+            mockReadJSON.mockImplementation(async () => structuredClone(mockProjectInfo));
 
             const result = await project.open(mockProjectPath);
 
@@ -100,27 +100,12 @@ describe('Project', () => {
     });
 
     describe('close method', () => {
-
-        beforeEach(async () => {
-            mockExistsSync.mockReset();
-            mockExistsSync.mockImplementation(() => false);
-            await Project.create(mockProjectPath);
-            await project.updateInfo(mockProjectInfo);
-        });
-
-        test('should save current project info when closing project', async () => {
-            const result = await project.close();
-
-            expect(result).toBe(true);
-            expect(mockSafeOutputJSON).toHaveBeenCalledWith(mockPackageJsonPath, mockProjectInfo);
-        });
-
-        test('should return false when saving fails on close', async () => {
-            mockSafeOutputJSON.mockResolvedValue(false);
-
-            const result = await project.close();
-
-            expect(result).toBe(false);
+        test('opening and closing a project do not rewrite package.json', async () => {
+            mockExistsSync.mockReturnValue(true);
+            mockReadJSON.mockImplementation(async () => structuredClone(mockProjectInfo));
+            await project.open(mockProjectPath);
+            expect(await project.close()).toBe(true);
+            expect(mockSafeOutputJSON).not.toHaveBeenCalled();
         });
     });
 
@@ -131,7 +116,7 @@ describe('Project', () => {
             mockExistsSync.mockImplementation(() => false);
             await Project.create(mockProjectPath);
             mockExistsSync.mockImplementation((path) => path === mockProjectPath || path === mockPackageJsonPath);
-            mockReadJSON.mockResolvedValue(mockProjectInfo);
+            mockReadJSON.mockImplementation(async () => structuredClone(mockProjectInfo));
             await project.open(mockProjectPath);
         });
 
@@ -173,7 +158,7 @@ describe('Project', () => {
             mockExistsSync.mockImplementation(() => false);
             await Project.create(mockProjectPath);
             mockExistsSync.mockImplementation((path) => path === mockProjectPath || path === mockPackageJsonPath);
-            mockReadJSON.mockResolvedValue(mockProjectInfo);
+            mockReadJSON.mockImplementation(async () => structuredClone(mockProjectInfo));
             await project.open(mockProjectPath);
         });
 
@@ -217,7 +202,7 @@ describe('Project', () => {
         test('should return false when saving fails', async () => {
             mockSafeOutputJSON.mockResolvedValue(false);
 
-            const result = await project.updateInfo<string>('name.x.x.x', 'updated-name');
+            const result = await project.updateInfo<string>('name', 'updated-name');
 
             expect(result).toBe(false);
         });

@@ -447,7 +447,7 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
         try {
             if (await fse.pathExists(this.configPath)) {
                 this.projectConfig = await fse.readJSON(this.configPath);
-                this.projectConfig.version && (this.version = this.projectConfig.version);
+                if (this.projectConfig.version) this.version = this.projectConfig.version;
                 newConsole.debug(`[Configuration] 已加载项目配置: ${this.configPath}`);
             } else {
                 newConsole.debug(`[Configuration] 项目配置文件不存在，将创建新文件: ${this.configPath}`);
@@ -487,7 +487,7 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
         const { project, local } = this.splitLegacyConfigScopes(legacyConfig);
         this.projectConfig = utils.deepMerge(project, this.projectConfig) as IConfiguration;
         this.localConfig = utils.deepMerge(local, this.localConfig) as IConfiguration;
-        this.projectConfig.version && (this.version = this.projectConfig.version);
+        if (this.projectConfig.version) this.version = this.projectConfig.version;
 
         await this.save(true);
         await this.save(true, 'local');
@@ -530,8 +530,12 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
                     this.version = ConfigurationManager.VERSION;
                     // 确保目录存在
                     await fse.ensureDir(path.dirname(this.configPath));
-                    // Engine selection belongs to package.json. Drop obsolete settings on the next save.
-                    delete this.projectConfig.engineSdk;
+                    // Root config relocation also saves here, before engine selection. Preserve
+                    // the old pin until the project has a valid replacement in package.json.
+                    if (this.projectConfig.engineSdk !== undefined) {
+                        const { readProjectEngineConfig } = require('../../../../workflow/engine-path');
+                        if (readProjectEngineConfig(this.projectPath).engineSdk) delete this.projectConfig.engineSdk;
+                    }
                     this.projectConfig.version = this.version;
 
                     this.projectConfig.$schema = ConfigurationManager.schemaRef;

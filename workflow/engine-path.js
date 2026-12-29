@@ -150,6 +150,18 @@ function writeGlobalEngineConfig(engineSdk) {
     saveConfig(file, config);
 }
 
+// A legacy path cannot identify an official vs custom installation. Never silently
+// change an unmigrated project to the global engine, including in read-only commands.
+function checkLegacyEngineSettings(projectRoot) {
+    for (const name of ['settings/cocos.config.json', 'cocos.config.json']) {
+        const file = path.join(projectRoot, name);
+        const { engineSdk } = readObject(file, true);
+        if (engineSdk?.path === undefined && engineSdk?.version === undefined) continue;
+        throw new Error(`Migrate engineSdk from ${file} to package.json before selecting an engine. `
+            + 'Set type and version, plus dirName for custom engines, or use --engine-path for this run.');
+    }
+}
+
 /** Select a directory without loading the engine. An explicit path still has to match the project's version. */
 function locateEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
     const project = projectConfig === undefined
@@ -158,6 +170,7 @@ function locateEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
     if (explicitPath !== undefined) {
         return { path: resolveEnginePath(root, explicitPath), source: 'explicit', configured: true, version: project?.version };
     }
+    if (projectRoot && !project) checkLegacyEngineSettings(projectRoot);
     const machine = readGlobalEngineConfig();
     const sdk = project || globalSelection(machine);
     if (sdk) {

@@ -51,7 +51,6 @@ test('explicit > project > global > CLI local > built-in, with independent insta
     const explicit = engine(root, 'explicit engine');
     const projectRoot = path.join(root, 'game');
     write(projectRoot, 'package.json', { name: 'game', fallbackCli: { version: '0.2.0-beta.2' } });
-    write(projectRoot, 'settings/cocos.config.json', { engineSdk: { path: 'ignored' } });
     write(projectRoot, '.pink/settings.json', { 'cocos.toolchain': { engineSdk: { path: 'ignored' } } });
     assert.equal(resolveEngineSelection(root, { projectRoot }).path, builtin);
     write(root, 'config.local.json', { enginePath: 'local engine' });
@@ -60,8 +59,8 @@ test('explicit > project > global > CLI local > built-in, with independent insta
     writeGlobalEngineConfig(global);
     assert.deepEqual(readGlobalEngineConfig(), global);
     assert.equal(resolveEngineSelection(root, { projectRoot }).source, 'global');
-    assert.equal(resolveRuntimeEnginePath(root), official);
-    assert.equal(resolveEnginePath(root), local);
+    assert.equal(fs.realpathSync(resolveRuntimeEnginePath(root)), official);
+    assert.equal(fs.realpathSync(resolveEnginePath(root)), local);
     const sdk = { type: 'custom', dirName: 'team engine', version: '4.0.0' };
     writeProjectEngineConfig(projectRoot, { engineSdk: { ...sdk, customLocation: 'not portable' } });
     assert.deepEqual(readProjectEngineConfig(projectRoot), { engineSdk: sdk, fallbackCli: { version: '0.2.0-beta.2' } });
@@ -76,6 +75,55 @@ test('explicit > project > global > CLI local > built-in, with independent insta
     assert.equal(resolveEngineSelection(root).path, custom);
     writeGlobalEngineConfig({});
     assert.throws(() => resolveEngineSelection(root), /Cannot read CLI local configuration/);
+});
+
+test('project lifecycle never overwrites bindings changed by PinK', t => {
+    const root = fixture(t);
+    const project = path.join(root, 'game');
+    const file = write(project, 'package.json', { name: 'game', version: '1.0.0', engineSdk: { type: 'official', version: '4.0.0-beta.2' } });
+    const bindings = { engineSdk: { type: 'custom', dirName: 'team', version: '4.0.0-beta.3' }, fallbackCli: { version: '0.2.0-beta.2' } };
+    sourceProcess(`
+        const { Project } = require('./src/core/project/script');
+        const { readProjectEngineConfig, writeProjectEngineConfig } = require('./workflow/engine-path');
+        const project = new Project();
+        (async () => {
+            await project.open(process.argv[1]);
+            writeProjectEngineConfig(process.argv[1], JSON.parse(process.argv[2]));
+            await project.updateInfo('name', 'renamed');
+            require('node:assert/strict').deepEqual(readProjectEngineConfig(process.argv[1]), JSON.parse(process.argv[2]));
+            writeProjectEngineConfig(process.argv[1], { fallbackCli: null });
+            await project.close();
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+    `, [project, JSON.stringify(bindings)]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'renamed', version: '1.0.0', engineSdk: bindings.engineSdk });
+});
+
+test('legacy relocation keeps the old pin until package.json contains a valid replacement', t => {
+    const root = fixture(t);
+    const project = path.join(root, 'game');
+    const legacy = { path: '../original', version: '4.0.0-beta.3' };
+    write(project, 'package.json', { name: 'game', version: '1.0.0' });
+    write(project, 'cocos.config.json', { version: '1.0.0', engineSdk: legacy, engine: { keep: true } });
+    writeGlobalEngineConfig({ type: 'official', version: '4.0.0-beta.2' });
+    engine(root, 'store/4.0.0-beta.2', '4.0.0-beta.2');
+    const settings = path.join(project, 'settings/cocos.config.json');
+    const save = () => sourceProcess(`
+        const { configurationManager } = require('./src/core/configuration');
+        (async () => {
+            await configurationManager.initialize(process.argv[1]);
+            await configurationManager.save(true);
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+    `, [project]);
+    save();
+    assert.deepEqual(JSON.parse(fs.readFileSync(settings)).engineSdk, legacy);
+    assert.throws(() => resolveEngineSelection(root, { projectRoot: project }), /engineSdk.*package.json/);
+    writeProjectEngineConfig(project, { engineSdk: { type: 'custom', dirName: 'team', version: legacy.version } });
+    const selected = engine(root, 'store/team', legacy.version);
+    assert.equal(resolveEngineSelection(root, { projectRoot: project }).path, selected);
+    save();
+    const migrated = JSON.parse(fs.readFileSync(settings));
+    assert.equal(migrated.engineSdk, undefined);
+    assert.deepEqual(migrated.engine, { keep: true });
 });
 
 test('default global file is independent of redirected installations and preserves unrelated data', t => {

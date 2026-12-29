@@ -228,9 +228,11 @@ export class Project implements IProject {
 
     public async updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean> {
         try {
+            // PinK may have changed engineSdk or fallbackCli since the project was opened.
+            let info: ProjectInfo = await readJSON(this.pkgPath);
             if (typeof keyOrValue === 'string') {
                 const keys = keyOrValue.split('.');
-                let current = this._info;
+                let current = info;
 
                 for (let i = 0; i < keys.length - 1; i++) {
                     const k = keys[i];
@@ -245,14 +247,14 @@ export class Project implements IProject {
                 const finalKey = keys[keys.length - 1];
                 current[finalKey] = value;
             } else {
-                this._info = { ...this._info, ...keyOrValue };
+                info = { ...info, ...keyOrValue };
             }
 
             // Explicit updates keep the existing close-time save/retry behavior.
             this._savedInfoJson = undefined;
             await safeOutputJSON(this.pkgPath, this._info);
             return true;
-        } catch (error) {
+        } catch {
             return false;
         }
     }
