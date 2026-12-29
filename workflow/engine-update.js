@@ -11,11 +11,11 @@ function engineUpdateMessage(current, available) {
     return `Engine ${current} is in use. The engine registry default is ${available}.`;
 }
 
-async function readRegistryIndex(registry) {
+async function readRegistryIndex(registry, timeoutMs) {
     let index;
     if (/^https?:\/\//i.test(registry)) {
         const location = new URL('index.json', registry.endsWith('/') ? registry : `${registry}/`).href;
-        const response = await fetch(location, { signal: AbortSignal.timeout(30_000) });
+        const response = await fetch(location, { signal: AbortSignal.timeout(timeoutMs) });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         index = await response.json();
     } else {
@@ -32,8 +32,9 @@ async function readRegistryIndex(registry) {
  * The installed default engine stays in use when the registry default moves ahead.
  * Returns that newer default when the current selection is an unpinned downloaded engine.
  * A registry that cannot be read does not fail the command that is only reporting the engine in use.
+ * A pending request keeps the process alive, so background checks pass a short timeoutMs.
  */
-async function newerDefaultEngine(root, { engine, projectRoot, projectConfig, explicitPath, defaultRegistry } = {}) {
+async function newerDefaultEngine(root, { engine, projectRoot, projectConfig, explicitPath, defaultRegistry, timeoutMs = 30_000 } = {}) {
     if (!engine?.version || engine.source !== 'default' || explicitPath) return null;
     let located;
     try { located = locateEngine(root, { projectRoot, projectConfig, explicitPath }); }
@@ -48,7 +49,7 @@ async function newerDefaultEngine(root, { engine, projectRoot, projectConfig, ex
     catch { return null; }
     if (!registry) return null;
     try {
-        const index = await readRegistryIndex(registry);
+        const index = await readRegistryIndex(registry, timeoutMs);
         if (!semver.valid(engine.version) || !semver.valid(index.default) || !semver.gt(index.default, engine.version)) return null;
         return { current: engine.version, available: index.default, registry };
     } catch {
