@@ -176,6 +176,21 @@ function mergeSection(previous, next) {
     return merged;
 }
 
+function nonDirectoryAncestor(project, relativePath) {
+    const parts = relativePath.split('/').slice(0, -1);
+    let current = project;
+    for (const part of parts) {
+        current = path.join(current, part);
+        try {
+            if (!statSync(current).isDirectory()) return current;
+        } catch (error) {
+            if (error?.code === 'ENOENT') return null;
+            return current;
+        }
+    }
+    return null;
+}
+
 function projectConfigSection(project, section, { local = false, onSection } = {}) {
     let value = {};
     let mtimeMs;
@@ -186,7 +201,13 @@ function projectConfigSection(project, section, { local = false, onSection } = {
         let info;
         try { info = statSync(file); }
         catch (error) {
-            if (error?.code === 'ENOENT') continue;
+            if (error?.code === 'ENOENT') {
+                const blocked = nonDirectoryAncestor(project, name);
+                if (!blocked) continue;
+                const notDir = new Error(`ENOTDIR: not a directory, stat '${file}' (${blocked})`);
+                notDir.code = 'ENOTDIR';
+                throw notDir;
+            }
             throw error;
         }
         const config = readJson(file);
@@ -214,7 +235,11 @@ function projectSceneFormat(project, { strict = false } = {}) {
         const file = path.join(project, name);
         try { config = readJson(file); }
         catch (error) {
-            if (strict && error?.code !== 'ENOENT') throw new Error(`无法读取场景格式配置 ${file}：${error.message}`, { cause: error });
+            if (strict) {
+                if (error?.code !== 'ENOENT') throw new Error(`无法读取场景格式配置 ${file}：${error.message}`, { cause: error });
+                const blocked = nonDirectoryAncestor(project, name);
+                if (blocked) throw new Error(`无法读取场景格式配置 ${file}：父路径不是目录（${blocked}）`, { cause: error });
+            }
             continue;
         }
         if (!config || typeof config !== 'object' || Array.isArray(config)) {
