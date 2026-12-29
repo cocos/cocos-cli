@@ -5,7 +5,7 @@
 import { basename, isAbsolute, join } from 'path';
 import { BundleCompressionTypes } from './bundle-utils';
 import { pluginManager } from '../manager/plugin';
-import { IBuildSceneItem, IBuildTaskItemJSON, IBuildTaskOption } from '../@types';
+import { IBuildSceneItem, IBuildTaskItemJSON, IBuildTaskOption, IBundleOptions } from '../@types';
 import { IInternalBuildSceneItem } from '../@types/options';
 import { BuildCheckResult, BundleCompressionType, IInternalBuildOptions, IInternalBundleBuildOptions } from '../@types/protected';
 import i18n from '../../base/i18n';
@@ -42,6 +42,7 @@ type SceneAssetLike = {
     uuid?: string;
     invalid?: boolean;
     imported?: boolean;
+    meta?: { userData?: { bundleFilterConfig?: unknown[] } };
 };
 
 function asSceneAsset(asset: unknown): SceneAssetLike | null {
@@ -71,26 +72,64 @@ export function getSceneImportError(uuidOrUrl?: string): Error | null {
     return sceneImportError(asset?.url || uuidOrUrl);
 }
 
-export function getBuildSceneImportError(scenes?: IBuildSceneItem[]): Error | null {
+/**
+ * 配了过滤规则的 bundle 根目录。里面的场景是否参与构建要看过滤结果，
+ * 交给构建时的 BundleManager 在应用过滤之后检查。
+ */
+function queryFilteredBundleRoots(bundleConfigs?: IBundleOptions[]): string[] {
+    const hasFilter = (filters: unknown) => Array.isArray(filters) && filters.length > 0;
+    const roots: string[] = [];
+    for (const dir of (assetManager.queryAssets({ isBundle: true }) || []) as SceneAssetLike[]) {
+        if (dir.url && hasFilter(dir.meta?.userData?.bundleFilterConfig)) {
+            roots.push(dir.url);
+        }
+    }
+    for (const config of Array.isArray(bundleConfigs) ? bundleConfigs : []) {
+        if (config?.root && hasFilter(config.bundleFilterConfig)) {
+            roots.push(config.root);
+        }
+    }
+    return roots;
+}
+
+function findBuildSceneImportError(scenes?: IBuildSceneItem[], bundleConfigs?: IBundleOptions[]): Error | null {
+    let filteredRoots: string[] | undefined;
+    const check = (asset: SceneAssetLike | null, fallback?: string): Error | null => {
+        if (!asset || !isSceneImportFailed(asset)) {
+            return null;
+        }
+        const url = asset.url || '';
+        filteredRoots = filteredRoots || queryFilteredBundleRoots(bundleConfigs);
+        if (filteredRoots.some((root) => url.startsWith(root + '/'))) {
+            return null;
+        }
+        return sceneImportError(url || fallback || '');
+    };
     const targets = Array.isArray(scenes) && scenes.length ? scenes : getDefaultScenes();
     for (const scene of targets) {
         // Null entries are reported by checkScenes. Do not read uuid before that check.
         if (!scene || typeof scene !== 'object') {
             continue;
         }
-        const error = getSceneImportError(scene.uuid || scene.url);
+        const id = scene.uuid || scene.url;
+        const error = id ? check(asSceneAsset(assetManager.queryAsset(id)), id) : null;
         if (error) {
             return error;
         }
     }
     if (!Array.isArray(scenes) || !scenes.length) {
         for (const asset of queryProjectScenes()) {
-            if (isSceneImportFailed(asset)) {
-                return sceneImportError(asset.url || asset.uuid || '');
+            const error = check(asset, asset.uuid);
+            if (error) {
+                return error;
             }
         }
     }
     return null;
+}
+
+export function getBuildSceneImportError(scenes?: IBuildSceneItem[]): Error | null {
+    return findBuildSceneImportError(scenes);
 }
 
 /**
@@ -99,6 +138,10 @@ export function getBuildSceneImportError(scenes?: IBuildSceneItem[]): Error | nu
  * @param scenes
  */
 export function checkScenes(scenes: IBuildSceneItem[]): boolean | Error {
+    return validateScenes(scenes);
+}
+
+function validateScenes(scenes: IBuildSceneItem[], bundleConfigs?: IBundleOptions[]): boolean | Error {
     if (!Array.isArray(scenes) || !scenes.length) {
         return new Error('Scenes is empty');
     }
@@ -114,7 +157,7 @@ export function checkScenes(scenes: IBuildSceneItem[]): boolean | Error {
             url: validScenes[invalidIndex].url,
         }));
     }
-    const importError = getBuildSceneImportError(validScenes);
+    const importError = findBuildSceneImportError(validScenes, bundleConfigs);
     if (importError) {
         return importError;
     }
@@ -320,14 +363,14 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
             {
                 const malformed = !Array.isArray(value) || value.some((scene: unknown) => !scene || typeof scene !== 'object');
                 if (!malformed) {
-                    const importError = getBuildSceneImportError(value);
+                    const importError = findBuildSceneImportError(value, options?.bundleConfigs);
                     if (importError) {
                         // Empty arrays still pass the builder "valid" rule, so abort with a null replacement.
                         res = createInvalidCheckResult(importError.message, null);
                         return res;
                     }
                 }
-                const error = checkScenes(value) || false;
+                const error = validateScenes(value, options?.bundleConfigs) || false;
                 if (error instanceof Error) {
                     res = createInvalidCheckResult(error.message, getDefaultScenes());
                 }

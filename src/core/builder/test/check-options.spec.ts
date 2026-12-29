@@ -102,6 +102,43 @@ describe('check-options', () => {
             expect(String(result)).toContain('db://assets/qa.scene');
         });
 
+        describe('a broken scene inside a bundle', () => {
+            const broken = { url: 'db://assets/features/bad.scene', uuid: 'bad-scene-uuid', invalid: true, imported: false };
+            const filter = [{ range: 'exclude', type: 'asset', assets: ['bad-scene-uuid'] }];
+            const useBundle = (bundleFilterConfig?: unknown[]) => {
+                mockQueryAsset.mockReturnValue(broken);
+                mockQueryUrl.mockReturnValue(broken.url);
+                mockQueryAssets.mockImplementation((query: { ccType?: string; isBundle?: boolean }) => {
+                    if (query.isBundle) {
+                        return [{ url: 'db://assets/features', meta: { userData: { isBundle: true, bundleFilterConfig } } }];
+                    }
+                    return query.ccType === 'cc.SceneAsset' ? [broken] : [];
+                });
+            };
+            const listed = [{ url: broken.url, uuid: broken.uuid }];
+
+            it('fails validation when the bundle has no filter', async () => {
+                useBundle([]);
+                for (const scenes of [[], listed]) {
+                    await expect(checkBuildCommonOptionsByKey('scenes', scenes, {} as any)).resolves.toMatchObject({ valid: false, fixedValue: null });
+                }
+            });
+
+            it('leaves the check to the build when the bundle folder has a filter', async () => {
+                useBundle(filter);
+                expect(getBuildSceneImportError([])).toBeNull();
+                await expect(checkBuildCommonOptionsByKey('scenes', listed, {} as any)).resolves.toMatchObject({ valid: true });
+            });
+
+            it('leaves the check to the build when bundleConfigs has a filter', async () => {
+                useBundle();
+                const options = { bundleConfigs: [{ root: 'db://assets/features', name: 'features', bundleFilterConfig: filter }] } as any;
+                await expect(checkBuildCommonOptionsByKey('scenes', listed, options)).resolves.toMatchObject({ valid: true });
+                const result = await checkBuildCommonOptionsByKey('scenes', [], options);
+                expect(result?.fixedValue).not.toBeNull();
+            });
+        });
+
         it('lets checkScenes report a null scene entry', async () => {
             expect(getBuildSceneImportError([null as any])).toBeNull();
             const checked = checkScenes([null as any]);

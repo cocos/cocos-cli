@@ -17,7 +17,6 @@ jest.mock('../worker/builder/manager/asset-library', () => ({
     },
 }));
 jest.mock('../worker/builder/utils', () => ({}));
-jest.mock('../worker/builder/utils/bundle', () => ({}));
 jest.mock('../worker/builder/utils/zip', () => ({}));
 jest.mock('../worker/builder/utils/cconb', () => ({}));
 jest.mock('../worker/builder/asset-handler/bundle/utils', () => ({ initBundleConfig: () => [] }));
@@ -87,5 +86,45 @@ describe('bundle scene import', () => {
             updateProcess() {},
         });
         await expect(manager.initBundleRootAssets()).rejects.toThrow('db://assets/features/bad.scene');
+    });
+
+    describe('with a bundle filter', () => {
+        const setup = (bundleFilterConfig: unknown[]) => {
+            const added: string[] = [];
+            const bundle = {
+                root: 'db://assets/features', bundleFilterConfig,
+                addRootAsset: (asset: { uuid: string }) => added.push(asset.uuid), addScript() {},
+            };
+            assets.push(
+                scene('db://assets/features/ok.scene', 'ok'),
+                scene('db://assets/features/bad.scene', 'bad', true),
+            );
+            const manager: any = Object.create(BundleManager.prototype);
+            Object.assign(manager, {
+                options: { buildBundleOnly: true },
+                bundleMap: {},
+                bundles: [bundle],
+                cache: { addAsset() {}, scenes: [], scriptUuids: [], assetUuids: [] },
+                updateProcess() {},
+            });
+            return { manager, added };
+        };
+
+        it('ignores a broken scene the filter excludes', async () => {
+            const { manager, added } = setup([{ range: 'exclude', type: 'asset', assets: ['bad'] }]);
+            await manager.initBundleRootAssets();
+            expect(added).toContain('ok');
+        });
+
+        it('ignores a broken scene outside the included range', async () => {
+            const { manager, added } = setup([{ range: 'include', type: 'url', patchOption: { patchType: 'glob', value: '**/ok.scene' } }]);
+            await manager.initBundleRootAssets();
+            expect(added).toContain('ok');
+        });
+
+        it('still fails when the filter keeps the broken scene', async () => {
+            const { manager } = setup([{ range: 'exclude', type: 'asset', assets: ['ok'] }]);
+            await expect(manager.initBundleRootAssets()).rejects.toThrow('db://assets/features/bad.scene');
+        });
     });
 });

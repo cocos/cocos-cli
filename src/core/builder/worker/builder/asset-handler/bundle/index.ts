@@ -12,6 +12,7 @@ import { BuiltinBundleName, BundleCompressionTypes, DefaultBundleConfig, getBund
 import { buildAssetLibrary } from '../../manager/asset-library';
 import { BuilderAssetCache } from '../../manager/asset';
 import { getLibraryDir } from '../../utils';
+import { checkAssetWithFilterConfig } from '../../utils/bundle';
 import { handleJsonGroup, outputJsonGroup } from './json-group';
 import { defaultsDeep } from '../../../../share/utils';
 import { EffectAsset, JavaScript, Material, Script, TypeScript } from 'cc';
@@ -534,7 +535,9 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
                 if (!destination) {
                     continue;
                 }
-                if (assetInfo.invalid || assetInfo.imported === false) {
+                // 被 bundle 过滤规则排除的场景不参与构建，导入失败也不拦
+                if ((assetInfo.invalid || assetInfo.imported === false)
+                    && checkAssetWithFilterConfig(assetInfo, (destination as Bundle).bundleFilterConfig)) {
                     throw new Error(i18n.t('builder.error.scene_import_failed', {
                         url: assetInfo.url,
                     }));
