@@ -14,12 +14,6 @@ import { importPackModule, loadPack, packEngineParts, resolvePackOrder } from '.
  */
 const SERVICE_PACKS = ['builder-common', 'scene'];
 
-export interface StartupOptions {
-    allowedOrigins?: string[];
-    publishReady?: boolean;
-    packs?: readonly string[];
-}
-
 const loadBuilder = () => importPackModule<typeof import('./builder')>('builder-common', 'core/builder');
 
 /**
@@ -118,12 +112,16 @@ export default class Launcher {
      * 启动项目
      * @param options.packs HTTP 服务启动之后要启动的包，不给就是构建和场景
      */
-    async startup(port?: number, options: StartupOptions = {}) {
+    async startup(port?: number, options: {
+        allowedOrigins?: string[];
+        publishReady?: boolean;
+        packs?: readonly string[];
+    } = {}) {
         if (this.closePromise) throw new Error('Launcher is closed; create a new Launcher');
         return this.startupPromise ??= this.startupOwned(port, options);
     }
 
-    private async startupOwned(port?: number, options: StartupOptions = {}) {
+    private async startupOwned(port?: number, options: NonNullable<Parameters<Launcher['startup']>[1]> = {}) {
         await this.import();
         try {
             this.serverStarted = true;

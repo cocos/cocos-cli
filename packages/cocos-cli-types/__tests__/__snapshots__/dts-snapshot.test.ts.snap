@@ -8030,7 +8030,6 @@ export declare namespace CoreExtensionRoots {
 }
 export declare namespace CoreLauncher {
     export {
-        StartupOptions,
         Launcher as default
     }
 }
@@ -10239,7 +10238,11 @@ declare class Launcher {
     private startPacks;
     import(): Promise<void>;
     private importOwned;
-    startup(port?: number, options?: StartupOptions): Promise<void>;
+    startup(port?: number, options?: {
+        allowedOrigins?: string[];
+        publishReady?: boolean;
+        packs?: readonly string[];
+    }): Promise<void>;
     private startupOwned;
     build(platform: Platform, options: Partial<IBuildCommandOption>): Promise<IBuildResultData>;
     static make(platform: Platform, dest: string): Promise<IBuildResultData>;
@@ -10624,11 +10627,6 @@ export declare interface SpriteFrameVertices {
     maxPos: number[];
 }
 declare function startServer(port?: number, host?: string): Promise<void>;
-declare interface StartupOptions {
-    allowedOrigins?: string[];
-    publishReady?: boolean;
-    packs?: readonly string[];
-}
 declare function stopServer(): Promise<void>;
 export declare const SUPPORT_CREATE_TYPES: readonly ["animation-clip", "typescript", "auto-atlas", "effect", "scene", "prefab", "material", "texture-cube", "terrain", "physics-material", "label-atlas", "render-texture", "directory", "effect-header"];
 export declare enum TangentImportSetting {
