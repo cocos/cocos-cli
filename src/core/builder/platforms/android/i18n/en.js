@@ -105,6 +105,13 @@ module.exports = {
         label: 'Run',
     },
     program: {
+        title: 'Program Manager',
+        placeholders: {
+            javaHome: 'Select Java Home directory',
+            androidStudio: 'Select Android Studio executable',
+            androidNDK: 'Select Android NDK directory',
+            androidSDK: 'Select Android SDK directory',
+        },
         selectFolder: 'Select a folder',
         selectFile: 'Select an executable file',
         androidStudio: 'Android Studio',

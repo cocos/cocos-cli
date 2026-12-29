@@ -2,6 +2,14 @@
 
 module.exports = {
     program: {
+        title: '程序管理器',
+        placeholders: {
+            devEcoStudio: '请选择 DevEco Studio 可执行文件',
+            harmonyOSNDK: '请选择 HarmonyOS NDK 目录',
+            harmonyOSSDK: '请选择 HarmonyOS SDK 目录',
+        },
+        harmonyOSNDKTips: '推荐版本 r21~23',
+        harmonyOSSDKTips: '推荐版本 r21~23',
         selectFolder: '请选择文件夹',
         selectFile: '请选择可执行文件',
         devEcoStudio: 'DevEco Studio',

@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const esbuild = require('esbuild');
 const base = path.resolve(__dirname, '../../src/core/builder/platforms');
 const platforms = ['android', 'google-play', 'harmonyos-next', 'huawei-agc', 'windows', 'mac', 'ios', 'ohos'];
-function load(platform, read, entryPoint = 'preStageHook') {
+function load(platform, read) {
     const root = path.join(base, platform);
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
     const entry = manifest.contributes.pinkBuildPlatforms[0].editorHooks;
@@ -21,11 +21,11 @@ function load(platform, read, entryPoint = 'preStageHook') {
         require: name => name === 'pink' ? { configuration: { get: read } } : require(name),
     }, { filename: source });
     assert.equal(typeof module.exports.preStageHook, 'function');
-    assert.equal(module.exports.preBuildHook, module.exports.preStageHook);
-    return module.exports[entryPoint];
+    assert.equal(module.exports.preBuildHook, undefined);
+    return module.exports.preStageHook;
 }
 
-test('initial Build and saved Make refresh automatic paths while retaining explicit overrides', async () => {
+test('successive stages refresh saved automatic paths while retaining explicit overrides', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'platform-refresh-'));
     try {
         for (const version of ['a', 'b', 'explicit']) {
@@ -34,9 +34,9 @@ test('initial Build and saved Make refresh automatic paths while retaining expli
         }
         let version = 'a';
         const read = async key => key.endsWith('javaHome') ? path.join(dir, version) : `/tools/${version}/${key}`;
-        const build = load('android', read, 'preBuildHook');
+        const firstStage = load('android', read);
         const stage = load('android', read);
-        const initial = await build({ packages: { android: {} } });
+        const initial = await firstStage({ packages: { android: {} } });
         const saved = JSON.parse(JSON.stringify(initial));
         version = 'b';
         const fresh = (await stage(saved)).packages.android;

@@ -1,8 +1,8 @@
 # PinK 编辑器构建钩子迁移 PR 修改清单
 
-## 2026-12-29：PR 1101 首次构建与独立 Make 修正
+## 2026-12-29：PR 1101 阶段工具路径与独立 Make 修正
 
-核对 `tangkaikk/cocos-pal-wechat` 最新 `main`（`4fe2edc`）后，微信仍通过 `src/editor-hooks.ts` 直接导出 `preStageHook`，在阶段执行前读取开发者工具路径。原生平台还需要覆盖首次 Build，因此八个原生平台入口同时导出 `preBuildHook` 和 `preStageHook`，共用同一个解析函数，不依赖宿主把首次 Build 当作独立阶段调用。
+核对 `tangkaikk/cocos-pal-wechat` 最新 `main`（`4fe2edc`）后，微信通过 `src/editor-hooks.ts` 直接导出 `preStageHook`，在阶段执行前读取开发者工具路径。八个原生平台采用相同约定，仅导出 `preStageHook`，共用工具路径解析函数，由宿主在相应阶段调用。
 
 自动注入的路径通过平台包内的 `__resolvedProgramPaths` 保存上次解析值。再次执行时，仍等于该记录的路径重新读取全局设置；与记录不同的非空路径保留为显式覆盖。自动派生的 `javaPath` 随 JDK 更新；清空全局设置也会清除旧自动值。宿主合并钩子补丁和保存构建选项时，应保留该记录。
 
