@@ -282,6 +282,8 @@ test('a release produces one ZIP with the npm entry and the full component regis
     const output = temporary(t);
     const source = path.join(output, 'cocos-cli-test');
     fs.renameSync(root, source);
+    const releaseVersion = '1.2.3-beta.6';
+    await require('../release-version').stampReleaseVersion(source, releaseVersion);
     write(source, 'static/web/editor-extends.bundle.js', 'left over from a previous build');
     write(source, 'static/web/scene-bundle.js', 'left over from a previous build');
     const toolPath = `static/tools/cmft/${cmftFile()}`;
@@ -314,7 +316,8 @@ test('a release produces one ZIP with the npm entry and the full component regis
 
     const zip = await require('jszip').loadAsync(fs.readFileSync(zipFile));
     const registry = JSON.parse(await zip.file('index.json').async('string'));
-    const index = JSON.parse(await zip.file(registry.versions['1.2.3'].index).async('string'));
+    const index = JSON.parse(await zip.file(registry.versions[releaseVersion].index).async('string'));
+    assert.equal(index.cliVersion, releaseVersion);
     assert.equal(registry.profile, 'full');
     assert.deepEqual(Object.keys(index.components).sort(), ['a', 'base', 'build', 'c', 'extras']);
     assert.deepEqual(index.partners, { [keyPartner]: { components: index.partners[keyPartner].components, platforms: { openpaas: partnerComponent } } });
@@ -328,11 +331,12 @@ test('a release produces one ZIP with the npm entry and the full component regis
         }
     }
     const entry = path.join(output, 'entry.tgz');
-    fs.writeFileSync(entry, await zip.file('npm/cocos-cli-1.2.3.tgz').async('nodebuffer'));
+    fs.writeFileSync(entry, await zip.file('npm/cocos-cli-' + releaseVersion + '.tgz').async('nodebuffer'));
     const installed = path.join(output, 'installed');
     fs.mkdirSync(installed);
     await tar.extract({ file: entry, cwd: installed });
     assert.equal(read(path.join(installed, 'package/cli-entry.json')).revision, index.revision);
+    assert.equal(read(path.join(installed, 'package/package.json')).version, releaseVersion);
     const tools = path.join(output, 'tools.tgz');
     fs.writeFileSync(tools, await zip.file(index.components.c.artifacts[host].file).async('nodebuffer'));
     await tar.extract({ file: tools, cwd: installed });

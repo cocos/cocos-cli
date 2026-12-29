@@ -13,6 +13,7 @@ const { sourceIdentity, prepareReleaseSource, verifyPinnedExternal, downloadEngi
 const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
+const { mainReleaseVersion, stampReleaseVersion } = require('./release-version');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment, checkEngineRebuild } = require('./release-ftp');
 const { buildEngineSimulator, portableCcDeclarations, validateEngineOutputs } = require('./pack-sdk');
@@ -141,7 +142,8 @@ function parseArgs(cb) {
 async function getProjectVersion() {
     const packageJsonPath = path.join(context.rootDir, 'package.json');
     const packageJson = await fs.readJson(packageJsonPath);
-    context.version = packageJson.version;
+    context.mainVersion = mainReleaseVersion(context.rootDir);
+    context.version = context.mainVersion ?? packageJson.version;
     storeReleaseDirName.nodejs = '';
     storeReleaseDirName.electron = '';
     console.log(`Project Version: ${context.version}`);
@@ -532,6 +534,7 @@ async function buildRelease(config, outputs) {
             }
             copiedCount++;
         }
+        if (context.mainVersion) await stampReleaseVersion(dir, context.mainVersion);
         await fs.writeFile(path.join(dir, 'packages/cc-module/cc.d.ts'), portableCcDeclarations);
         console.log(`Successfully copied ${copiedCount} files`);
     };
@@ -743,6 +746,7 @@ async function releaseTask() {
     let buildsComplete = false;
     let failure;
     try {
+        await selectPreparedEngine();
         await getProjectVersion();
         // Keep local-only ZIPs out of every stage of an uploaded component release.
         const eligible = context.configs.filter(config => config.zip && (!upload || config.upload));
@@ -754,7 +758,6 @@ async function releaseTask() {
         else if (zipTarget) console.log('Skipping npm components ZIP; no separate platform package source was selected');
         const packParts = Boolean(releaseDir) && context.args.engineParts !== false;
         if (packParts && context.args.publishName) checkNpmOutput(releaseDir + '-npm-parts.zip', upload);
-        await selectPreparedEngine();
         await clean();
         await updateRepos(packParts);
         // Only source-built parts consume native/external. Its checkout is ignored by the engine's Git status.
