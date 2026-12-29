@@ -5,6 +5,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | [`create`](#cocos-create) | 创建项目 |
+| [`start-preview-server`](#cocos-start-preview-server) / [`stop-preview-server`](#cocos-stop-preview-server) | 启动、停止预览服务，在浏览器里运行项目 |
 | [`build`](#cocos-build) | 构建项目 |
 | [`make`](#cocos-make) / [`run`](#cocos-run) | 编译、运行构建出来的工程 |
 | [`upload`](#cocos-upload) / [`publish`](#cocos-publish) | 上传、发布构建出来的包 |

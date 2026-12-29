@@ -20,7 +20,7 @@ describe('pack catalog', () => {
         ]);
         // 预览服务只在预览之上加页面和命令，不带场景编辑
         expect(resolvePackOrder(['preview-server'])).toEqual([
-            'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
+            'entry', 'kernel', 'backend', 'engine', 'scripting', 'asset-pipeline',
             'build-core', 'platform-web-desktop', 'preview', 'preview-server',
         ]);
         // 构建 web-desktop 才需要构建执行层和这个平台的钩子

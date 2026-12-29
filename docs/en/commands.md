@@ -5,6 +5,7 @@
 | Command | Purpose |
 | --- | --- |
 | [`create`](#cocos-create) | Create a project |
+| [`start-preview-server`](#cocos-start-preview-server) / [`stop-preview-server`](#cocos-stop-preview-server) | Start and stop the preview server, which runs the project in a browser |
 | [`build`](#cocos-build) | Build a project |
 | [`make`](#cocos-make) / [`run`](#cocos-run) | Compile and run a built project |
 | [`upload`](#cocos-upload) / [`publish`](#cocos-publish) | Upload and publish a built package |

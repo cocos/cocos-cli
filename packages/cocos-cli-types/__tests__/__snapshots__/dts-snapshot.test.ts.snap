@@ -8030,6 +8030,7 @@ export declare namespace CoreExtensionRoots {
 }
 export declare namespace CoreLauncher {
     export {
+        StartupOptions,
         Launcher as default
     }
 }
@@ -10238,10 +10239,7 @@ declare class Launcher {
     private startPacks;
     import(): Promise<void>;
     private importOwned;
-    startup(port?: number, options?: {
-        allowedOrigins?: string[];
-        publishReady?: boolean;
-    }): Promise<void>;
+    startup(port?: number, options?: StartupOptions): Promise<void>;
     private startupOwned;
     build(platform: Platform, options: Partial<IBuildCommandOption>): Promise<IBuildResultData>;
     static make(platform: Platform, dest: string): Promise<IBuildResultData>;
@@ -10626,6 +10624,11 @@ export declare interface SpriteFrameVertices {
     maxPos: number[];
 }
 declare function startServer(port?: number, host?: string): Promise<void>;
+declare interface StartupOptions {
+    allowedOrigins?: string[];
+    publishReady?: boolean;
+    packs?: readonly string[];
+}
 declare function stopServer(): Promise<void>;
 export declare const SUPPORT_CREATE_TYPES: readonly ["animation-clip", "typescript", "auto-atlas", "effect", "scene", "prefab", "material", "texture-cube", "terrain", "physics-material", "label-atlas", "render-texture", "directory", "effect-header"];
 export declare enum TangentImportSetting {
@@ -13705,6 +13708,7 @@ export declare interface ProjectBackendDescriptor {
     state: 'initializing' | 'ready' | 'stopping' | 'failed';
     sceneSession?: SceneSessionDescriptor;
     mcpUrl?: string;
+    previewUrl?: string;
 }
 export declare class ProjectBackendError extends Error {
     readonly code: string;
@@ -14230,6 +14234,7 @@ export declare interface ProjectBackendDescriptor {
     state: 'initializing' | 'ready' | 'stopping' | 'failed';
     sceneSession?: SceneSessionDescriptor;
     mcpUrl?: string;
+    previewUrl?: string;
 }
 export declare class ProjectBackendError extends Error {
     readonly code: string;
@@ -15970,7 +15975,8 @@ export declare namespace CoreSceneRuntimeResourcesSceneRoutes {
 }
 export declare namespace CoreSceneRuntimeResourcesScriptingRoutes {
     export {
-        scriptingRoutes
+        scriptingRoutes,
+        gamePreviewScriptingRoutes
     }
 }
 export declare namespace CoreSceneRuntimeResourcesSettings {
@@ -16242,6 +16248,13 @@ declare class FiniteStateMachine<TState extends IState> {
     issueCommand(command: string, opts?: any): Promise<boolean>;
 }
 declare function flushLightProbeTransformEdit(scene: Scene): void;
+declare const gamePreviewScriptingRoutes: ({
+    url: RegExp;
+    handler(req: Request_2, res: Response_2, next: NextFunction): Promise<Response_2 | void>;
+} | {
+    url: string;
+    handler(req: Request_2, res: Response_2, next: NextFunction): Promise<Response_2 | void>;
+})[];
 declare class GeometryRenderer {
     private _renderer;
     private _dataMap;
