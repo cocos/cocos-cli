@@ -12,6 +12,7 @@ const { buildPlatform, projectPlan, projectSnapshot } = require('../scripts/proj
 const { buildEnvironment, receiptKeyFor, toolKey } = require('../scripts/playtest-identity.cjs');
 const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
 const { validateEvidence } = require('../scripts/playtest-quality.cjs');
+const { requestTimeoutMs, replayTimeout } = require('../scripts/playtest-budget.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
 const { locateBrowser } = require('./portable-tools.cjs');
@@ -19,8 +20,7 @@ const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require(
 
 const CODE = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 const GUIDE = '.cocos-agent/web-playtest.md';
-const requestTimeoutMs = 450000;
-const splitPlan = '剩余试玩时间不足以完成所有对照观察。请拆分验收方案后重试。';
+const insufficientTime = '剩余试玩时间不足以完成所有对照观察。请保留已锁定的验收条件。若需拆分方案，先与开发者确认。';
 const runMarker = 'cocos-web-playtest-v1';
 const retainedNames = /^(?:\.web-playtest-run|build\.log|browser\.json|start\.png|game-only\.png|step-\d+\.png|hud-(?:player|reference-on|reference-off|reference-restored|node-\d+-hidden)\.png)$/;
 
@@ -280,13 +280,6 @@ function sameBinding(context, tools) {
     catch { return false; }
 }
 
-function replayTimeout(minimumMs, remainingMs) {
-    // Reserve time to recheck the SDK, dependencies and project after the browser finishes.
-    const available = Math.floor(remainingMs - 30000);
-    if (available <= minimumMs) return 0;
-    return Math.min(available, Math.max(110000, 45000 + 2 * minimumMs));
-}
-
 async function run(context, signal) {
     const deadline = context.deadline ?? performance.now() + requestTimeoutMs;
     const { root, planPath, artifacts, clientFile } = context;
@@ -321,8 +314,11 @@ async function run(context, signal) {
         if (validation.code !== 0) {
             return receipt('UNVERIFIED', 'plan', `请核对 ${path.relative(root, planPath)} 和 ${GUIDE}。${validation.stderr.trim().slice(0, 500)}`);
         }
-        const minimumMs = Number(validation.stdout) || 0;
-        if (!replayTimeout(minimumMs, deadline - performance.now())) return receipt('UNVERIFIED', 'plan', splitPlan);
+        const minimumMs = Number(validation.stdout);
+        if (!Number.isSafeInteger(minimumMs) || minimumMs <= 0) {
+            return receipt('UNVERIFIED', 'plan', '未取得有效的试玩时间预算，请核对试玩客户端。');
+        }
+        if (!replayTimeout(minimumMs, deadline - performance.now())) return receipt('UNVERIFIED', 'plan', insufficientTime);
         const env = buildEnvironment(node, sdk);
         await prepareWebBuild(tools, { deadline, signal, env });
         const { source, files, rewrites } = projectSnapshot(root);
@@ -429,7 +425,7 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     const sourcesMatch = sameBuildSources(before, built);
     const updatedProject = priorProject && sourcesMatch && projectInputs();
     const timeout = replayTimeout(minimumMs, deadline - performance.now());
-    if (!timeout) return receipt('UNVERIFIED', 'plan', splitPlan, details);
+    if (!timeout) return receipt('UNVERIFIED', 'plan', insufficientTime, details);
     let replay;
     try {
         replay = await capture(node, [runner, localPlan, url, out, playwright, chrome, effectUuid], { timeout, env, signal });

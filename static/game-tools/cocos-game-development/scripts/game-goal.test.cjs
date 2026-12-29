@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { identify, inspect, guide } = require('./game-profile.cjs');
 const { command, context, stop } = require('./game-goal.cjs');
@@ -94,6 +95,59 @@ test('goal management is opt-in, preserves frozen criteria, pauses, and rejects 
     assert.throws(() => command(root, 'clear', 'wrong'));
     assert.equal(command(root, 'clear', first.goal).status, 'CLEARED');
     assert.equal(command(root, 'status').status, 'EMPTY');
+});
+
+function spacePlan(count) {
+    return { ...plan, steps: Array.from({ length: count }, (_, i) => ({ ...step, before: i, after: i + 1 })) };
+}
+
+test('goal set checks replayed prefixes and frame sampling before creating the goal database', t => {
+    const { root, write } = fixture(t);
+    const file = 'settings/game-agent-playtest.json';
+    const state = path.join(root, '.cocos-agent/game-goal.sqlite3');
+    const shorter = spacePlan(29);
+    // Default Space takes 2,560 ms per replayed step. The 30-step plan replays
+    // 3 + 6 + ... + 30 steps (422,400 ms), while 29 steps cost 396,800 ms.
+    for (const data of [spacePlan(30), { ...shorter, quality: { performance: { samples: 60, maxP95Ms: 400 } } }]) {
+        write(file, data);
+        assert.throws(() => command(root, 'set'), /试玩时间|预算/);
+        assert.equal(fs.existsSync(state), false);
+    }
+    write(file, shorter);
+    assert.equal(command(root, 'set').status, 'ACTIVE');
+});
+
+test('goal set requires the minimum replay time to be strictly below 420,000 ms', t => {
+    const { root, write } = fixture(t);
+    const data = spacePlan(30);
+    // The first step runs ten times, so shortening it by 240 ms reaches exactly 420,000 ms.
+    data.steps[0].timeoutMs = 2260;
+    write('settings/game-agent-playtest.json', data);
+    assert.throws(() => command(root, 'set'), /试玩时间|预算/);
+    assert.equal(fs.existsSync(path.join(root, '.cocos-agent/game-goal.sqlite3')), false);
+    data.steps[29].timeoutMs = 2499; // The final step runs once.
+    write('settings/game-agent-playtest.json', data);
+    assert.equal(command(root, 'set').status, 'ACTIVE');
+});
+
+test('resume preserves a paused legacy goal whose locked plan exceeds the replay budget', t => {
+    const { root, write } = fixture(t);
+    const { goal } = command(root, 'set');
+    command(root, 'pause');
+    // Simulate a previous release accepting the long plan, including its matching digest.
+    const raw = JSON.stringify(spacePlan(30));
+    write('settings/game-agent-playtest.json', raw);
+    const db = new DatabaseSync(path.join(root, '.cocos-agent/game-goal.sqlite3'));
+    try {
+        db.prepare('UPDATE goal SET digest=? WHERE id=?').run(sha(raw), goal);
+        const query = db.prepare('SELECT * FROM goal');
+        const before = query.all();
+        assert.throws(() => command(root, 'resume'), /试玩时间|预算/);
+        assert.deepEqual(query.all(), before);
+        assert.throws(() => command(root, 'set'));
+        assert.deepEqual(query.all(), before);
+        assert.equal(command(root, 'status').status, 'PAUSED');
+    } finally { db.close(); }
 });
 
 test('only an explicit continuation of the last bound game goal carries over in the same session', t => {

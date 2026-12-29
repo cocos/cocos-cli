@@ -164,6 +164,54 @@ test('quality uses nearest-rank P95 and distinguishes missing measurements from 
 });
 
 describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGHT_MODULE to run the browser checks' }, () => {
+    test('a point on a pixel boundary samples the same pixel as a one-pixel region', () => {
+        const point = [0.29, 0.57], red = [255, 0, 0];
+        const planSteps = [{ requirement: 'light', inputs: [{ key: 'Space' }], timeoutMs: 900,
+            observe: { pixel: point, tolerance: 0 }, before: [0, 0, 0], after: red }];
+        const quality = { visual: [{ region: [...point, 0.01, 0.01], color: red, tolerance: 0, minRatio: 1 }] };
+        const result = runCase('PASS', { planSteps, quality, init: `
+            const canvas = document.querySelector('canvas');
+            canvas.width = canvas.height = 100;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'white'; ctx.fillRect(0, 0, 100, 100);
+            ctx.fillStyle = 'black'; ctx.fillRect(20, 40, 30, 30);
+            onkeydown = () => { ctx.fillStyle = 'red'; ctx.fillRect(29, 57, 1, 1); };` });
+        assert.deepEqual(result.steps[0].after, red);
+        assert.equal(result.quality.visual[0].pixels, 1);
+    });
+
+    test('visual and HUD regions exclude adjacent pixels but include genuine fractional edges', () => {
+        // (0.1 + 0.2) * 100 lands just above 30, and 0.57 * 100 just below 57.
+        const regions = [[0.1, 0.1, 0.2, 0.2], [0.57, 0.57, 0.2, 0.2], [0.099, 0.099, 0.202, 0.202]];
+        const visual = regions.flatMap(region => [
+            { region, color: [255, 0, 0], tolerance: 0, minRatio: 0.01 },
+            { region, color: [255, 255, 255], tolerance: 0, minRatio: 1 },
+        ]);
+        const targets = regions.map((rect, i) => ({ name: 'area' + i, rect, allowOverlap: true }));
+        const result = runCase('FAIL', { quality: { visual }, profilerHud: { afterStep: 0, targets }, timeoutMs: 350, init: `
+            const canvas = document.querySelector('canvas');
+            canvas.width = canvas.height = 100;
+            const ctx = canvas.getContext('2d');
+            let shown = true, paused = false;
+            function draw() {
+                ctx.fillStyle = shown ? 'blue' : 'red'; ctx.fillRect(0, 0, 100, 100);
+                ctx.fillStyle = 'white'; ctx.fillRect(10, 10, 20, 20); ctx.fillRect(57, 57, 20, 20);
+            }
+            cc.profiler = { isShowingStats: () => shown,
+                hideStats: () => { shown = false; draw(); }, showStats: () => { shown = true; draw(); } };
+            cc.director.pause = () => { paused = true; }; cc.director.isPaused = () => paused;
+            onkeydown = () => { state = true; };
+            draw();` });
+        // [9.9, 30.1) covers 22 pixels on each axis, including the 84-pixel outer ring.
+        assert.deepEqual(result.quality.visual.map(t => [t.status, t.matched, t.pixels]), [
+            ['FAIL', 0, 400], ['PASS', 400, 400], ['FAIL', 0, 400], ['PASS', 400, 400],
+            ['PASS', 84, 484], ['FAIL', 400, 484],
+        ]);
+        assert.deepEqual(result.profilerHud.targets.map(t => [t.result, t.affected, t.pixels]), [
+            ['clear', 0, 400], ['clear', 0, 400], ['overlap', 84, 484],
+        ]);
+    });
+
     test('quality checks the saved final screenshot and advancing frames', () => {
         const quality = {
             performance: { samples: 20, maxP95Ms: 1000 },

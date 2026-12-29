@@ -43,12 +43,13 @@ ${entry}\n`;
 
 function clientSource(tools) {
     // Both processes run only the modules bundled into the pinned launcher.
-    const browser = bundle(['../scripts/playtest-control.cjs', '../scripts/playtest-build.cjs',
-        '../scripts/playtest-quality.cjs', '../scripts/playtest-plan.cjs', './hud.cjs', './quality.cjs', './replay.cjs'],
+    const timing = ['../scripts/playtest-quality.cjs', '../scripts/playtest-budget.cjs'];
+    const browser = bundle([...timing, '../scripts/playtest-control.cjs', '../scripts/playtest-build.cjs',
+        '../scripts/playtest-plan.cjs', './pixels.cjs', './hud.cjs', './quality.cjs', './replay.cjs'],
         "load('./replay.cjs');");
     const sources = ['../scripts/engine-selection.cjs', '../scripts/serve-web.cjs', '../scripts/project-files.cjs',
         '../scripts/playtest-inputs.cjs', '../scripts/playtest-modules.cjs', '../scripts/playtest-templates.cjs',
-        '../scripts/playtest-identity.cjs', '../scripts/playtest-quality.cjs',
+        '../scripts/playtest-identity.cjs', ...timing,
         './web-source.cjs', './build-inputs.cjs', './portable-tools.cjs', './client.cjs'];
     return Buffer.from(bundle(sources, `void load('./client.cjs').main(process.argv.slice(2), {
     root: require('node:path').resolve(__dirname, '../../..'), clientFile: __filename,

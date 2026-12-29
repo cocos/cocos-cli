@@ -9,6 +9,7 @@ const { ensureStateIgnore } = require('./engine-state.cjs');
 const { identify } = require('./game-profile.cjs');
 const { receiptKeyFor } = require('./playtest-identity.cjs');
 const { planOf } = require('./playtest-plan.cjs');
+const { assertReplayBudget } = require('./playtest-budget.cjs');
 const { audit } = require('./game-qa.cjs');
 const { resolvePlaytestEngine, matchesPlaytestEngine } = require('./engine-selection.cjs');
 const preview = require('../hooks/pink-project-preview.cjs');
@@ -139,7 +140,7 @@ function command(root, action, id) {
     if (action === 'set') {
         managed(root);
         const { data, digest } = plan(root);
-        planOf(data);
+        assertReplayBudget(planOf(data));
         return withGoal(root, true, (db, row) => {
             if (row) throw new Error('已有目标 ' + row.id + '。重设需先确认并清除旧目标。');
             const goal = randomUUID().replaceAll('-', '').slice(0, 16);
@@ -158,7 +159,7 @@ function command(root, action, id) {
             return { goal: id, status: 'CLEARED' };
         }
         if (action === 'pause' || action === 'resume') {
-            if (action === 'resume') locked(root, row);
+            if (action === 'resume') assertReplayBudget(planOf(locked(root, row)));
             const changed = db.prepare('UPDATE goal SET paused=?,revision=revision+1 WHERE id=? AND revision=?')
                 .run(Number(action === 'pause'), row.id, row.revision);
             if (!changed.changes) throw new Error('目标已变化。');

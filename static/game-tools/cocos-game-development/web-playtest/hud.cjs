@@ -2,52 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-
-// Runs inside the isolated decoder page. Node coverage is the reversible difference made by
-// disabling just its renderer with stats hidden. A UITransform's transparent padding is excluded.
-async function compare({images, rect, mesh}) {
-    const frames = await Promise.all(images.map(async source => {
-        const image = new Image();
-        image.src = 'data:image/png;base64,' + source;
-        await image.decode();
-        const canvas = document.createElement('canvas');
-        canvas.width = image.width; canvas.height = image.height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(image, 0, 0);
-        return ctx.getImageData(0,0,image.width,image.height);
-    }));
-    const {width,height} = frames[0];
-    if (frames.some(frame => frame.width !== width || frame.height !== height)) throw new Error('HUD canvas size changed');
-    const [player, visible, hidden, hiddenAgain, playerAgain, visibleAgain, noNode, restored] = frames.map(f => f.data);
-    const distance = (a,b,i) => Math.max(Math.abs(a[i]-b[i]),Math.abs(a[i+1]-b[i+1]),Math.abs(a[i+2]-b[i+2]));
-    if (mesh) {
-        // Only count pixels changed by hiding the renderer and restored on re-enabling it.
-        const [before, off, offAgain, after] = frames.map(frame => frame.data);
-        let pixels = 0;
-        for (let i = 0; i < before.length; i += 4) {
-            if (distance(before, off, i) >= 12 && distance(before, after, i) <= 4 && distance(off, offAgain, i) <= 4) pixels++;
-        }
-        return pixels;
-    }
-    const [x,y,w,h] = rect || [0,0,1,1];
-    const x0=Math.floor(x*width), y0=Math.floor(y*height), x1=Math.ceil((x+w)*width), y1=Math.ceil((y+h)*height);
-    let pixels=0, affected=0, uncertain=0;
-    for (let py=y0; py<y1; py++) for (let px=x0; px<x1; px++) {
-        const i=4*(py*width+px);
-        if (noNode && distance(hiddenAgain,noNode,i) < 12) continue;
-        pixels++;
-        if (distance(player,visible,i)>8 || distance(player,playerAgain,i)>8 || distance(visible,visibleAgain,i)>8 || distance(hidden,hiddenAgain,i)>4 ||
-            (restored && distance(hiddenAgain,restored,i)>4)) { uncertain++; continue; }
-        const change=distance(visible,hidden,i);
-        if (change >= 12) affected++;
-        else if (change > 3) uncertain++;
-    }
-    const comparable = pixels >= 8 && uncertain <= Math.max(4,pixels * 0.1);
-    let result='inconclusive';
-    if (comparable && affected >= 8) result='overlap';
-    else if (pixels >= 8 && affected === 0 && uncertain === 0) result='clear';
-    return {result, pixels, affected, uncertain};
-}
+const { inspectPixels } = require('./pixels.cjs');
 
 function runtime(action) {
     const cc = globalThis.cc || globalThis.cclegacy;
@@ -99,7 +54,7 @@ async function inspectMeshes(reference, decoder, targets) {
             try { off = await frame(); offAgain = await frame(); }
             finally { await toggle(true); }
             const after = await frame();
-            target.visiblePixels = await decoder.evaluate(compare, {images:[before, off, offAgain, after], mesh:true});
+            target.visiblePixels = await decoder.evaluate(inspectPixels, {images:[before, off, offAgain, after], mesh:true});
             if (!target.visiblePixels) throw new Error('无法确认 MeshRenderer 实际出画，请检查相机可见层、遮挡和材质：'+target.node);
             before = after;
         }
@@ -166,7 +121,7 @@ async function inspect({game, reference, decoder, spec, output, report}) {
             hud.targets.push({...target,result:'inconclusive',diagnostic:error});
         } else {
             const images=[player,visible,hidden,hiddenAgain,actual,visibleAgain,...mask];
-            const metrics=await decoder.evaluate(compare,{images,rect:target.rect});
+            const metrics=await decoder.evaluate(inspectPixels,{images,rect:target.rect});
             hud.targets.push({...target,...metrics});
         }
     }

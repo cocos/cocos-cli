@@ -2,36 +2,18 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { inspectPixels } = require('./pixels.cjs');
 const hud = require('./hud.cjs');
 const quality = require('./quality.cjs');
 const { planOf } = require('../scripts/playtest-plan.cjs');
-const { samplingWindow } = require('../scripts/playtest-quality.cjs');
-const { controlLimit, gameCanvas, hasGameImage, holdTime, measureCanvas, observeWithControl, performInputs, withoutStats } = require('../scripts/playtest-control.cjs');
+const { batches, minimumReplayTime, responseWindow } = require('../scripts/playtest-budget.cjs');
+const { gameCanvas, hasGameImage, measureCanvas, observeWithControl, performInputs, withoutStats } = require('../scripts/playtest-control.cjs');
 const { trackLocalBuild } = require('../scripts/playtest-build.cjs');
 const [file, url, output, playwright, chrome, expectedEffect] = process.argv.slice(2);
 const save = (name, data) => fs.writeFileSync(path.join(output, name), JSON.stringify(data, null, 2));
 const check = (v, message) => { if (!v) throw new Error(message); };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-const responseWindow = step => step.timeoutMs ?? 2500;
 const meshStep = plan => plan.meshEffect && (plan.meshEffect.afterStep ?? plan.steps.length);
-
-// Start with a short batch, so the longest history is replayed the fewest times.
-function* batches(count) {
-    let start = 0;
-    for (let end = count % controlLimit || controlLimit; end <= count; end += controlLimit) {
-        yield {start, end};
-        start = end;
-    }
-}
-function minimumReplayTime(plan) {
-    let total = plan.quality?.performance ? samplingWindow(plan.quality.performance).timeoutMs : 0;
-    for (const {end} of batches(plan.steps.length)) {
-        for (const step of plan.steps.slice(0, end)) {
-            total += responseWindow(step) + step.inputs.reduce((ms, input) => ms + holdTime(input), 0);
-        }
-    }
-    return total;
-}
 
 function sceneField(p) {
     const cc = globalThis.cc || globalThis.cclegacy;
@@ -62,17 +44,6 @@ function meshBindings({spec, expected}) {
     const bound = targets.every(row => row.active && row.effect === expected && row.passes > 0);
     const independent = !spec.independent || seen.size === targets.length;
     return {expected, targets, bound, independent};
-}
-
-async function samplePixel({png, pos}) {
-    const image = new Image();
-    image.src = 'data:image/png;base64,' + png;
-    await image.decode();
-    const c = document.createElement('canvas');
-    c.width = image.width; c.height = image.height;
-    const ctx = c.getContext('2d');
-    ctx.drawImage(image, 0, 0);
-    return Array.from(ctx.getImageData(Math.floor(pos[0]*c.width), Math.floor(pos[1]*c.height), 1, 1).data).slice(0,3);
 }
 
 async function main() {
@@ -168,7 +139,7 @@ async function main() {
             const observed = {requirement:step.requirement, observe:step.observe, inputs:[]};
             if (idleGame) report.steps.push(observed);
             const sample = async g => step.observe.pixel
-                ? decoder.evaluate(samplePixel, {png:(await g.canvas.screenshot()).toString('base64'), pos:step.observe.pixel})
+                ? decoder.evaluate(inspectPixels, { images: [(await g.canvas.screenshot()).toString('base64')], point: step.observe.pixel })
                 : g.page.evaluate(sceneField, step.observe);
             const matches = (v,wanted) => step.observe.pixel
                 ? Array.isArray(v) && v.every((n,i) => Math.abs(n-wanted[i]) <= (step.observe.tolerance ?? 12))

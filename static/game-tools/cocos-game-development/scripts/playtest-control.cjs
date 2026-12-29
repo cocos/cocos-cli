@@ -1,6 +1,7 @@
 'use strict';
 
 const { setTimeout: delay } = require('node:timers/promises');
+const { controlLimit, holdTime } = require('./playtest-budget.cjs');
 
 async function gameCanvas(page, selector) {
     if (selector) return page.locator(selector).first();
@@ -10,8 +11,6 @@ async function gameCanvas(page, selector) {
 
 // Each future control participates in every earlier action in real time. Once
 // it sits out its own action it must never be used as a control again.
-const controlLimit = 3;
-const holdTime = input => input.key ? input.holdMs ?? 60 : 0;
 async function performInputs(games, inputs, performed, keyEvent) {
     for (const input of inputs) {
         if (input.key) {

@@ -2,33 +2,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-
+const { inspectPixels } = require('./pixels.cjs');
 const { frameP95, samplingWindow } = require('../scripts/playtest-quality.cjs');
-
-// Runs in the blank decoder page. Test the exact saved screenshot, never pixels supplied by game code.
-async function countPixels({ png, targets }) {
-    const image = new Image();
-    image.src = 'data:image/png;base64,' + png;
-    await image.decode();
-    const canvas = document.createElement('canvas');
-    const width = canvas.width = image.width;
-    const height = canvas.height = image.height;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(image, 0, 0);
-    const { data } = ctx.getImageData(0, 0, width, height);
-    return targets.map(({ region: [x, y, w, h], color: [r, g, b], tolerance = 12 }) => {
-        const left = Math.floor(x * width), right = Math.ceil((x + w) * width);
-        const top = Math.floor(y * height), bottom = Math.ceil((y + h) * height);
-        let matched = 0;
-        for (let row = top; row < bottom; row++) {
-            for (let i = (row * width + left) * 4; i < (row * width + right) * 4; i += 4) {
-                if (Math.abs(data[i] - r) <= tolerance && Math.abs(data[i + 1] - g) <= tolerance
-                    && Math.abs(data[i + 2] - b) <= tolerance) matched++;
-            }
-        }
-        return { matched, pixels: (right - left) * (bottom - top) };
-    });
-}
 
 // One rAF callback need not correspond to a Cocos tick. Count only advancing engine frames.
 async function sampleFrames({ samples, timeoutMs }) {
@@ -69,7 +44,7 @@ async function inspect(spec, page, decoder, output) {
         report.screenshot = 'game-only.png';
         try {
             const png = fs.readFileSync(path.join(output, report.screenshot), 'base64');
-            const counts = await decoder.evaluate(countPixels, { png, targets: spec.visual });
+            const counts = await decoder.evaluate(inspectPixels, { images: [png], visual: spec.visual });
             if (counts.length !== spec.visual.length || counts.some(row => !row.pixels)) throw new Error('Missing pixel samples');
             report.visual = counts.map(({ matched, pixels }, i) => {
                 const target = spec.visual[i];

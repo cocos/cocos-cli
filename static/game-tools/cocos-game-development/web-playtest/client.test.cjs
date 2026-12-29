@@ -393,7 +393,8 @@ test('a managed SDK switch after the Web output invalidates the current attempt'
     `);
     put('second/dist/cli.js', 'process.exitCode = 1;');
     const browser = `
-        if (process.argv[3]) require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'),
+        if (!process.argv[3]) process.stdout.write('2560');
+        else require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'),
             JSON.stringify({ status: 'PASS', diagnostic: '', screenshots: [] }));
     `;
     const driver = put('driver.cjs', `void require(${JSON.stringify(require.resolve('./client.cjs'))}).main([], {
@@ -441,6 +442,11 @@ test('browser time covers long controls within the remaining request budget', ()
     assert(replayTimeout(120000, 450000) > 120000);
     assert.equal(replayTimeout(70000, 115000), 85000);
     assert.equal(replayTimeout(120000, 115000), 0);
+    assert.equal(replayTimeout(420000, 450000), 0);
+    assert.equal(replayTimeout(419999, 450000), 420000);
+    // A plan can fit the full request but exceed what remains after a build.
+    assert.equal(replayTimeout(396800, 426800), 0);
+    assert.equal(replayTimeout(396800, 426801), 396801);
 });
 
 test('a verification deadline cannot produce a partial reusable SDK identity', t => {
@@ -511,7 +517,8 @@ function splitFixture(t, { nested = false } = {}) {
         fs.writeFileSync(path.join(output, 'index.html'), enabled ? path.basename(engine) : 'disabled');
     `);
     const browser = `
-        if (process.argv[3]) (async () => {
+        if (!process.argv[3]) process.stdout.write(process.env.FIXTURE_BUDGET ?? '2560');
+        else (async () => {
             const body = await (await fetch(process.argv[3])).text();
             if (process.env.FIXTURE_EDIT_DURING_REPLAY) {
                 require('node:fs').appendFileSync(process.env.FIXTURE_EDIT_DURING_REPLAY, 'changed');
@@ -564,6 +571,19 @@ function splitFixture(t, { nested = false } = {}) {
     }
     return { root, workspace, sdkFile, cli, driver, rules, engineA, engineB, explicit, client, run, withHost };
 }
+
+test('invalid replay estimates cannot bypass preflight or start a build', async t => {
+    const { client } = splitFixture(t);
+    for (const value of [' ', 'NaN', '-1', '0', '420000']) {
+        const { exitCode, output, errors } = await collect(client([], { FIXTURE_BUDGET: value }));
+        assert.equal(exitCode, 2, errors + output);
+        const receipt = JSON.parse(output);
+        assert.equal(receipt.stage, 'plan');
+        assert.equal(receipt.execution, 'NOT_STARTED');
+        assert.equal(receipt.build_exit_code, null);
+        assert.match(receipt.diagnostic, value === '420000' ? /时间不足/ : /有效的试玩时间预算/);
+    }
+});
 
 test('quality binds visuals to the exact SDK and plan and never reuses a frame sample', async t => {
     const { root, engineA, engineB, client, run, explicit } = splitFixture(t);
@@ -1111,7 +1131,8 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
         }
     `);
     const browser = `
-        if (process.argv[3]) {
+        if (!process.argv[3]) process.stdout.write('2560');
+        else {
             (async () => {
                 const response = await fetch(process.argv[3]);
                 const valid = require(process.argv[5]) && response.ok && await response.text() === 'isolated SDK output valid';
