@@ -68,8 +68,8 @@ export const SchemaUrl = z.string()
         }
 
         // 路径只能包含合法字符
-        // 允许：字母、数字、下划线、连字符、点、斜杠
-        if (!/^[a-zA-Z0-9_\-./]+$/.test(path)) {
+        // 允许：字母、数字、下划线、连字符、点、斜杠和文件名中的加号
+        if (!/^[a-zA-Z0-9_\-./+]+$/.test(path)) {
             ctx.addIssue({
                 code: z.ZodIssueCode.custom,
                 message: 'URL 路径包含非法字符',

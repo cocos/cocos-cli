@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+require('../core/base/perf-compile-cache').enablePerfCompileCache();
+require('../core/base/cjs-bundle-bootstrap').installCjsBundleBootstrap();
 /**
  * cocos 命令的入口，npm 装的就是它。
  *

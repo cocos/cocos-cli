@@ -1,8 +1,9 @@
 'use strict';
 
 import Time from './engine/time';
+import { traceFrameGL } from './engine/frame-gl-trace';
 import { updateViews } from './core/view-updates';
-import { Component, director, GeometryRenderer as CCGeometryRenderer, Node } from 'cc';
+import { Component, Director, director, GeometryRenderer as CCGeometryRenderer, Node } from 'cc';
 import { GeometryRenderer, methods as GeometryMethods } from './engine/geometry_renderer';
 import { BaseService, register } from './core';
 import { ServiceEvents } from './core/global-events';
@@ -312,7 +313,48 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
         this._insideTick = true;
         try {
             this.geometryRenderer?.flush();
-            director.tick(deltaTime);
+            if (typeof process === 'undefined' || process.env?.COLDSTART_SCENE_TIMING !== '1') {
+                director.tick(deltaTime);
+                return;
+            }
+            const gl = process.env.COLDSTART_SCENE_GL_TIMING === '1'
+                ? traceFrameGL(director.root?.device)
+                : undefined;
+            let beforeDraw = 0;
+            let afterDraw = 0;
+            const passes: Array<{ commit: number; render: number; rendered: number }> = [];
+            const markBefore = () => { beforeDraw = performance.now(); };
+            const markCommit = () => { passes.push({ commit: performance.now(), render: 0, rendered: 0 }); };
+            const markRender = () => {
+                const pass = passes.at(-1);
+                if (pass) pass.render = performance.now();
+            };
+            const markRendered = () => {
+                const pass = passes.at(-1);
+                if (pass) pass.rendered = performance.now();
+            };
+            const markAfter = () => { afterDraw = performance.now(); };
+            const begin = performance.now();
+            try {
+                director.on(Director.EVENT_BEFORE_DRAW, markBefore);
+                director.on(Director.EVENT_BEFORE_COMMIT, markCommit);
+                director.on(Director.EVENT_BEFORE_RENDER, markRender);
+                director.on(Director.EVENT_AFTER_RENDER, markRendered);
+                director.on(Director.EVENT_AFTER_DRAW, markAfter);
+                director.tick(deltaTime);
+            } finally {
+                const end = performance.now();
+                gl?.stop();
+                director.off(Director.EVENT_BEFORE_DRAW, markBefore);
+                director.off(Director.EVENT_BEFORE_COMMIT, markCommit);
+                director.off(Director.EVENT_BEFORE_RENDER, markRender);
+                director.off(Director.EVENT_AFTER_RENDER, markRendered);
+                director.off(Director.EVENT_AFTER_DRAW, markAfter);
+                if (end - begin > 10) {
+                    console.log('[scene-rpc] frame', begin, beforeDraw, afterDraw, end);
+                    console.log('[scene-rpc] draw', JSON.stringify({ begin, beforeDraw, passes, afterDraw, end, gl: gl?.result }));
+                }
+            }
         } finally {
             this._insideTick = false;
         }
@@ -390,7 +432,9 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
 
             if (this._isTickAllowed()) {
                 this._shouldRepaintInEM = false;
+                const begin = typeof process !== 'undefined' && process.env?.COLDSTART_SCENE_TIMING === '1' ? performance.now() : undefined;
                 this.tickInEditMode(Time.deltaTime);
+                if (begin !== undefined && performance.now() - begin > 10) console.log('[scene-rpc] tick', begin, performance.now());
                 this.broadcast('engine:update');
 
                 // Dispatch per-frame updates to Camera and Gizmo services

@@ -3,6 +3,7 @@ import { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import fse from 'fs-extra';
 import { createAssetBinaryRoutes } from './asset-binary-routes';
+import { isPerfSwitchEnabled } from '../base/perf-switches';
 
 /**
  * 各资源数据库的 library（已导入数据）目录缓存。
@@ -11,17 +12,26 @@ import { createAssetBinaryRoutes } from './asset-binary-routes';
  */
 let libraryDirsCache: string[] | null = null;
 
+const STAGE_ONE_PASSTHROUGH_DIRS = new Set([
+    'build', 'mcp', 'preview', 'scene', 'assets', 'remote', 'sim-assets',
+    'scene-editor', 'scripting', 'static', 'chunks', 'external', 'plugins',
+    'engine', 'engine_external', 'userland',
+]);
+
 
 async function getLibraryDirs(): Promise<string[]> {
-    if (libraryDirsCache) {
+    const stageOneSafe = isPerfSwitchEnabled('sceneTwoStageGate');
+    if (libraryDirsCache && !stageOneSafe) {
         return libraryDirsCache;
     }
     const { assetDBManager } = await import('../assets');
     const dirs = Object.values(assetDBManager.assetDBInfo)
         .map((info: any) => info.library)
         .filter((v): v is string => !!v);
-    libraryDirsCache = Array.from(new Set(dirs));
-    return libraryDirsCache;
+    const unique = Array.from(new Set(dirs));
+    if (stageOneSafe) return unique;
+    libraryDirsCache = unique;
+    return unique;
 }
 
 /**
@@ -173,7 +183,8 @@ export default {
             // then fall back to library directories on disk
             url: '/:dir/:uuid/:nativeName.:ext',
             async handler(req: Request, res: Response, next: NextFunction) {
-                if (req.params.dir === 'build' || req.params.dir === 'mcp') {
+                const stageOneSafe = isPerfSwitchEnabled('sceneTwoStageGate');
+                if (req.params.dir === 'build' || req.params.dir === 'mcp' || (stageOneSafe && STAGE_ONE_PASSTHROUGH_DIRS.has(req.params.dir))) {
                     return next();
                 }
                 const { dir, uuid, ext, nativeName } = req.params;
@@ -188,6 +199,7 @@ export default {
                     filePath = await resolveFromLibrary(`${dir}/${uuid}/${nativeName}.${ext}`);
                 }
                 if (!filePath) {
+                    if (stageOneSafe && next) return next();
                     console.warn(`Asset not found: ${req.url}`);
                     return res.status(404).json({
                         error: 'Asset not found',
@@ -220,7 +232,11 @@ export default {
         },
         {
             url: '/:dir/:uuid.:ext',
-            async handler(req: Request, res: Response) {
+            async handler(req: Request, res: Response, next?: NextFunction) {
+                const stageOneSafe = isPerfSwitchEnabled('sceneTwoStageGate');
+                if (stageOneSafe && STAGE_ONE_PASSTHROUGH_DIRS.has(req.params.dir) && next) {
+                    return next();
+                }
                 const { dir, uuid, ext } = req.params;
                 if (typeof uuid !== 'string') {
                     return res.status(400).json({ error: 'Invalid route parameter "uuid" for /:dir/:uuid.:ext: expected a string.' });
@@ -235,6 +251,7 @@ export default {
                     filePath = await resolveFromLibrary(`${dir}/${uuid}.${ext}`);
                 }
                 if (!filePath) {
+                    if (stageOneSafe && next) return next();
                     console.warn(`Asset not found: ${req.url}`);
                     return res.status(404).json({
                         error: 'Asset not found',

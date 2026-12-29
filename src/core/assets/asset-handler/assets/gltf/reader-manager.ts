@@ -1,8 +1,11 @@
+import { PendingReaders } from './pending-readers';
+import { modelEnd, modelStart } from '../utils/model-profile';
 import { Asset } from '@cocos/asset-db';
 import { GltfpackOptions, GlTFUserData, MeshOptimizerOption } from '../../../@types/userDatas';
 import { i18nTranslate, linkToAssetTarget } from '../../utils';
 import { GltfConverter, readGltf } from '../utils/gltf-converter';
 import { validateGlTf } from './validation';
+import { resolveStandaloneScriptPath } from '../../../../base/standalone-script-path';
 import fs, { existsSync, readJSON, stat } from 'fs-extra';
 import { fork } from 'child_process';
 import path from 'path';
@@ -12,9 +15,11 @@ import { createFbxConverter } from '../utils/fbx-converter';
 import { modelConvertRoutine } from '../utils/model-convert-routine';
 import { fbxToGlTf } from './fbx-to-gltf';
 import { I18nKeys } from '../../../../../i18n/types/generated';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
 
 class GlTfReaderManager {
     private _map = new Map<string, GltfConverter>();
+    private _pending = new PendingReaders<Asset, Awaited<ReturnType<typeof createGlTfReader>>>();
 
     /**
      *
@@ -24,9 +29,13 @@ class GlTfReaderManager {
     public async getOrCreate(asset: Asset, importVersion: string, injectBufferDependencies = false) {
         let result = this._map.get(asset.uuid);
         if (!result) {
-            const { converter, referencedBufferFiles } = await createGlTfReader(asset, importVersion);
+            const coalesce = isPerfSwitchEnabled('gltfReaderCoalesce');
+            const { converter, referencedBufferFiles } = coalesce
+                ? await this._pending.request(asset, importVersion, () => createGlTfReader(asset, importVersion),
+                    reader => this._map.set(asset.uuid, reader.converter))
+                : await createGlTfReader(asset, importVersion);
             result = converter;
-            this._map.set(asset.uuid, result);
+            if (!coalesce) this._map.set(asset.uuid, result);
             if (injectBufferDependencies) {
                 for (const referencedBufferFile of referencedBufferFiles) {
                     asset.depend(referencedBufferFile);
@@ -37,27 +46,57 @@ class GlTfReaderManager {
     }
 
     public delete(asset: Asset) {
+        this._pending.delete(asset);
         this._map.delete(asset.uuid);
     }
 }
 
 export const glTfReaderManager = new GlTfReaderManager();
 
-export async function getFbxFilePath(asset: Asset, importerVersion: string,) {
-    const userData = asset.userData as GlTFUserData;
+export async function buildFbxConvertOptions(userData: GlTFUserData): Promise<Parameters<typeof createFbxConverter>[0]> {
     if (typeof userData.fbx?.smartMaterialEnabled === 'undefined') {
         (userData.fbx ??= {}).smartMaterialEnabled = await assetConfig.getProject<boolean>('fbx.material.smart') ?? false;
     }
+    const options: Parameters<typeof createFbxConverter>[0] = {};
+    options.unitConversion = userData.fbx?.unitConversion;
+    options.animationBakeRate = userData.fbx?.animationBakeRate;
+    options.preferLocalTimeSpan = userData.fbx?.preferLocalTimeSpan;
+    options.smartMaterialEnabled = userData.fbx?.smartMaterialEnabled ?? false;
+    // fbx.ts propertySchemaConfig 与 migrateFbxMatchMeshNames 的默认值均为 false；
+    // 早期 .meta 的 userData.fbx 未持久化该字段，缺省回退必须与 schema 默认一致，否则多 primitive 网格子资产后缀 ID 会漂移。
+    const matchMeshNamesFallback = !isPerfSwitchEnabled('fbxMatchMeshNamesDefaultFix');
+    options.matchMeshNames = userData.fbx?.matchMeshNames ?? matchMeshNamesFallback;
+    return options;
+}
+
+/**
+ * 启动预导入阶段提前执行 FBX 原生转换（与正常 getFbxFilePath 共用 buildFbxConvertOptions 与同一 temp workspace）。
+ * 通过 modelConvertRoutine 的 in-flight 去重保证同一 workspace 不会并发跑两次转换；skipPrintLogs 使日志只在正常导入打印一次。
+ */
+export async function preConvertFbxAsset(
+    asset: Pick<Asset, 'source' | 'uuid' | 'userData'> & { _assetDB?: unknown },
+    assetDB: Parameters<typeof modelConvertRoutine>[2],
+    importerVersion: string | undefined,
+): Promise<void> {
+    const userData = (asset.userData || {}) as GlTFUserData;
+    if (userData.legacyFbxImporter) {
+        return;
+    }
+    const options = await buildFbxConvertOptions(userData);
+    const fbxConverter = createFbxConverter(options);
+    await modelConvertRoutine('fbx.FBX-glTF-conv', asset as Asset, assetDB, importerVersion as string, fbxConverter, { skipPrintLogs: true });
+}
+
+export async function getFbxFilePath(asset: Asset, importerVersion: string,) {
+    const userData = asset.userData as GlTFUserData;
     let outGLTFFile: string;
     if (userData.legacyFbxImporter) {
+        if (typeof userData.fbx?.smartMaterialEnabled === 'undefined') {
+            (userData.fbx ??= {}).smartMaterialEnabled = await assetConfig.getProject<boolean>('fbx.material.smart') ?? false;
+        }
         outGLTFFile = await fbxToGlTf(asset, asset._assetDB, importerVersion);
     } else {
-        const options: Parameters<typeof createFbxConverter>[0] = {};
-        options.unitConversion = userData.fbx?.unitConversion;
-        options.animationBakeRate = userData.fbx?.animationBakeRate;
-        options.preferLocalTimeSpan = userData.fbx?.preferLocalTimeSpan;
-        options.smartMaterialEnabled = userData.fbx?.smartMaterialEnabled ?? false;
-        options.matchMeshNames = userData.fbx?.matchMeshNames ?? true;
+        const options = await buildFbxConvertOptions(userData);
         const fbxConverter = createFbxConverter(options);
         const converted = await modelConvertRoutine('fbx.FBX-glTF-conv', asset, asset._assetDB, importerVersion, fbxConverter);
         if (!converted) {
@@ -124,7 +163,7 @@ async function _getOptimizerPath(asset: Asset, source: string, importerVersion: 
 
     return new Promise((resolve) => {
         try {
-            const cmd = path.join(GlobalPaths.workspace, 'node_modules/gltfpack/bin/gltfpack.js');
+            const cmd = resolveStandaloneScriptPath(path.join(GlobalPaths.workspace, 'node_modules/gltfpack/bin/gltfpack.js'));
 
             const args = [
                 '-i',
@@ -245,7 +284,9 @@ async function createGlTfReader(asset: Asset, importVersion: string) {
         getFileFun = getGltfFilePath;
     }
 
+    const prepStart = modelStart();
     const glTfFilePath: string = await getFileFun(asset, importVersion);
+    modelEnd(prepStart, 'prepare', asset.source, undefined, { file: glTfFilePath, version: importVersion });
 
     const isConvertedGlTf = glTfFilePath !== asset.source; // TODO: Better solution?
 
@@ -257,7 +298,10 @@ async function createGlTfReader(asset: Asset, importVersion: string) {
     }
 
     // Create.
+    const parseStart = modelStart();
     const { glTF, buffers } = await readGltf(glTfFilePath);
+    modelEnd(parseStart, 'parse', asset.source);
+    const buffersStart = modelStart();
 
     const referencedBufferFiles: string[] = [];
     const loadedBuffers = await Promise.all(
@@ -418,6 +462,10 @@ async function createGlTfReader(asset: Asset, importVersion: string) {
         }
     };
 
+    if (buffersStart !== undefined) {
+        modelEnd(buffersStart, 'buffers', asset.source, loadedBuffers.reduce((n, b) => n + b.byteLength, 0));
+    }
+    const converterStart = modelStart();
     const converter = new GltfConverter(glTF, loadedBuffers, glTfFilePath, {
         logger,
         userData: asset.userData as GlTFUserData,
@@ -425,5 +473,6 @@ async function createGlTfReader(asset: Asset, importVersion: string) {
         generateLightmapUVNode: (asset.userData as GlTFUserData)?.generateLightmapUVNode ?? false,
     });
 
+    modelEnd(converterStart, 'converter', asset.source);
     return { converter, referencedBufferFiles };
 }

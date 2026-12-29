@@ -14,18 +14,39 @@ import {
 } from 'cc/editor/custom-pipeline';
 import { existsSync, readFileSync, readdirSync, writeFileSync, ensureDir, readJSON, writeFile } from 'fs-extra';
 import { basename, dirname, extname, join, relative, resolve } from 'path';
-import { buildEffect, options, addChunk } from '../../effect-compiler';
+import { buildEffect, buildEffectWithLinkPool, options, addChunk } from '../../effect-compiler';
+import { runSyncInIsolatedTurn, shouldYieldEffectBuild } from '../../effect-compiler/effect-build-turn-gate';
+import { isPerfSwitchEnabled } from '../../../base/perf-switches';
+import { isStandaloneBundleModeEnabled } from '../../../base/standalone-script-path';
 
 import { getDependUUIDList, openCode } from '../utils';
 import zlib from 'zlib';
 import assetConfig from '../../asset-config';
+import { compareDatabaseNames, hiddenEffectDatabases } from '../../manager/database-priority';
+
+// Resolve and record against the same database roots, regardless of how
+// quickly the other databases in a parallel startup become available.
+function forEachEffectDatabase(hidden: ReadonlySet<string> | undefined, visit: (db: AssetDB) => void): void {
+    if (!hidden) {
+        forEach(visit);
+        return;
+    }
+    const visible: AssetDB[] = [];
+    forEach((db: AssetDB) => {
+        if (!hidden.has(db.options.name)) visible.push(db);
+    });
+    // A preinstalled engine can finish reading its records after the project.
+    // Lookup precedence must follow startup priority, not completion time.
+    visible.sort((a, b) => compareDatabaseNames(a.options.name, b.options.name));
+    visible.forEach(visit);
+}
 
 export interface IChunkInfo {
     name: string | undefined;
     content: string | undefined;
 }
 // 当某个头文件请求没找到，尝试把这个请求看成相对当前 effect 的路径，返回实际头文件路径再尝试找一下
-const closure = { root: '', dir: '' };
+const closure: { root: string; dir: string; hidden?: ReadonlySet<string> } = { root: '', dir: '' };
 options.throwOnWarning = true; // be more strict on the user input for now
 options.skipParserTest = true; // we are guaranteed to have GL backend test here, so parser tests are not really that helpful anyways
 options.getAlternativeChunkPaths = (path: string) => {
@@ -34,7 +55,7 @@ options.getAlternativeChunkPaths = (path: string) => {
 // 依然没有找到时，可能是依赖头文件还没有注册，尝试去每个 DB 搜一遍
 options.chunkSearchFn = (names: string[]) => {
     const res: IChunkInfo = { name: undefined, content: undefined };
-    forEach((db: AssetDB) => {
+    forEachEffectDatabase(closure.hidden, (db) => {
         if (res.content !== undefined) {
             return;
         }
@@ -106,6 +127,9 @@ export const EffectHandler: AssetHandler = {
         'build-effect': {
             async operator(name: string, effectContent: string) {
                 try {
+                    if (isPerfSwitchEnabled('effectLinkChildPool')) {
+                        return await buildEffectWithLinkPool(name, effectContent);
+                    }
                     return buildEffect(name, effectContent);
                 } catch (e) {
                     console.error(e);
@@ -160,16 +184,52 @@ export default EffectHandler;
  */
 async function generateEffectAsset(asset: IAsset, assetSourceFile: string, effectSourceFile: string) {
     const target = asset._assetDB.options.target;
-    closure.root = join(target, 'chunks');
-    closure.dir = dirname(assetSourceFile);
-    const path = relative(join(target, 'effects'), closure.dir).replace(/\\/g, '/');
+    const chunksRoot = join(target, 'chunks');
+    const sourceDir = dirname(assetSourceFile);
+    const hidden = hiddenEffectDatabases(asset._assetDB);
+    const prepareSync = () => {
+        closure.root = chunksRoot;
+        closure.dir = sourceDir;
+        closure.hidden = hidden;
+    };
+    const path = relative(join(target, 'effects'), sourceDir).replace(/\\/g, '/');
     const name = path + (path.length ? '/' : '') + basename(effectSourceFile, extname(effectSourceFile));
 
     const content = readFileSync(effectSourceFile, { encoding: 'utf-8' });
-    const effect = buildEffect(name, content);
+    let effect: ReturnType<typeof buildEffect>;
+    if (isPerfSwitchEnabled('effectBuildChild') && asset._assetDB.flag.starting
+        && isPerfSwitchEnabled('effectLinkChildPool') && !isPerfSwitchEnabled('shdcWasm')
+        && !isStandaloneBundleModeEnabled()) {
+        const { buildInChild } = await import('../../effect-compiler/effect-build-process');
+        const { GlobalPaths } = await import('../../../../global');
+        const { default: project } = await import('../../../project');
+        const searchRoots: string[] = [];
+        forEachEffectDatabase(hidden, (db) => { searchRoots.push(db.options.target); });
+        effect = await buildInChild({
+            name, content, root: chunksRoot, dir: sourceDir, searchRoots,
+            enginePath: GlobalPaths.enginePath, projectPath: project.path,
+        }, () => {
+            prepareSync();
+            return buildEffectWithLinkPool(name, content);
+        });
+    } else if (shouldYieldEffectBuild(!!asset._assetDB.flag?.starting)) {
+        if (isPerfSwitchEnabled('effectLinkChildPool')) {
+            effect = await buildEffectWithLinkPool(name, content, { prepareSync, runSyncInTurn: runSyncInIsolatedTurn });
+        } else {
+            effect = await runSyncInIsolatedTurn(() => {
+                prepareSync();
+                return buildEffect(name, content);
+            });
+        }
+    } else {
+        prepareSync();
+        effect = isPerfSwitchEnabled('effectLinkChildPool')
+            ? await buildEffectWithLinkPool(name, content)
+            : buildEffect(name, content);
+    }
 
     // 记录 effect 的头文件依赖
-    forEach((db: AssetDB) => {
+    forEachEffectDatabase(hidden, (db) => {
         for (const header of effect.dependencies) {
             asset.depend(resolve(db.options.target, 'chunks', header + '.chunk'));
         }
@@ -229,30 +289,63 @@ function _rebuildDescriptorHierarchy(effectArray: Asset[]) {
     return effects;
 }
 
-async function buildCustomLayout(currEffectArray: Asset[], lgData: LayoutGraphData) {
+export async function buildCustomLayout(currEffectArray: Asset[], lgData: LayoutGraphData) {
     // 收集所有 Descriptor 的 Visibility 信息
     const visg = new VisibilityGraph();
-    for (const effectAsset of currEffectArray) {
-        const libraryFile = effectAsset.library + '.json';
-        const json = await readJSON(libraryFile);
-        // @ts-ignore TS2339
-        const effect = cc.deserialize(json) as EffectAsset;
-        // 合并所有 effect 的 visibility 信息
-        visg.mergeEffect(effect);
-    }
+    let lgInfo: LayoutGraphInfo;
+    if (isPerfSwitchEnabled('effectLayoutReuse')) {
+        // mergeEffect 与 addEffect 对传入 effect 均只读：第一遍反序列化后的实例直接留给第二遍 addEffect 复用，
+        // 省掉第二遍 readJSON + JSON.parse + cc.deserialize。保持先全部 mergeEffect、再构造 LayoutGraphInfo、最后按序 addEffect 的原顺序。
+        const deserializedEffects: EffectAsset[] = [];
+        const merge = (json: unknown) => {
+            // @ts-ignore TS2339
+            const effect = cc.deserialize(json) as EffectAsset;
+            visg.mergeEffect(effect);
+            deserializedEffects.push(effect);
+        };
+        if (isPerfSwitchEnabled('effectReadAhead')) {
+            // Settle each bounded group before consuming in input order, including errors.
+            const limit = 4;
+            for (let i = 0; i < currEffectArray.length; i += limit) {
+                const group = currEffectArray.slice(i, i + limit);
+                const reads = await Promise.allSettled(group.map(asset => readJSON(asset.library + '.json')));
+                for (const entry of reads) {
+                    if (entry.status === 'rejected') throw entry.reason;
+                    merge(entry.value);
+                }
+            }
+        } else {
+            for (const asset of currEffectArray) {
+                merge(await readJSON(asset.library + '.json'));
+            }
+        }
+        lgInfo = new LayoutGraphInfo(visg);
+        for (const effect of deserializedEffects) {
+            lgInfo.addEffect(effect);
+        }
+    } else {
+        for (const effectAsset of currEffectArray) {
+            const libraryFile = effectAsset.library + '.json';
+            const json = await readJSON(libraryFile);
+            // @ts-ignore TS2339
+            const effect = cc.deserialize(json) as EffectAsset;
+            // 合并所有 effect 的 visibility 信息
+            visg.mergeEffect(effect);
+        }
 
-    const lgInfo = new LayoutGraphInfo(visg);
-    for (const effectAsset of currEffectArray) {
-        // 导入后的 effectAsset json，引擎类型序列化后的数据
-        const libraryFile = effectAsset.library + '.json';
+        lgInfo = new LayoutGraphInfo(visg);
+        for (const effectAsset of currEffectArray) {
+            // 导入后的 effectAsset json，引擎类型序列化后的数据
+            const libraryFile = effectAsset.library + '.json';
 
-        const json = await readJSON(libraryFile);
+            const json = await readJSON(libraryFile);
 
-        // @ts-ignore TS2339
-        const effect = cc.deserialize(json) as EffectAsset;
+            // @ts-ignore TS2339
+            const effect = cc.deserialize(json) as EffectAsset;
 
-        // 添加 effect
-        lgInfo.addEffect(effect);
+            // 添加 effect
+            lgInfo.addEffect(effect);
+        }
     }
     if (lgInfo.build()) {
         console.error('build failed');
@@ -269,13 +362,18 @@ async function buildCustomLayout(currEffectArray: Asset[], lgData: LayoutGraphDa
  */
 export async function afterImport(force?: boolean) {
     const effectList: Asset[] = [];
-    forEach((database: AssetDB) => {
+    // AssetDB registers after asynchronous startup. A cache hit can invert that order
+    // and change descriptor IDs even when every Effect source is identical.
+    const databases: AssetDB[] = [];
+    forEach((db: AssetDB) => { databases.push(db); });
+    databases.sort((a, b) => compareDatabaseNames(a.options.name, b.options.name));
+    for (const database of databases) {
         database.path2asset.forEach((asset) => {
             if (asset.meta.importer === 'effect') {
                 effectList.push(asset);
             }
         });
-    });
+    }
     if (effectList.length) {
         await recompileAllEffects(effectList, force);
         return;
@@ -377,6 +475,9 @@ export async function recompileAllEffects(effectArray: Asset[], force?: boolean)
     // 存在等待刷新的指令或者 effect.bin 不存在时，就重新生成
     if (force || autoGenEffectBinInfo.waitingGenEffectBin || !existsSync(file) || forceRecompileEffects(file)) {
         // 仅编译导入正常的 effect
+        if (isPerfSwitchEnabled('startupTrace')) {
+            console.log('[effect-inputs] ' + JSON.stringify(effectArray.map(a => [a.uuid, a.source, a.imported])));
+        }
         effectArray = effectArray.filter((asset) => asset.imported);
         autoGenEffectBinInfo.waitingGenEffectBin = false;
         autoGenEffectBinInfo.waitingGenEffectBinTimmer && clearTimeout(autoGenEffectBinInfo.waitingGenEffectBinTimmer);

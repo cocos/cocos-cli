@@ -3,6 +3,7 @@ import { register } from '../server';
 import { McpMiddleware } from './mcp.middleware';
 import { serverService } from '../server/server';
 import chalk from 'chalk';
+import { flushPerfCompileCache, registerPerfCompileCacheFlushOnExit } from '../core/base/perf-compile-cache';
 import { importPackModule } from '../core/packs';
 
 export async function startServer(folder: string, port?: number, options: { sceneSessionFile?: string; sceneSessionOrigin?: string; sceneSessionOrigins?: string[] } = {}) {
@@ -23,6 +24,8 @@ export async function startServer(folder: string, port?: number, options: { scen
     const mcpUrl = `${serverService.url}/mcp`;
     const { publishMcpEndpoint } = await import('../core/project-backend/runtime');
     await publishMcpEndpoint(mcpUrl);
+    registerPerfCompileCacheFlushOnExit();
+    flushPerfCompileCache();
     console.log(chalk.green('✓ MCP Server started successfully!'));
     console.log(`${chalk.blueBright(`Server is running on: `)}${chalk.underline.cyan(`${mcpUrl}`)}`);
     console.log(chalk.yellow('Press Ctrl+C to stop the server'));

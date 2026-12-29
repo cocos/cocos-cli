@@ -68,17 +68,14 @@ export function title(title: string) {
   };
 }
 
-export function param(schema: ZodType<any>) {
+export function param(schema: ZodType<any>, publicName?: string) {
   return function (target: any, propertyKey: string | symbol, parameterIndex: number) {
     const proto = target;
     const key = `tool:paramSchemas:${propertyKey.toString()}`;
     const existing: ParamSchema[] = Reflect.getOwnMetadata(key, proto) || [];
     
-    // 尝试获取参数名称
-    const paramTypes = Reflect.getMetadata('design:paramtypes', target, propertyKey);
-    const paramNames = getParameterNames(target[propertyKey]);
-    const paramName = paramNames && paramNames[parameterIndex] ? paramNames[parameterIndex] : `param${parameterIndex}`;
-    
+    // Bundle tools may rename local parameters. An explicit wire name always wins.
+    const paramName = publicName ?? getParameterNames(target[propertyKey])?.[parameterIndex] ?? `param${parameterIndex}`;
     existing.push({ index: parameterIndex, schema, name: paramName });
     Reflect.defineMetadata(key, existing, proto);
   };

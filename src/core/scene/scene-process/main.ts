@@ -1,3 +1,6 @@
+import { EventEmitter } from 'node:events';
+import { installSceneHttpAgent } from './scene-http-agent';
+import { createEditorRequire } from './editor-modules';
 import { SceneReadyChannel } from '../common';
 import { Rpc } from './rpc';
 import { parseCommandLineArgs, resolveSceneAssetBase } from './utils';
@@ -6,6 +9,8 @@ import { join } from 'path';
 import { serviceManager } from './service/service-manager';
 import { installSceneEditorShim } from './editor-shim';
 import { initLocalI18n } from './i18n';
+import { runPrewarmGateWithPreload, waitForPrewarmGate } from '../common/prewarm-gate';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 
 async function startup() {
     // 监听进程退出事件
@@ -46,10 +51,27 @@ async function startup() {
         enableCustomPipeline: false,
         enableOffscreenRendering: true,
         editorMode: true,
+        beforeAssetsGate: process.env.COCOS_SCENE_PREWARM_GATE === '1'
+            ? () => runPrewarmGateWithPreload(
+                waitForPrewarmGate(process),
+                () => import('./service'),
+                isPerfSwitchEnabled('scenePrewarmPreloadServices'),
+            )
+            : undefined,
+        beforeGameRunGate: process.env.COCOS_SCENE_TWO_STAGE_GATE === '1'
+            ? () => {
+                const gatePromise = waitForPrewarmGate(process, 10000, 'scene-process:resume-game-run');
+                process.send?.('scene-process:game-run-gate-waiting');
+                return gatePromise;
+            }
+            : undefined,
         // Keep existing CLI component execution/setter behavior while enabling
         // editor-only probe generation and cubemap rendering inside the engine.
         previewMode: true,
     }, async () => {
+        if (serverURL?.startsWith('http://')) {
+            process.once('exit', installSceneHttpAgent(globalThis.XMLHttpRequest));
+        }
         // 导入 service，处理装饰器，捕获开发的 api
         await import('./service');
         console.log('[Scene] import service');
@@ -57,10 +79,34 @@ async function startup() {
         console.log('[Scene] startup Rpc');
         await initLocalI18n();
 
-        const { Service } = await import('./service/core/decorator');
-        (globalThis.cce as any) = {
-            Script: Service.Script
-        };
+        const { Service, queryRegisteredService } = await import('./service/core/decorator');
+        const cce = { Script: Service.Script };
+        if (isPerfSwitchEnabled('sceneEditorCceGlobalsFix')) {
+            Object.assign(cce, {
+                Engine: { repaintInEditMode: () => Service.Engine.repaintInEditMode() },
+                Node: new EventEmitter(),
+                Camera: {
+                    get _camera() {
+                        // A non-interactive worker may have no editor camera.
+                        return queryRegisteredService<{ getCamera(): unknown }>('Camera')?.getCamera() ?? null;
+                    },
+                },
+            });
+        }
+        Object.assign(globalThis, { cce });
+        if (isPerfSwitchEnabled('sceneEditorStubFix')) {
+            const editorRequire = createEditorRequire(projectPath);
+            const targets = typeof window === 'undefined' ? [globalThis] : [globalThis, window];
+            for (const target of targets) {
+                if (Reflect.get(target, 'require') === undefined) {
+                    Reflect.set(target, 'require', editorRequire);
+                }
+                if (target !== globalThis) {
+                    Reflect.set(target, 'Editor', Reflect.get(globalThis, 'Editor'));
+                    Reflect.set(target, 'cce', cce);
+                }
+            }
+        }
     }, async () => {
         await cc.game.run();
         // 初始化 engine 服务

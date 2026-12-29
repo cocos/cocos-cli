@@ -9,12 +9,13 @@ import { v4 } from 'node-uuid';
 import { ImporterManager, DefaultImporter } from './importer';
 import { Asset, VirtualAsset, AssetActionEnum } from './asset';
 import { absolutePath, isSubPath, compareVersion } from './utils';
-import { MetaManager } from './meta';
+import { MetaManager, isMetaAsyncBatchReadEnabled } from './meta';
 import { InfoManager, SimpleInfo } from './info';
 import { TASK_MAP } from './task';
 import { DependencyManager } from './dependency';
 import { DataManager } from './data';
 import { importAssociatedAssets, map } from './manager';
+import { registerFsDirEntryCacheRoot } from './filesystem';
 
 import { ParallelQueue } from 'workflow-extra';
 import fg from 'fast-glob';
@@ -122,6 +123,29 @@ export interface AssetDBOptions {
 
     // 导入并发数，默认为 5
     importConcurrency?: number;
+}
+
+export const ASSET_DB_ASYNC_STAT_DEFAULT = true;
+const ASSET_DB_ASYNC_STAT_KEY = 'COCOS_PERF_ASSET_DB_ASYNC_STAT';
+const ASSET_DB_ASYNC_STAT_FALSY = ['0', 'false', 'off', 'no'];
+
+export function isAssetDbAsyncStatEnabled(): boolean {
+    const raw = process.env[ASSET_DB_ASYNC_STAT_KEY];
+    if (raw === undefined || raw === '') {
+        return ASSET_DB_ASYNC_STAT_DEFAULT;
+    }
+    return !ASSET_DB_ASYNC_STAT_FALSY.includes(raw.trim().toLowerCase());
+}
+
+export const META_IO_OVERLAP_DEFAULT = false;
+const META_IO_OVERLAP_KEY = 'COCOS_PERF_META_IO_OVERLAP';
+
+export function isMetaIoOverlapEnabled(): boolean {
+    const raw = process.env[META_IO_OVERLAP_KEY];
+    if (raw === undefined || raw === '') {
+        return META_IO_OVERLAP_DEFAULT;
+    }
+    return !ASSET_DB_ASYNC_STAT_FALSY.includes(raw.trim().toLowerCase());
 }
 
 const deprecatedFlag = false;
@@ -247,6 +271,10 @@ export class AssetDB extends EventEmitter {
         }
 
         this.options = options;
+        registerFsDirEntryCacheRoot(options.library);
+        if (options.temp) {
+            registerFsDirEntryCacheRoot(options.temp);
+        }
 
         // 启动数据库内置的各个管理器管理器
         this.taskManager = new ParallelQueue(async (asset) => {
@@ -269,6 +297,9 @@ export class AssetDB extends EventEmitter {
                 return false;
             }
 
+            // Both local and distributed imports reset action to none. The
+            // placeholder may have reached disk while the worker was busy.
+            let persistResult = asset.action !== AssetActionEnum.none;
             switch (asset.action) {
                 case AssetActionEnum.add: {
                     this.dataManager.empty(asset);
@@ -277,7 +308,7 @@ export class AssetDB extends EventEmitter {
                     }
 
                     if (asset instanceof Asset) {
-                        const assetStats = statSync(asset.source);
+                        const assetStats = isAssetDbAsyncStatEnabled() ? await stat(asset.source) : statSync(asset.source);
                         this.infoManager.add(asset.source, assetStats.mtimeMs, asset.uuid);
                     }
                     importAssociatedAssets(this, asset);
@@ -292,7 +323,7 @@ export class AssetDB extends EventEmitter {
                     }
 
                     if (asset instanceof Asset) {
-                        const assetStats = statSync(asset.source);
+                        const assetStats = isAssetDbAsyncStatEnabled() ? await stat(asset.source) : statSync(asset.source);
                         this.infoManager.add(asset.source, assetStats.mtimeMs, asset.uuid);
                     }
                     importAssociatedAssets(this, asset);
@@ -315,13 +346,14 @@ export class AssetDB extends EventEmitter {
                 }
                 case AssetActionEnum.none: {
                     if (await TASK_MAP.import.exec(this, asset, importer, false)) {
+                        persistResult = true;
                         await asset.save();
                     }
                     break;
                 }
             }
             asset.init = true;
-            if (asset.action !== AssetActionEnum.none) {
+            if (persistResult) {
                 this.dataManager.save();
             }
             asset.action = AssetActionEnum.none;
@@ -382,7 +414,7 @@ export class AssetDB extends EventEmitter {
 
         this.console.debug(`start asset-db(${this.options.name}) with asset: ${num}`);
 
-        return new Promise((resolve) => {
+        return new Promise((resolve, reject) => {
             const step = () => {
                 setTimeout(async () => {
                     if (!this.taskManager.busy()) {
@@ -394,8 +426,16 @@ export class AssetDB extends EventEmitter {
                                 this.console.error(error);
                             }
                         }
-                        await this.save();
-                        return resolve(num);
+                        try {
+                            // The startup snapshot must be usable by a second
+                            // process as soon as start resolves, even before stop.
+                            this.dataManager.flushPending();
+                            await this.save();
+                            return resolve(num);
+                        } catch (error) {
+                            reject(error);
+                            return;
+                        }
                     }
                     this.taskManager.waitQueue().then(() => {
                         step();
@@ -606,7 +646,7 @@ export class AssetDB extends EventEmitter {
 
         // 强制重新触发查找 importer 的动作
         if (asset instanceof Asset) {
-            this.metaManager.read(asset.source + '.meta');
+            await this.metaManager.readForReimport(asset.source + '.meta');
             const oldImporter = asset.meta.importer;
             asset.meta.importer = '*';
             const importer = await this.importerManager.find(asset);
@@ -929,6 +969,80 @@ export class AssetDB extends EventEmitter {
                 this.infoManager.remove(metaFile);
             }
         }
+        const useAsyncStat = isAssetDbAsyncStatEnabled() && addFiles.length > 0;
+        type PreStatEntry = { ok: true; stat: Stats } | { ok: false; error: unknown };
+        const preStatMap = new Map<string, PreStatEntry>();
+        const readPreStat = (p: string): Stats => {
+            const entry = preStatMap.get(p);
+            if (!entry) {
+                return statSync(p);
+            }
+            if (!entry.ok) {
+                // MetaManager.get() can create a missing sidecar between prefetch and use.
+                // Read its actual mtime now, still failing if the file is absent.
+                if (p.endsWith('.meta') && (entry.error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                    return statSync(p);
+                }
+                throw entry.error;
+            }
+            return entry.stat;
+        };
+        const runStatPrefetch = async (): Promise<void> => {
+            // 批量并发 stat 预取源文件与 .meta 的 mtime，消除下方循环内 statSync 串行阻塞主线程；
+            // 结果在原读取点同步消费，缺失的 .meta 可能刚被创建，其他失败沿用原错误
+            const statPaths: string[] = [];
+            const statSeen = new Set<string>();
+            for (const file of addFiles) {
+                for (const p of [file, file + '.meta']) {
+                    if (!statSeen.has(p)) {
+                        statSeen.add(p);
+                        statPaths.push(p);
+                    }
+                }
+            }
+            let cursor = 0;
+            const workerCount = Math.max(1, Math.min(64, statPaths.length));
+            const workers: Promise<void>[] = [];
+            for (let w = 0; w < workerCount; w++) {
+                workers.push((async () => {
+                    while (true) {
+                        const i = cursor++;
+                        if (i >= statPaths.length) {
+                            return;
+                        }
+                        const p = statPaths[i];
+                        try {
+                            const st = await stat(p);
+                            preStatMap.set(p, { ok: true, stat: st as Stats });
+                        } catch (error) {
+                            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+                                console.debug(`[asset-db-async-stat] prefetched stat failed on ${p}:`, (error as Error)?.message || String(error));
+                            }
+                            preStatMap.set(p, { ok: false, error });
+                        }
+                    }
+                })());
+            }
+            await Promise.all(workers);
+        };
+
+        if (isMetaIoOverlapEnabled() && addFiles.length > 0) {
+            // .meta 内容预读与 mtime stat 预取互不读写共享缓存，重叠并行加深 libuv I/O 在途队列以压缩主进程 I/O 等待；
+            // 消费循环仍在两者全部完成后开始，读到的 path2meta 与 preStatMap 与原串行顺序一致
+            const prefetchP = isMetaAsyncBatchReadEnabled()
+                ? this.metaManager.prefetch(addFiles.map((file) => file + '.meta'), 32)
+                : Promise.resolve({ readCount: 0, failedCount: 0 });
+            const statP = useAsyncStat ? runStatPrefetch() : Promise.resolve();
+            await Promise.all([prefetchP, statP]);
+        } else {
+            if (isMetaAsyncBatchReadEnabled() && addFiles.length > 0) {
+                // 线程池并发预读并填充内存缓存，消除下方逐文件 get 内的主线程串行同步 open 阻塞；未命中项走原 get 回退
+                await this.metaManager.prefetch(addFiles.map((file) => file + '.meta'), 16);
+            }
+            if (useAsyncStat) {
+                await runStatPrefetch();
+            }
+        }
         for (const file of addFiles) {
             // 获取 meta，没有的话直接生成
             const metaFile = file + '.meta';
@@ -970,11 +1084,11 @@ export class AssetDB extends EventEmitter {
             }
             // 启动数据库，还原以前的资源
             else if (this.flag.starting) {
-                const fileStat = statSync(file);
+                const fileStat = useAsyncStat ? readPreStat(file) : statSync(file);
                 const asset = new Asset(file, metaInfo.json, this);
 
                 if (this.infoManager.compare(file, fileStat.mtimeMs)) {
-                    const metaStat = statSync(metaFile);
+                    const metaStat = useAsyncStat ? readPreStat(metaFile) : statSync(metaFile);
                     if (this.infoManager.compare(metaFile, metaStat.mtimeMs)) {
                         if (this.dataManager.has(asset)) {
                             asset.action = AssetActionEnum.none;
@@ -1017,7 +1131,7 @@ export class AssetDB extends EventEmitter {
                     this._replaceUUID(asset, oAsset);
                     await asset.save();
                 }
-                const metaStat = statSync(metaFile);
+                const metaStat = useAsyncStat ? readPreStat(metaFile) : statSync(metaFile);
 
                 // 如果 metaFile 的缓存不存在，则添加进缓存
                 if (!this.infoManager.get(metaFile)) {

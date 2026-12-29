@@ -7,6 +7,7 @@ const mockGetDependList = jest.fn();
 const mockRemoveNull = jest.fn();
 
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     Asset: class {},
 }));
 

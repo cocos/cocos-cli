@@ -1,3 +1,4 @@
+import { modelEnd, modelStart } from './utils/model-profile';
 import { Asset, queryPath, queryUrl, queryUUID } from '@cocos/asset-db';
 import { AssertionError } from 'assert';
 import * as fs from 'fs-extra';
@@ -21,7 +22,7 @@ import { convertsEncodedSeparatorsInURI } from './utils/uri-utils';
 import { AnimationClip, MeshRenderer, Node } from 'cc';
 
 import { resolveGlTfImagePath } from './utils/resolve-glTF-image-path';
-import { serializeForLibrary } from './utils/serialize-library';
+import { serializeForLibraryAsync } from './utils/serialize-library';
 import { getOriginalAnimationLibraryPath } from './gltf/original-animation';
 import { isAbsolute, relative, sep } from 'path';
 
@@ -716,15 +717,21 @@ async function saveOriginalAnimations(asset: Asset, glTFConverter: GltfConverter
     }
     await Promise.all(
         glTFAnimations.map(async (_: any, iAnimation: any) => {
+            const animationStart = modelStart();
             const animation = glTFConverter.createAnimation(iAnimation);
+            modelEnd(animationStart, 'animation', asset.source);
             // if (compress) {
             //     compressAnimationClip(animation);
             // }
-            const { data, extension } = serializeForLibrary(animation);
+            const serializeStart = modelStart();
+            const { data, extension } = await serializeForLibraryAsync(animation);
+            modelEnd(serializeStart, 'animationSerialize', asset.source);
             const libraryPath = getOriginalAnimationLibraryPath(iAnimation);
 
+            const writeStart = modelStart();
             // @ts-expect-error
             await asset.saveToLibrary(libraryPath, data);
+            modelEnd(writeStart, 'animationWrite', asset.source);
 
             const depends = getDependUUIDList(data);
             asset.setData('depends', depends);

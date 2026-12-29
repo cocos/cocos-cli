@@ -1,0 +1,20 @@
+diff --git a/node_modules/@cocos/ccbuild/node_modules/rollup/dist/native.js b/node_modules/@cocos/ccbuild/node_modules/rollup/dist/native.js
+--- a/node_modules/@cocos/ccbuild/node_modules/rollup/dist/native.js
++++ b/node_modules/@cocos/ccbuild/node_modules/rollup/dist/native.js
+@@ -1,6 +1,7 @@
+ const { existsSync } = require('node:fs');
+ const path = require('node:path');
+ const { platform, arch, report } = require('node:process');
++const { type: osType } = require('node:os');
+ 
+ const isMusl = () => {
+ 	try {
+@@ -12,7 +13,7 @@
+ 
+ const isMingw32 = () => {
+ 	try {
+-		return report.getReport().header.osName.startsWith('MINGW32_NT');
++		return osType().startsWith('MINGW32_NT');
+ 	} catch {
+ 		return false;
+ 	}

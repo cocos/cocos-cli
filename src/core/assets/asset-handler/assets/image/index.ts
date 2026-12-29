@@ -1,8 +1,10 @@
 import { Asset } from '@cocos/asset-db';
 import { existsSync, readFile } from 'fs-extra';
 import { checkSize } from '../erp-texture-cube';
-import { convertTGA, convertPSD, convertTIFF, convertHDROrEXR, convertHDR } from './image-mics';
+import { type ConvertedTga, convertTGA, convertPSD, convertTIFF, convertHDROrEXR, convertHDR } from './image-mics';
 import Sharp from 'sharp';
+import { isPerfSwitchEnabled } from '../../../../base/perf-switches';
+import { imageStageTimer } from '../utils/image-stage';
 import { ImageAssetUserData } from '../../../@types/userDatas';
 
 import { join } from 'path';
@@ -54,6 +56,8 @@ export const ImageHandler: AssetHandler = {
          * @param asset
          */
         async import(asset: Asset) {
+            const tick = imageStageTimer(asset.uuid);
+            let tga: ConvertedTga | undefined;
             let extName = asset.extname.toLocaleLowerCase();
             // If it's a string, is a path to the image file.
             // Else it's the image data buffer.
@@ -114,13 +118,16 @@ export const ImageHandler: AssetHandler = {
                     userData.alpha = utils.Path.resolveToUrl(alphaFile, 'project');
                 }
             } else if (extName === '.tga') {
-                const converted = await convertTGA(await readFile(asset.source));
+                const bytes = await readFile(asset.source);
+                tick?.('tga-read');
+                const converted = await convertTGA(bytes, !userData.flipVertical && isPerfSwitchEnabled('imageDecodeReuse'), tick);
                 if (converted instanceof Error || !converted) {
                     console.error('Failed to convert tga image.');
                     return false;
                 }
                 extName = converted.extName;
                 imageDataBufferOrimagePath = converted.data;
+                if (converted.rgba) tga = converted;
             } else if (extName === '.psd') {
                 const converted = await convertPSD(await readFile(asset.source));
                 extName = converted.extName;
@@ -138,10 +145,15 @@ export const ImageHandler: AssetHandler = {
             if (userData.fixAlphaTransparencyArtifacts === undefined) {
                 userData.fixAlphaTransparencyArtifacts = isCapableToFixAlphaTransparencyArtifacts(asset, userData.type, asset.extname);
             }
-            imageDataBufferOrimagePath = await handleImageUserData(asset, imageDataBufferOrimagePath, extName);
+            tick?.('source-conversion');
+            imageDataBufferOrimagePath = await handleImageUserData(asset, imageDataBufferOrimagePath, extName, tick, tga);
+            tga = undefined;
+            tick?.('image-user-data');
 
             await saveImageAsset(asset, imageDataBufferOrimagePath, extName, asset.basename);
+            tick?.('image-write');
             await importWithType(asset, userData.type, asset.basename, asset.extname);
+            tick?.('image-subassets');
             if (userData.sign) {
                 await asset.createSubAsset('sign', 'sign-image', {
                     displayName: 'sign',

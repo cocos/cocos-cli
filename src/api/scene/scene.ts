@@ -76,7 +76,7 @@ export class SceneApi {
     @title('Open scene/prefab') // 打开场景/预制体
     @description('Open specified scene/prefab asset.') // 打开指定场景/预制体资源。
     @result(SchemaOpenResult)
-    async open(@param(SchemaOpenOptions) options: TOpenOptions): Promise<CommonResultType<TOpenResult>> {
+    async open(@param(SchemaOpenOptions, 'options') options: TOpenOptions): Promise<CommonResultType<TOpenResult>> {
         try {
             const data = await Scene.open({ urlOrUUID: options.dbURLOrUUID, includeChildren: options.includeChildren, includeComponents: options.includeComponents });
             return {

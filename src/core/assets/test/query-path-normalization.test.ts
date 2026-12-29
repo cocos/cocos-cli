@@ -7,6 +7,7 @@ const mockQueryUrl = jest.fn();
 const mockAssetDBMap: Record<string, any> = {};
 
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     queryUUID: (...args: any[]) => mockQueryUUID(...args),
     queryAsset: (...args: any[]) => mockQueryAsset(...args),
     VirtualAsset: class {},

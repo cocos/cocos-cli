@@ -1,5 +1,6 @@
 import { join } from 'path';
 import { fork } from 'child_process';
+import { resolveStandaloneScriptPath } from '../base/standalone-script-path';
 import { GlobalPaths } from '../../global';
 
 /**
@@ -27,7 +28,7 @@ export async function startCompileEngineProcess(force: boolean = false, enginePa
         }
 
         console.log(`🚀 启动引擎编译子进程...`);
-        const worker = fork(workerPath, [], {
+        const worker = fork(resolveStandaloneScriptPath(workerPath), [], {
             stdio: 'inherit',
             execArgv,
         });

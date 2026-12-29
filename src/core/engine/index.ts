@@ -5,17 +5,20 @@ import { existsSync, readdirSync, statSync } from 'fs';
 import { EngineInfo } from './@types/public';
 import type { IEngineConfig, IEngineProjectConfig, IInitEngineInfo, IJointTextureLayoutPreviewResult } from './@types/config';
 import type { CategoryDetail, IFeatureItem, IModuleConfig, IModuleItem, ModuleRenderConfig } from './@types/modules';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { GlobalPaths } from '../../global';
 import { selectEnginePath } from './selection';
 import { cloneDeep, mergeWith } from 'lodash';
-import { configurationRegistry, IBaseConfiguration } from '../configuration';
+import { configurationManager, configurationRegistry, IBaseConfiguration } from '../configuration';
+import { isPerfSwitchEnabled } from '../base/perf-switches';
+import { normalizeLegacyModuleList, resolveLegacyEngineModuleSettings, type LegacyEngineModuleSettings } from './module-selection-normalize';
 import { getEngineAssetSource } from './asset-source';
 import { getEngineDynamicConfigDefaults, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
 import { translateEngineDisplayText } from './i18n';
 import { createEngineMetadataNodes } from './metadata';
 import i18n from '../base/i18n';
 import {
+    applyPreviewPipelineOverride,
     CUSTOM_PIPELINE_MODULE,
     CUSTOM_PIPELINE_NAME_KEY,
     DEFAULT_CUSTOM_PIPELINE_NAME,
@@ -96,6 +99,8 @@ class EngineManager implements IEngine {
     private _defaultConfig: IEngineConfig = this.createFallbackDefaultConfig();
     private _config: IEngineConfig = cloneDeep(this._defaultConfig);
     private _configInstance!: IBaseConfiguration;
+    private _renderFeatures: Record<string, unknown> = {};
+    private _legacyEngineModules: LegacyEngineModuleSettings = {};
 
     private get defaultConfig(): IEngineConfig {
         return cloneDeep(this._defaultConfig);
@@ -310,9 +315,12 @@ class EngineManager implements IEngine {
 
     private initModuleConfigCache(engineRoot: string) {
         try {
-            this.initRenderConfig2ModuleConfigCache(getEngineRenderConfig(engineRoot));
+            const renderConfig = getEngineRenderConfig(engineRoot);
+            this._renderFeatures = { ...renderConfig.features };
+            this.initRenderConfig2ModuleConfigCache(renderConfig);
         } catch (error) {
             // A missing or malformed custom-engine config must not leave a partially derived cache behind.
+            this._renderFeatures = {};
             this.moduleConfigCache = this.createModuleConfigCache();
             console.warn('[Engine] Failed to initialize engine module configuration from engine source.', error);
         }
@@ -435,6 +443,20 @@ class EngineManager implements IEngine {
             }),
         });
         this._configInstance = configInstance;
+        this._legacyEngineModules = {};
+        if (isPerfSwitchEnabled('legacyModulesIncludeConfigFix')) {
+            try {
+                const configPath = await configurationManager.getConfigPath();
+                const legacyEngineJsonPath = join(dirname(configPath), 'v2', 'packages', 'engine.json');
+                if (existsSync(legacyEngineJsonPath)) {
+                    const raw = JSON.parse(await fse.readFile(legacyEngineJsonPath, 'utf8')) as unknown;
+                    this._legacyEngineModules = resolveLegacyEngineModuleSettings(raw, this._renderFeatures);
+                }
+            } catch (error) {
+                console.warn('[Engine] Failed to read legacy settings/v2/packages/engine.json modules config:', error);
+                this._legacyEngineModules = {};
+            }
+        }
         const syncConfig = () => {
             const projectConfig = configInstance.getAll() || {};
             const mergedConfig = mergeWith(
@@ -454,6 +476,16 @@ class EngineManager implements IEngine {
                 }
                 if (!Object.prototype.hasOwnProperty.call(projectConfig, 'noDeprecatedFeatures')) {
                     mergedConfig.noDeprecatedFeatures = moduleConfig.noDeprecatedFeatures;
+                }
+            }
+            if (isPerfSwitchEnabled('legacyModulesIncludeConfigFix')) {
+                const hasProjectInclude = Object.prototype.hasOwnProperty.call(projectConfig, 'includeModules');
+                const hasSelectedInclude = !!(moduleConfig && Array.isArray(moduleConfig.includeModules) && moduleConfig.includeModules.length);
+                if (!hasProjectInclude && !hasSelectedInclude && this._legacyEngineModules.includeModules?.length) {
+                    mergedConfig.includeModules = [...this._legacyEngineModules.includeModules];
+                }
+                if (!Object.prototype.hasOwnProperty.call(projectConfig, 'flags') && this._legacyEngineModules.flags) {
+                    mergedConfig.flags = { ...(mergedConfig.flags || {}), ...this._legacyEngineModules.flags };
                 }
             }
             mergedConfig.macroConfig = ensureCustomPipelineMacroConfig(mergedConfig.macroConfig);
@@ -509,33 +541,39 @@ class EngineManager implements IEngine {
         checkEngineCompatibility(selection, GlobalPaths.workspace, 'runtime');
         const { default: preload } = await import('cc/preload');
         await this.importEditorExtensions();
-        await preload({
-            editorMode: info.editorMode ?? false,
-            previewMode: info.previewMode ?? false,
-            engineRoot: this._info.typescript.path,
-            engineDev: join(this._info.typescript.path, 'bin', '.cache', 'dev-cli'),
-            writablePath: info.writablePath,
-            validateEngine: (engine: unknown) => assertRuntimeInterfaces(engine, selection, GlobalPaths.workspace),
-            requiredModules: [
-                'cc',
-                'cc/editor/populate-internal-constants',
-                'cc/editor/serialization',
-                'cc/editor/new-gen-anim',
-                'cc/editor/embedded-player',
-                'cc/editor/reflection-probe',
-                'cc/editor/lod-group-utils',
-                'cc/editor/material',
-                'cc/editor/2d-misc',
-                'cc/editor/offline-mappings',
-                'cc/editor/custom-pipeline',
-                'cc/editor/animation-clip-migration',
-                'cc/editor/exotic-animation',
-                'cc/editor/color-utils',
-            ]
-        }).catch((error: unknown) => {
-            if (error instanceof Error && error.message.startsWith('[Engine compatibility]')) throw error;
-            throw compatibilityError(selection, readPolicy(GlobalPaths.workspace), `Engine preload failed: ${error instanceof Error ? error.message : String(error)}`);
-        });
+        const { installEngineBundleCodeCacheHook } = require('../base/engine-bundle-code-cache') as typeof import('../base/engine-bundle-code-cache');
+        const restoreCodeCacheHook = installEngineBundleCodeCacheHook();
+        try {
+            await preload({
+                editorMode: info.editorMode ?? false,
+                previewMode: info.previewMode ?? false,
+                engineRoot: this._info.typescript.path,
+                engineDev: join(this._info.typescript.path, 'bin', '.cache', 'dev-cli'),
+                writablePath: info.writablePath,
+                validateEngine: (engine: unknown) => assertRuntimeInterfaces(engine, selection, GlobalPaths.workspace),
+                requiredModules: [
+                    'cc',
+                    'cc/editor/populate-internal-constants',
+                    'cc/editor/serialization',
+                    'cc/editor/new-gen-anim',
+                    'cc/editor/embedded-player',
+                    'cc/editor/reflection-probe',
+                    'cc/editor/lod-group-utils',
+                    'cc/editor/material',
+                    'cc/editor/2d-misc',
+                    'cc/editor/offline-mappings',
+                    'cc/editor/custom-pipeline',
+                    'cc/editor/animation-clip-migration',
+                    'cc/editor/exotic-animation',
+                    'cc/editor/color-utils',
+                ]
+            }).catch((error: unknown) => {
+                if (error instanceof Error && error.message.startsWith('[Engine compatibility]')) throw error;
+                throw compatibilityError(selection, readPolicy(GlobalPaths.workspace), `Engine preload failed: ${error instanceof Error ? error.message : String(error)}`);
+            });
+        } finally {
+            restoreCodeCacheHook();
+        }
         await this.initEditorExtensions();
 
         const offscreenRendering = info.enableOffscreenRendering
@@ -546,6 +584,9 @@ class EngineManager implements IEngine {
         const { physicsConfig, macroConfig, customLayers, sortingLayers, highQuality, renderPipeline, customPipeline, customJointTextureLayouts } = this.getConfig();
         const enableCustomPipeline = info.enableCustomPipeline ?? customPipeline;
         const bundles = getEngineAssetSource().queryBundleNames();
+        if (info.beforeAssetsGate) {
+            await info.beforeAssetsGate();
+        }
         const builtinAssets = info.serverURL && await this.queryInternalAssetList(this.getInfo().typescript.path);
         const resolvedCustomJointTextureLayouts = await resolveCustomJointTextureLayouts(customJointTextureLayouts);
         const defaultConfig = {
@@ -599,6 +640,9 @@ class EngineManager implements IEngine {
             await onBeforeGameInit();
         }
         await cc.game.init(defaultConfig);
+        if (info.beforeGameRunGate) {
+            await info.beforeGameRunGate();
+        }
         if (onAfterGameInit) {
             await onAfterGameInit();
         }
@@ -630,12 +674,12 @@ class EngineManager implements IEngine {
         const bundles = getEngineAssetSource().queryBundleNames();
         const builtinAssets = serverURL && await this.queryInternalAssetList(this.getInfo().typescript.path);
         const resolvedCustomJointTextureLayouts = await resolveCustomJointTextureLayouts(customJointTextureLayouts);
-        return {
+        const result = {
             debugMode: cc.debug.DebugMode.WARN,
             overrideSettings: {
                 engine: {
                     builtinAssets: builtinAssets || [],
-                    macros: macroConfig,
+                    macros: { ...macroConfig },
                     sortingLayers,
                     customLayers: customLayers.map((layer: any) => {
                         const index = layerMask.findIndex((num) => { return layer.value === num; });
@@ -677,6 +721,11 @@ class EngineManager implements IEngine {
             },
             exactFitScreen: true,
         };
+        applyPreviewPipelineOverride(result.overrideSettings);
+        if (result.overrideSettings.rendering.customPipeline && !result.overrideSettings.rendering.effectSettingsPath) {
+            result.overrideSettings.rendering.effectSettingsPath = `${serverURL}/scripting/engine/effect-settings`;
+        }
+        return result;
     }
 
     getModules(): string[] {
@@ -705,15 +754,18 @@ class EngineManager implements IEngine {
 
     /** 按引擎声明的环境限制筛选模块，并返回回退映射供构建流程提示用户。 */
     async filterEngineModules(includeModules: string[], env: StatsQuery.ConstantManager.ConstantOptions) {
+        const sourceModules = isPerfSwitchEnabled('legacyModulesIncludeConfigFix')
+            ? normalizeLegacyModuleList(includeModules, undefined, this._renderFeatures)
+            : includeModules;
         const limits = this.moduleConfigCache.envLimitModule;
         if (!Object.keys(limits).length) {
             // 没有环境限制时无需加载编译器，返回去重副本以保护调用方的模块数组。
-            return { includeModules: Array.from(new Set(includeModules)), moduleToFallBack: {} as Record<string, string> };
+            return { includeModules: Array.from(new Set(sourceModules)), moduleToFallBack: {} as Record<string, string> };
         }
         // 使用当前引擎的常量定义解析环境，避免自行推断平台能力而偏离引擎编译结果。
         const { StatsQuery } = await import('@cocos/ccbuild');
         const query = await StatsQuery.create(this._info.typescript.path);
-        return filterModulesByEnvironment(includeModules, limits, query.constantManager.genCCEnvConstants(env));
+        return filterModulesByEnvironment(sourceModules, limits, query.constantManager.genCCEnvConstants(env));
     }
 
     queryRenderConfig(): ModuleRenderConfig {
@@ -767,7 +819,7 @@ export { Engine };
  * @param projectPath
  * @param serverURL
  */
-export async function initEngine(enginePath: string, projectPath: string, serverURL?: string) {
+export async function initEngine(enginePath: string, projectPath: string, serverURL?: string, options?: { readOnly?: boolean }) {
     await Engine.init(enginePath);
     // 这里 importBase 与 nativeBase 用服务器是为了让服务器转换资源真实存放的路径
     await Engine.initEngine({
@@ -777,8 +829,12 @@ export async function initEngine(enginePath: string, projectPath: string, server
         writablePath: join(projectPath, 'temp'),
     });
     const { getEngineSelection } = require('../../global');
-    const { recordInitialization } = require('../../../workflow/engine-diagnostics');
     const selection = getEngineSelection();
+    if (options?.readOnly) {
+        console.log(`[Engine SDK] CLI readonly worker init; Engine ${selection.version}; path=${selection.path}; revision=${selection.revision ?? 'unrecorded'}`);
+        return;
+    }
+    const { recordInitialization } = require('../../../workflow/engine-diagnostics');
     const record = recordInitialization(GlobalPaths.workspace, projectPath, selection);
     console.log(`[Engine SDK] CLI ${record.cli.version}; Engine ${selection.version}; path=${selection.path}; revision=${selection.revision ?? 'unrecorded'}`);
 }

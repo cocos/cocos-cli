@@ -13,7 +13,12 @@ import Utils from '../../base/utils';
 import assetManager from '../../assets/manager/asset';
 import { Engine } from '../../engine';
 import type { IEngineProjectConfig } from '../../engine/@types/config';
-import { normalizeIncludeModulesWithGraphics } from '../../engine/graphics-config';
+import {
+    CUSTOM_PIPELINE_NAME_KEY,
+    DEFAULT_CUSTOM_PIPELINE_NAME,
+    normalizeIncludeModulesWithGraphics,
+} from '../../engine/graphics-config';
+import { isPerfSwitchEnabled, PERF_SWITCH_DEFINITIONS } from '../../base/perf-switches';
 import builderConfig from './builder-config';
 import { cloneConfigValue } from './utils';
 import { validatorManager } from './validator-manager';
@@ -455,6 +460,40 @@ export async function fillIncludeModulesFromProjectConfig(
     }
 }
 
+/**
+ * 正式构建的自定义管线兜底：3.x 工程常配置 CUSTOM_PIPELINE_NAME="Deferred"，而 4.0 自定义管线框架
+ * 没有名为 "Deferred" 的内置 builder（会命中工程旧 extensions/pipeline 并每帧调用已删除的 ppl.addRasterPass）。
+ * 克隆 macroConfig 回退为 "Builtin" 并补齐 custom-pipeline-builtin-scripts，不修改原 macroConfig 对象引用。
+ */
+export function applyBuildCustomPipelineFallback(options: {
+    macroConfig?: Record<string, string | number | boolean>;
+    includeModules?: string[];
+    customPipeline?: boolean;
+}): boolean {
+    if (!isPerfSwitchEnabled('buildCustomPipelineFallback')) {
+        return false;
+    }
+    const macroConfig = options.macroConfig;
+    if (!macroConfig || macroConfig[CUSTOM_PIPELINE_NAME_KEY] !== 'Deferred') {
+        return false;
+    }
+    options.macroConfig = {
+        ...macroConfig,
+        [CUSTOM_PIPELINE_NAME_KEY]: DEFAULT_CUSTOM_PIPELINE_NAME,
+    };
+    if (options.customPipeline !== false && Array.isArray(options.includeModules)
+        && options.includeModules.includes('custom-pipeline')
+        && !options.includeModules.includes('custom-pipeline-builtin-scripts')) {
+        options.includeModules = [...options.includeModules, 'custom-pipeline-builtin-scripts'];
+    }
+    console.warn(
+        `[builder] Build custom pipeline "Deferred" changed to "${DEFAULT_CUSTOM_PIPELINE_NAME}" ` +
+        '(engine 4.0 has no built-in custom-pipeline builder named "Deferred"; legacy 3.x pipeline scripts calling removed APIs such as ppl.addRasterPass throw every frame). ' +
+        `Set ${PERF_SWITCH_DEFINITIONS.buildCustomPipelineFallback.key}=0 to disable.`,
+    );
+    return true;
+}
+
 export async function checkProjectSetting(options: IInternalBuildOptions | IInternalBundleBuildOptions) {
     options.engineInfo = options.engineInfo || cloneConfigValue(Engine.getInfo());
 
@@ -544,6 +583,7 @@ export async function checkProjectSetting(options: IInternalBuildOptions | IInte
 
     // 最终模块列表决定管线状态，不能用旧的 true 把已关闭的自定义管线重新启用。
     options.customPipeline = options.includeModules.includes('custom-pipeline');
+    applyBuildCustomPipelineFallback(options);
 
     if (!options.splashScreen) {
         options.splashScreen = cloneConfigValue(engineConfig.splashScreen);

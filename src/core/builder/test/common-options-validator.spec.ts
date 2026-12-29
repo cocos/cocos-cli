@@ -366,6 +366,77 @@ describe('common-options-validator', () => {
             expect(options.includeModules).toEqual(['base', 'physics-physx', 'webview']);
         });
     });
+
+    describe('applyBuildCustomPipelineFallback', () => {
+        const SWITCH_KEY = 'COCOS_PERF_BUILD_CUSTOM_PIPELINE_FALLBACK';
+        const savedEnv = process.env[SWITCH_KEY];
+
+        afterEach(() => {
+            if (savedEnv === undefined) {
+                delete process.env[SWITCH_KEY];
+            } else {
+                process.env[SWITCH_KEY] = savedEnv;
+            }
+        });
+
+        it('changes Deferred macroConfig to Builtin on a clone and adds custom-pipeline-builtin-scripts when enabled', async () => {
+            delete process.env[SWITCH_KEY];
+            const { refreshPerfSwitchCache } = await import('../../base/perf-switches');
+            refreshPerfSwitchCache();
+            const { applyBuildCustomPipelineFallback } = await import('../share/common-options-validator');
+            const originalMacro = { CUSTOM_PIPELINE_NAME: 'Deferred', ENABLE_WEBGL_ANTIALIAS: false };
+            const options = { macroConfig: originalMacro, includeModules: ['base', 'custom-pipeline'], customPipeline: true };
+            try {
+                expect(applyBuildCustomPipelineFallback(options)).toBe(true);
+                expect(options.macroConfig).not.toBe(originalMacro);
+                expect(options.macroConfig).toEqual({ CUSTOM_PIPELINE_NAME: 'Builtin', ENABLE_WEBGL_ANTIALIAS: false });
+                expect(originalMacro.CUSTOM_PIPELINE_NAME).toBe('Deferred');
+                expect(options.includeModules).toEqual(['base', 'custom-pipeline', 'custom-pipeline-builtin-scripts']);
+            } finally {
+                refreshPerfSwitchCache();
+            }
+        });
+
+        it('is a no-op for non-Deferred pipelines or when switch is off', async () => {
+            const { refreshPerfSwitchCache } = await import('../../base/perf-switches');
+            const { applyBuildCustomPipelineFallback } = await import('../share/common-options-validator');
+            try {
+                process.env[SWITCH_KEY] = 'off';
+                refreshPerfSwitchCache();
+                const offOptions = { macroConfig: { CUSTOM_PIPELINE_NAME: 'Deferred' }, includeModules: ['custom-pipeline'] };
+                expect(applyBuildCustomPipelineFallback(offOptions)).toBe(false);
+                expect(offOptions.macroConfig.CUSTOM_PIPELINE_NAME).toBe('Deferred');
+
+                process.env[SWITCH_KEY] = '1';
+                refreshPerfSwitchCache();
+                const builtinOptions = { macroConfig: { CUSTOM_PIPELINE_NAME: 'Builtin' }, includeModules: ['custom-pipeline'] };
+                expect(applyBuildCustomPipelineFallback(builtinOptions)).toBe(false);
+                expect(builtinOptions.macroConfig.CUSTOM_PIPELINE_NAME).toBe('Builtin');
+            } finally {
+                refreshPerfSwitchCache();
+            }
+        });
+
+        it('checkProjectSetting applies formal build pipeline fallback end-to-end when enabled', async () => {
+            const { refreshPerfSwitchCache } = await import('../../base/perf-switches');
+            process.env[SWITCH_KEY] = '1';
+            refreshPerfSwitchCache();
+            mockGetConfig.mockReturnValue(createEngineConfig({
+                macroConfig: { CUSTOM_PIPELINE_NAME: 'Deferred' },
+                includeModules: ['base', 'custom-pipeline'],
+            }));
+            try {
+                const { checkProjectSetting } = await import('../share/common-options-validator');
+                const options = {} as any;
+                await checkProjectSetting(options);
+                expect(options.macroConfig.CUSTOM_PIPELINE_NAME).toBe('Builtin');
+                expect(options.customPipeline).toBe(true);
+                expect(options.includeModules).toEqual(expect.arrayContaining(['custom-pipeline', 'custom-pipeline-builtin-scripts']));
+            } finally {
+                refreshPerfSwitchCache();
+            }
+        });
+    });
 });
 
 

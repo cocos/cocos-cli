@@ -17,6 +17,7 @@ export const sceneResourceRoutes = [
                 } catch (err) {
                     const { PreviewNotReadyError } = await import('./settings');
                     if (err instanceof PreviewNotReadyError) {
+                        console.warn('[scene-routes] /scene-editor/settings.json not ready (503):', (err as Error)?.message || String(err));
                         res.set('Retry-After', '1');
                         return res.status(503).json({ error: 'Preview settings are not ready.' });
                     }

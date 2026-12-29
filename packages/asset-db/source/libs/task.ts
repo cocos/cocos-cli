@@ -59,6 +59,16 @@ export class ImportTask extends Task {
      * @param dirty
      */
     async exec(database: AssetDB, asset: Asset | VirtualAsset, importer: Importer, dirty: boolean): Promise<boolean> {
+        if (distributedImportExecHandler) {
+            try {
+                const delegated = await distributedImportExecHandler(database, asset, importer, dirty);
+                if (delegated !== undefined) {
+                    return delegated;
+                }
+            } catch {
+                // Fall through to local import when distributed execution fails.
+            }
+        }
 
         const subAssetMap: Map<string, VirtualAsset> = new Map;
         for (let name in asset.subAssets) {
@@ -501,6 +511,12 @@ export class DestroyTask extends Task {
 /**
  * 任务缓存
  */
+export type DistributedImportExecHandler = (database: AssetDB, asset: Asset | VirtualAsset, importer: Importer, dirty: boolean) => Promise<boolean | undefined>;
+let distributedImportExecHandler: DistributedImportExecHandler | null = null;
+export function setDistributedImportExecHandler(handler: DistributedImportExecHandler | null): void {
+    distributedImportExecHandler = handler;
+}
+
 export const TASK_MAP = {
     import: new ImportTask(),
     destroy: new DestroyTask(),

@@ -1,7 +1,14 @@
 import type { BuildRegistration } from '../registration';
 import EventEmitter from 'events';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
-import { checkBuildCommonOptionsByKey, checkBundleCompressionSetting } from '../share/common-options-validator';
+import {
+    applyBuildCustomPipelineFallback,
+    checkBuildCommonOptionsByKey,
+    checkBundleCompressionSetting,
+    getDefaultScenes,
+    getDefaultStartScene,
+} from '../share/common-options-validator';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 import { PLATFORMS } from '../share/platforms-options';
 import { validator, validatorManager } from '../share/validator-manager';
 import { checkConfigDefault, cloneConfigValue, defaultMerge, defaultsDeep, getOptionsDefault, resolveToRaw } from '../share/utils';
@@ -1024,6 +1031,7 @@ export class PluginManager extends EventEmitter {
             }
             rightOptions[key] = fixedValue;
         }
+        applyBuildCustomPipelineFallback(rightOptions);
         if (checkRes) {
             return rightOptions;
         }
@@ -1333,6 +1341,21 @@ export class PluginManager extends EventEmitter {
         const commonOptions = cloneConfigValue(await builderConfig.getProject<IBuildCommandOption>(`common`));
         commonOptions.platform = platform;
         commonOptions.outputName = platform;
+        if (isPerfSwitchEnabled('defaultBuildScenesFix')) {
+            try {
+                if (!Array.isArray(commonOptions.scenes) || !commonOptions.scenes.length) {
+                    commonOptions.scenes = getDefaultScenes();
+                }
+                if (!commonOptions.startScene) {
+                    const defaultStartScene = getDefaultStartScene();
+                    if (defaultStartScene) {
+                        commonOptions.startScene = defaultStartScene;
+                    }
+                }
+            } catch (error) {
+                console.warn('[builder] defaultBuildScenesFix failed to query default scenes; keeping configured scenes defaults:', error);
+            }
+        }
         return Object.assign({}, commonOptions, options);
     }
 
@@ -1417,6 +1440,21 @@ export class PluginManager extends EventEmitter {
         for (const key of Object.keys(platformCommonOptions)) {
             if (!common[key]) {
                 common[key] = this.cloneConfigItem(platformCommonOptions[key]);
+            }
+        }
+        if (isPerfSwitchEnabled('defaultBuildScenesFix')) {
+            try {
+                if (common.scenes) {
+                    common.scenes.default = getDefaultScenes();
+                }
+                if (common.startScene) {
+                    const defaultStartScene = getDefaultStartScene();
+                    if (defaultStartScene) {
+                        common.startScene.default = defaultStartScene;
+                    }
+                }
+            } catch (error) {
+                console.warn(`[builder] defaultBuildScenesFix failed to compute schema default scenes for ${String(platform)}:`, error);
             }
         }
         // 应用支持的压缩类型

@@ -3,7 +3,8 @@
 import { extname, basename, relative, isAbsolute, sep, join } from 'path';
 import { existsSync, outputFile, remove, copy, ensureDir, statSync, removeSync } from 'fs-extra';
 import { AssetDB } from './asset-db';
-import { fsCopy, fsCreateDirectory, fsDelete, fsExists, fsStat, fsWriteFile, IAssetOperationContext, IAssetOperationKind } from './filesystem';
+import { fsCopy, fsCreateDirectory, fsDelete, fsExists, fsExistsSyncStatPath, fsStat, fsWriteFile, isFsAsyncExistsEnabled, isFsExistsSyncStatEnabled, noteFsDirEntryCacheRemoved, IAssetOperationContext, IAssetOperationKind } from './filesystem';
+import { isAssetResetFastDeleteEnabled } from './filesystem/local-provider';
 
 import { Meta, completionMeta } from './meta';
 import { nameToId } from './utils';
@@ -328,9 +329,10 @@ export class VirtualAsset {
         this.invalid = false;
         this.importError = null;
         // 检查并删除临时缓存
-        if (existsSync(this.temp)) {
+        if (isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(this.temp) : (isFsAsyncExistsEnabled() ? await fsExists(this.temp) : existsSync(this.temp))) {
             try {
                 removeSync(this.temp);
+                noteFsDirEntryCacheRemoved(this.temp);
             } catch (error) {
                 this._assetDB.console.warn(`Failed to delete temporary cache: ${this.source}`);
                 this._assetDB.console.warn(error);
@@ -338,10 +340,20 @@ export class VirtualAsset {
         }
 
         // 删除导入的文件
+        const fastResetDelete = isAssetResetFastDeleteEnabled();
         for (let i = this.meta.files.length - 1; i >= 0; i--) {
             let extname = this.meta.files[i];
             try {
-                await this.deleteFromLibrary(extname);
+                if (fastResetDelete && isExtname(extname)) {
+                    // 底层删除对不存在路径幂等成功，meta.files 循环后统一置空，省去逐文件 fsExists 预检往返
+                    const file = `${this.library}${extname}`;
+                    await fsDelete(file, {
+                        context: createOperationContext('delete', this.source, [file]),
+                        useTrash: false,
+                    });
+                } else {
+                    await this.deleteFromLibrary(extname);
+                }
             } catch (error) {
                 this._assetDB.console.warn(`Failed to delete temporary cache: ${this.source}`);
                 this._assetDB.console.warn(error);
@@ -444,7 +456,7 @@ export class VirtualAsset {
                 this.meta.files.sort();
             }
             const context = createOperationContext('copy', this.source, [target, file]);
-            if (await fsExists(file)) {
+            if (isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(file) : await fsExists(file)) {
                 await fsDelete(file, { context, useTrash: false });
             }
             await fsCopy(target, file, { context });
@@ -474,7 +486,7 @@ export class VirtualAsset {
     async deleteFromLibrary(extOrFile: string) {
         if (isExtname(extOrFile)) {
             let file = `${this.library}${extOrFile}`;
-            if (!await fsExists(file)) {
+            if (!(isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(file) : await fsExists(file))) {
                 return false;
             }
             const context = createOperationContext('delete', this.source, [file]);
@@ -514,7 +526,7 @@ export class VirtualAsset {
         } else {
             file = join(this.library, extOrFile);
         }
-        return await fsExists(file);
+        return isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(file) : await fsExists(file);
     }
 
     /**
@@ -664,7 +676,7 @@ export class Asset extends VirtualAsset {
      */
     async save() {
         if (
-            !await fsExists(this.source) // 如果源文件被删除了，则不需要继续保存
+            !(isFsExistsSyncStatEnabled() ? fsExistsSyncStatPath(this.source) : await fsExists(this.source)) // 如果源文件被删除了，则不需要继续保存
         ) {
             return false;
         }

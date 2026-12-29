@@ -8,10 +8,11 @@ import {
 } from 'cc/editor/embedded-player';
 import { additiveSettingsTag } from 'cc/editor/exotic-animation';
 import { pathToFileURL } from 'url';
-import { serializeForLibrary } from '../utils/serialize-library';
+import { serializeForLibraryAsync } from '../utils/serialize-library';
 import { splitAnimation } from '../utils/split-animation';
 import { loadAssetSync } from '../utils/load-asset-sync';
 import { getOriginalAnimationLibraryPath } from './original-animation';
+import { computeAnimationClipHashInWorker } from '../utils/animation-hash-worker-pool';
 
 import { getDependUUIDList } from '../../utils';
 import assert from 'assert';
@@ -150,10 +151,12 @@ export const GltfAnimationHandler: AssetHandler = {
                 }
             }
 
-            // Compute hash
-            void animationClip.hash;
+            // Compute hash（worker 池预计算或回退原 getter；两者写入同一 _hash 缓存值）
+            if (!await computeAnimationClipHashInWorker(animationClip)) {
+                void animationClip.hash;
+            }
 
-            const { extension, data } = serializeForLibrary(animationClip);
+            const { extension, data } = await serializeForLibraryAsync(animationClip);
             await asset.saveToLibrary(extension, data as any);
 
             const depends = getDependUUIDList(data as string);

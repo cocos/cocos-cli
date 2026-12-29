@@ -75,7 +75,7 @@ export class NodeApi {
     @title('Create Node By Type') // 根据类型创建节点
     @description('Create a node named name with type nodeType under the path in the currently opened scene. The node path must be unique. If multi-level nodes are not created, empty nodes will be automatically completed.') // 在当前打开的场景中的 path 路径下创建一个名字为 name，类型为 nodeType 的节点，节点的路径必须是唯一的，如果有多级节点没创建，会自动补全空节点。
     @result(SchemaNodeQueryResult)
-    async createNodeByType(@param(SchemaNodeCreateByType) options: TCreateNodeByTypeOptions): Promise<CommonResultType<TNodeDetail>> {
+    async createNodeByType(@param(SchemaNodeCreateByType, 'options') options: TCreateNodeByTypeOptions): Promise<CommonResultType<TNodeDetail>> {
         const ret: CommonResultType<TNodeDetail> = {
             code: COMMON_STATUS.SUCCESS,
             data: undefined,

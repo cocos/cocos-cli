@@ -1,5 +1,6 @@
 import { join } from 'path';
 import { fork } from 'child_process';
+import { resolveStandaloneScriptPath } from '../base/standalone-script-path';
 import { AssetChangeInfo } from './packer-driver/asset-db-interop';
 
 export interface ICompileWorkerData {
@@ -30,7 +31,7 @@ export function startCompileScriptProcess(data: ICompileWorkerData, completeCall
         }
 
         console.log(`🚀 启动项目脚本编译子进程...`);
-        const worker = fork(workerPath, [], {
+        const worker = fork(resolveStandaloneScriptPath(workerPath), [], {
             stdio: 'inherit',
             execArgv,
         });

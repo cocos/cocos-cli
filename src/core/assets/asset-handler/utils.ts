@@ -2,6 +2,9 @@
 
 import type { CCON } from 'cc/editor/serialization';
 import i18n from '../../base/i18n';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
+import { tryGetDependUuidStringsWasm } from './assets/utils/wasm-ascii-scan';
+import { computeMp3DurationFromHeader } from './assets/utils/mp3-duration';
 import Utils from '../../base/utils';
 import { MissingClass } from '../../engine/editor-extends/missing-reporter/missing-class-reporter';
 import { Asset } from '@cocos/asset-db';
@@ -30,6 +33,8 @@ export function i18nTranslate<Key extends I18nKeys>(
 }
 export function getDependUUIDList(content: string | CCON | Object, uuid?: string) {
     if (typeof content === 'string') {
+        const fastArr = tryGetDependUuidStringsWasm(content, uuid);
+        if (fastArr !== null) return fastArr;
         // 注意：此方法无法匹配出脚本引用的 uuid
         let arr = content.match(/[a-z0-9]{8}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{12}(@[a-z0-9]+){0,}/g);
         if (arr) {
@@ -39,7 +44,11 @@ export function getDependUUIDList(content: string | CCON | Object, uuid?: string
         // const arr = content.match(/"__uuid__":( )?"[^"]+/g);
         return arr || [];
     }
-    // console.warn('Unable to extract dependencies properly');
+    if (isPerfSwitchEnabled('u8DependListFastpath') && isPlainUint8ArrayWithoutType(content)) {
+        MissingClass.reset();
+        MissingClass.hasMissingClass = false;
+        return [];
+    }
 
     return getDeserializeResult(content).uuids;
 }
@@ -49,13 +58,32 @@ export function getDependList(content: string | CCON | Object) {
         // TODO 此方式依赖了目前的字符串格式，有风险，但由于目前脚本加载无法在导入之前完成，无法正常反序列化
         const uuids = getDependUUIDList(content);
         const classTypes = content.match(/"__type__":\s*"([0-9a-zA-Z+/]{22,23})"/g);
-        const dependScriptUuids = classTypes ? classTypes.toString().match(/[0-9a-zA-Z+/]{22,23}/g) || [] : [];
+        if (!isPerfSwitchEnabled('jsonWorkDedup')) {
+            const dependScriptUuids = classTypes ? classTypes.toString().match(/[0-9a-zA-Z+/]{22,23}/g) || [] : [];
 
-        // https://stackoverflow.com/questions/32813720/nodejs-profiling-parent-in-sliced-string
+            // https://stackoverflow.com/questions/32813720/nodejs-profiling-parent-in-sliced-string
+            return {
+                uuids,
+                dependScriptUuids: Array.from(new Set(dependScriptUuids.map((classId) => Utils.UUID.decompressUUID(classId)))),
+            };
+        }
+        const scriptClassIds: string[] = [];
+        if (classTypes) {
+            for (let i = 0; i < classTypes.length; i++) {
+                const item = classTypes[i];
+                const openQuote = item.lastIndexOf('"', item.length - 2);
+                scriptClassIds.push(item.slice(openQuote + 1, -1));
+            }
+        }
         return {
             uuids,
-            dependScriptUuids: Array.from(new Set(dependScriptUuids.map((classId) => Utils.UUID.decompressUUID(classId)))),
+            dependScriptUuids: Array.from(new Set(scriptClassIds.map((classId) => Utils.UUID.decompressUUID(classId)))),
         };
+    }
+    if (isPerfSwitchEnabled('u8DependListFastpath') && isPlainUint8ArrayWithoutType(content)) {
+        MissingClass.reset();
+        MissingClass.hasMissingClass = false;
+        return { uuids: [], dependScriptUuids: [] };
     }
     const info = getDeserializeResult(content);
 
@@ -67,6 +95,10 @@ export function getDependList(content: string | CCON | Object) {
 
 export function deserialize(json: CCON | Object) {
     return getDeserializeResult(json).instance;
+}
+
+function isPlainUint8ArrayWithoutType(content: unknown): content is Uint8Array {
+    return content instanceof Uint8Array && !(content as Uint8Array & { __type__?: unknown }).__type__;
 }
 
 export function getDeserializeResult(json: CCON | Object) {
@@ -300,16 +332,93 @@ export function mergeMeta(a: IAssetMeta, b: IAssetMeta) {
     });
 }
 
+const mediaDurationCache = new Map<string, Promise<number>>();
+const ffprobeWaitQueue: Array<() => void> = [];
+let activeFfprobeCount = 0;
+const MAX_CONCURRENT_FFPROBE = 8;
+
+function drainFfprobeQueue() {
+    while (activeFfprobeCount < MAX_CONCURRENT_FFPROBE && ffprobeWaitQueue.length > 0) {
+        const next = ffprobeWaitQueue.shift()!;
+        next();
+    }
+}
+
+function runLimitedFfprobe<T>(task: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const run = () => {
+            activeFfprobeCount++;
+            task().then(
+                (value) => {
+                    activeFfprobeCount--;
+                    drainFfprobeQueue();
+                    resolve(value);
+                },
+                (error) => {
+                    activeFfprobeCount--;
+                    drainFfprobeQueue();
+                    reject(error);
+                },
+            );
+        };
+        if (activeFfprobeCount < MAX_CONCURRENT_FFPROBE) {
+            run();
+        } else {
+            ffprobeWaitQueue.push(run);
+        }
+    });
+}
+
 export async function getMediaDuration(filePath: string) {
     const ffprobe = require('@ffprobe-installer/ffprobe');
-    const { execSync } = require('child_process');
     const ffprobePath = ffprobe.path;
-    const command = `"${ffprobePath}" -v error -show_entries format=duration -of csv=p=0 "${filePath}"`;
+    if (!isPerfSwitchEnabled('asyncMediaDuration')) {
+        const { execSync } = require('child_process');
+        const command = `"${ffprobePath}" -v error -show_entries format=duration -of csv=p=0 "${filePath}"`;
+        try {
+            const result = execSync(command).toString().trim();
+            return parseFloat(result);
+        } catch (error: any) {
+            throw new Error(`获取媒体时长失败: ${error.message}`);
+        }
+    }
 
+    const cached = mediaDurationCache.get(filePath);
+    if (cached) {
+        return cached;
+    }
+    const { execFile } = require('child_process');
+    const runFfprobe = () => runLimitedFfprobe(() => new Promise<number>((resolve, reject) => {
+        execFile(ffprobePath, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', filePath], {
+            encoding: 'utf8',
+            maxBuffer: 4 * 1024 * 1024,
+        }, (error: Error | null, stdout: string | Buffer) => {
+            if (error) {
+                reject(new Error(`获取媒体时长失败: ${error.message}`));
+                return;
+            }
+            resolve(parseFloat(String(stdout).trim()));
+        });
+    }));
+    let task: () => Promise<number> = runFfprobe;
+    if (isPerfSwitchEnabled('mp3FastDuration') && /\.mp3$/i.test(filePath)) {
+        task = async () => {
+            try {
+                const { readFile } = require('fs-extra');
+                const buf = await readFile(filePath);
+                return computeMp3DurationFromHeader(buf);
+            } catch (err) {
+                console.warn(`[mp3-duration] fast header parse failed for ${filePath}, falling back to ffprobe: ${(err as Error)?.message || err}`);
+                return runFfprobe();
+            }
+        };
+    }
+    const promise = task();
+    mediaDurationCache.set(filePath, promise);
     try {
-        const result = execSync(command).toString().trim();
-        return parseFloat(result);
-    } catch (error: any) {
-        throw new Error(`获取媒体时长失败: ${error.message}`);
+        return await promise;
+    } catch (error) {
+        mediaDurationCache.delete(filePath);
+        throw error;
     }
 }

@@ -6,6 +6,7 @@ const mockEncodeAsset = jest.fn((asset) => ({ source: asset.source }));
 const mockAddTask = jest.fn(async (func: Function, args: any[]) => await func(...args));
 
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     refresh: jest.fn(async () => 0),
     reimport: jest.fn(),
     queryUrl: jest.fn(),

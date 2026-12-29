@@ -11,6 +11,7 @@ jest.mock('fs-extra', () => ({
 }));
 
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     AssetActionEnum: { add: 0, change: 1, delete: 2, none: 3 },
     create: mockCreate,
     setFileSystemProvider: jest.fn(),

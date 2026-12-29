@@ -38,6 +38,7 @@ jest.mock('fs-extra', () => ({
 }));
 
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     refresh: (pathOrUrlOrUUID: string) => mockRefresh(pathOrUrlOrUUID),
     reimport: (...args: any[]) => mockReimport(...args),
     queryUrl: (...args: any[]) => mockQueryUrl(...args),

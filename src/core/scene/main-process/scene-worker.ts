@@ -3,10 +3,12 @@ import path from 'path';
 import { EventEmitter } from 'events';
 import { SceneProcessEventTag, SceneReadyChannel } from '../common';
 import { Rpc } from './rpc';
+import { resolveStandaloneScriptPath } from '../../base/standalone-script-path';
 import type { SceneCommandProviderRegistration } from './rpc';
 import { getServerUrl } from '../../../server';
 import { disposeModuleMessages, listenModuleMessages } from './messages';
 import { getAvailablePort } from '../../../server/utils';
+import { isPerfSwitchEnabled } from '../../base/perf-switches';
 
 export interface ISceneWorkerEvents {
     'restart': boolean,
@@ -33,9 +35,14 @@ export class SceneWorker {
     private projectPath: string = ''; // 项目路径
     private isRestarting = false; // 是否正在重启中
     private isManualStop = false; // 是否手动停止
+    private prewarmStartupTimerArmer: (() => void) | null = null; // 预热闸门放行后才启动 30s 超时的武装回调
+    private gameRunGateArrived = false; // 场景子进程已停在第二闸门并挂好监听（收到 scene-process:game-run-gate-waiting）
+    private gameRunGateReleaseRequested = false; // 父进程已请求放行第二闸门
+    private gameRunGateReleased = false; // 第二闸门 resume 消息已实际投递给子进程
+    private prewarmGateWaiting = false; // 场景子进程已停在第一闸门并挂好监听（收到 scene-process:prewarm-waiting）
     private commandProviderRegistration: SceneCommandProviderRegistration | null = null;
 
-    async start(enginePath: string, projectPath: string): Promise<boolean> {
+    async start(enginePath: string, projectPath: string, options?: { prewarmGate?: boolean }): Promise<boolean> {
         if (this._process) {
             console.warn('重复启动场景进程，请 stop 进程在 start');
             return false;
@@ -49,16 +56,48 @@ export class SceneWorker {
         // 保存启动参数以便重启时使用
         this.enginePath = enginePath;
         this.projectPath = projectPath;
+        this.gameRunGateArrived = false;
+        this.gameRunGateReleaseRequested = false;
+        this.gameRunGateReleased = false;
+        this.prewarmGateWaiting = false;
 
         return new Promise(async (resolve) => {
             let isResolved = false;
             let startupTimer: NodeJS.Timeout | null = null;
+            let onReady: (msg: any) => void;
+            let onGateSignal: (msg: unknown) => void = () => {};
+            let onError: (error: Error) => void;
+            let onEarlyExit: (code: number, signal: string | null) => void;
             let registration: SceneCommandProviderRegistration | null = null;
 
+            const armStartupTimer = () => {
+                if (startupTimer || isResolved) return;
+                this.prewarmStartupTimerArmer = null;
+                startupTimer = setTimeout(() => {
+                    console.error('场景进程启动超时');
+                    this.isManualStop = true;
+                    this._process?.off('message', onReady);
+                    this._process?.off('error', onError);
+                    this._process?.off('exit', onEarlyExit);
+                    if (this._process) {
+                        this._process.kill('SIGTERM');
+                        this._process = null;
+                    }
+                    releaseRegistration();
+                    resolveOnce(false);
+                }, 30000);
+            };
+
             const cleanup = () => {
+                if (this._process) {
+                    this._process.off('message', onGateSignal);
+                }
                 if (startupTimer) {
                     clearTimeout(startupTimer);
                     startupTimer = null;
+                }
+                if (this.prewarmStartupTimerArmer === armStartupTimer) {
+                    this.prewarmStartupTimerArmer = null;
                 }
             };
 
@@ -82,17 +121,18 @@ export class SceneWorker {
                     `--projectPath=${projectPath}`,
                     `--serverURL=${getServerUrl()}`,
                 ];
-                const precessPath = path.join(__dirname, '../../../../dist/core/scene/scene-process/main.js');
+                const precessPath = resolveStandaloneScriptPath(path.join(__dirname, '../../../../dist/core/scene/scene-process/main.js'));
                 const inspectPort = await getAvailablePort(9230);
                 console.log('--inspect= ' + inspectPort);
                 this._process = fork(precessPath, args, {
                     detached: false,
                     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
                     execArgv: [`--inspect=${inspectPort}`],
+                    env: { ...process.env, COCOS_SCENE_PREWARM_GATE: options?.prewarmGate ? '1' : '0', COCOS_SCENE_TWO_STAGE_GATE: (options?.prewarmGate && isPerfSwitchEnabled('sceneTwoStageGate')) ? '1' : '0' },
                 });
 
                 // 监听进程启动错误
-                const onError = (error: Error) => {
+                onError = (error: Error) => {
                     console.error('场景进程启动失败:', error);
                     this._process?.off('error', onError);
                     this._process?.off('exit', onEarlyExit);
@@ -102,7 +142,7 @@ export class SceneWorker {
                 };
 
                 // 监听进程早期退出（启动失败）
-                const onEarlyExit = (code: number, signal: string | null) => {
+                onEarlyExit = (code: number, signal: string | null) => {
                     console.error(`场景进程启动时退出 code:${code}, signal:${signal}`);
                     this._process?.off('error', onError);
                     this._process?.off('exit', onEarlyExit);
@@ -126,7 +166,7 @@ export class SceneWorker {
                     resolveOnce(false);
                 };
 
-                const onReady = (msg: any) => {
+                onReady = (msg: any) => {
                     if (msg === SceneReadyChannel) {
                         console.log('Scene process start.');
                         this._process?.off('message', onReady);
@@ -139,24 +179,27 @@ export class SceneWorker {
                     }
                 };
 
-                // 设置启动超时（30秒）
-                startupTimer = setTimeout(() => {
-                    console.error('场景进程启动超时');
-                    this._process?.off('message', onReady);
-                    this._process?.off('error', onError);
-                    this._process?.off('exit', onEarlyExit);
-                    if (this._process) {
-                        this._process.kill('SIGTERM');
-                        this._process = null;
-                    }
-                    releaseRegistration();
-                    resolveOnce(false);
-                }, 30000);
+                // 设置启动超时（30秒）；预热模式下等闸门放行后再起算，避免父进程导入慢时把停在闸门里的子进程误杀
+                if (options?.prewarmGate && isPerfSwitchEnabled('scenePrewarmGateTimer')) {
+                    this.prewarmStartupTimerArmer = armStartupTimer;
+                } else {
+                    armStartupTimer();
+                }
 
                 // 注册事件监听器
                 this._process.on('error', onError);
                 this._process.on('exit', onEarlyExit);
                 this._process.on('message', onReady);
+                onGateSignal = (msg: unknown) => {
+                    if (msg === 'scene-process:prewarm-waiting') {
+                        this.prewarmGateWaiting = true;
+                        this.eventEmitter.emit('prewarm-gate-waiting');
+                    } else if (msg === 'scene-process:game-run-gate-waiting') {
+                        this.gameRunGateArrived = true;
+                        this.tryDeliverGameRunGateResume();
+                    }
+                };
+                this._process.on('message', onGateSignal);
 
                 // 启动RPC和注册监听器
                 registration = Rpc.startup(this._process);
@@ -173,7 +216,58 @@ export class SceneWorker {
         });
     }
 
+    releasePrewarmGate(): void {
+        const arm = this.prewarmStartupTimerArmer;
+        if (arm) {
+            arm();
+        }
+        if (!this._process) return;
+        try {
+            const ok = this._process.send('scene-process:resume-prewarm');
+            if (ok === false) console.warn('[Scene] failed to deliver prewarm resume IPC (channel closing)');
+        } catch (err) {
+            console.error('[Scene] send prewarm resume failed:', err);
+        }
+    }
+
+    releaseGameRunGate(): void {
+        this.gameRunGateReleaseRequested = true;
+        this.tryDeliverGameRunGateResume();
+    }
+
+    private tryDeliverGameRunGateResume(): void {
+        if (!this.gameRunGateReleaseRequested || !this.gameRunGateArrived || this.gameRunGateReleased) return;
+        if (!this._process) return;
+        try {
+            const ok = this._process.send('scene-process:resume-game-run');
+            this.gameRunGateReleased = true;
+            if (ok === false) console.warn('[Scene] failed to deliver game-run resume IPC (channel closing)');
+        } catch (err) {
+            console.error('[Scene] send game-run resume failed:', err);
+        }
+    }
+
+    isPrewarmGateWaiting(): boolean {
+        return this.prewarmGateWaiting;
+    }
+
+    waitForPrewarmGateWaiting(timeoutMs: number): Promise<boolean> {
+        if (this.prewarmGateWaiting) return Promise.resolve(true);
+        return new Promise<boolean>(resolve => {
+            const onWaiting = () => {
+                clearTimeout(timer);
+                resolve(true);
+            };
+            const timer = setTimeout(() => {
+                this.eventEmitter.off('prewarm-gate-waiting', onWaiting);
+                resolve(false);
+            }, timeoutMs);
+            this.eventEmitter.once('prewarm-gate-waiting', onWaiting);
+        });
+    }
+
     async stop() {
+        this.prewarmStartupTimerArmer = null;
         const process = this._process;
         if (!process) {
             this.releaseCommandProvider();
@@ -468,6 +562,7 @@ export class SceneWorker {
         if (event) {
             this.eventEmitter.removeAllListeners(event);
         } else {
+            this.prewarmStartupTimerArmer = null;
             disposeModuleMessages();
             this.releaseCommandProvider();
             this.eventEmitter.removeAllListeners();

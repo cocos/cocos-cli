@@ -1,6 +1,7 @@
 'use strict';
 
-import { queryAsset, VirtualAsset } from '@cocos/asset-db';
+import { cachedBake } from '../../distributed/import-cas';
+import { queryAsset, VirtualAsset, noteFsDirEntryCacheCreated } from '@cocos/asset-db';
 import { applyTextureBaseAssetUserData } from './texture-base';
 import { equirectToCubemapFaces, nearestPowerOfTwo } from './utils/equirect-cubemap-faces';
 import * as cc from 'cc';
@@ -15,8 +16,13 @@ import { getDependUUIDList } from '../utils';
 import { AssetHandler } from '../../@types/protected';
 import { TextureCubeAssetUserData } from '../../@types/userDatas';
 import { makeDefaultTextureCubeAssetUserData } from './image/utils';
+import { isPerfSwitchEnabled } from '../../../base/perf-switches';
+import { imageSourceStamp, publishCubemap } from './utils/cubemap-publish';
+import { imageStageTimer } from './utils/image-stage';
+import { encodeEquirectFacesParallel, prepareBakedFacesParallel, prepareBakedFacesBounded, encodeProjectedFacesBounded } from './utils/cubemap-face-encode';
 import { GlobalPaths } from '../../../../global';
 import utils from '../../../base/utils';
+import { cmftBakeParams, cmftPath, getHdrBake } from '../../distributed/hdr-early-bake';
 
 type ITextureCubeMipMap = cc.TextureCube['mipmaps'][0];
 
@@ -104,8 +110,13 @@ export const ERPTextureCubeHandler: AssetHandler = {
             //     return false;
             // }
 
+            const tick = imageStageTimer(asset.uuid);
+            const bounded = isPerfSwitchEnabled('cubemapBoundedEncode');
+            const initialStamp = bounded && userData.mipBakeMode === MipmapMode.BAKED_CONVOLUTION_MAP
+                ? imageSourceStamp(asset.parent!.source) : undefined;
             const image = sharp(imageSource);
             const imageMetadata = await image.metadata();
+            tick?.('cube-metadata');
             const width = imageMetadata.width!;
             const height = imageMetadata.height!;
 
@@ -116,42 +127,21 @@ export const ERPTextureCubeHandler: AssetHandler = {
                     let outWithoutExtname = join(asset.temp, 'mipmap');
                     const convolutionDir = getDirOfMipmaps(imageAsset.source, ext);
                     if (isNeedConvolution(convolutionDir)) {
-                        const vectorParams = [
-                            '--srcFaceSize',
-                            '768',
-                            '--mipatlas',
-                            '--filter',
-                            'radiance',
-                            '--lightingModel',
-                            'ggx',
-                            '--excludeBase',
-                            'true',
-                            '--output0params',
-                            userData.isRGBE ? 'png,rgbm,facelist' : 'png,bgra8,facelist', // LDR: 'png,bgra8,facelist', HDR: 'png,rgbm,facelist',
-                            '--input',
-                            file,
-                            '--output0',
-                            outWithoutExtname,
-                        ];
-
-                        if (userData.isRGBE && !['.hdr', '.exr'].includes(ext)) {
-                            vectorParams.splice(0, 0, '--rgbm');
+                        const prepared = userData.isRGBE && ext === '.hdr' && imageAsset.source === file
+                            ? getHdrBake(asset.parent!, file, asset.uuid) : undefined;
+                        if (prepared) {
+                            outWithoutExtname = prepared;
+                            tick?.('consume-early');
+                            console.log(`[hdr-early] consumed ${asset.uuid}`);
+                        } else {
+                            ensureDirSync(asset.temp);
+                            noteFsDirEntryCacheCreated(asset.temp);
+                            console.log(`Start to bake asset {asset[${asset.uuid}](${asset.uuid})}`);
+                            const params = cmftBakeParams(file, outWithoutExtname, !!userData.isRGBE, ext);
+                            const tool = cmftPath(GlobalPaths.staticDir);
+                            await cachedBake(tool, params, () => utils.Process.quickSpawn(tool, params, { stdio: 'inherit' }));
+                            tick?.('cmft-ordinary-process');
                         }
-
-                        ensureDirSync(asset.temp);
-
-                        console.log(`Start to bake asset {asset[${asset.uuid}](${asset.uuid})}`);
-
-                        let cmdTool = join(GlobalPaths.staticDir, 'tools/cmft/cmftRelease64') + (process.platform === 'win32' ? '.exe' : '');
-                        if (process.platform !== 'win32' && !existsSync(cmdTool)) {
-                            const fallback = join(GlobalPaths.staticDir, 'tools/cmft/cmft');
-                            if (existsSync(fallback)) {
-                                cmdTool = fallback;
-                            }
-                        }
-                        await utils.Process.quickSpawn(cmdTool, vectorParams, {
-                            stdio: 'inherit',
-                        });
                     } else {
                         outWithoutExtname = join(convolutionDir, 'mipmap');
                     }
@@ -162,24 +152,49 @@ export const ERPTextureCubeHandler: AssetHandler = {
 
                     const swapSpaceMip = asset.getSwapSpace<IFaceSwapSpace>();
 
-                    for (let i = 0; i < faces.length; i++) {
-                        // 6 个面的 atlas
-                        const fileName = `${outWithoutExtname}_${i}.png`;
-                        //拷贝mipmaps到project目录
-                        saveMipmaps(fileName, convolutionDir);
+                    if (bounded || isPerfSwitchEnabled('cubemapFaceParallel')) {
+                        const preparedFaces = bounded ? await prepareBakedFacesBounded(outWithoutExtname)
+                            : await prepareBakedFacesParallel(outWithoutExtname, faces);
+                        tick?.('atlas-encode');
+                        const createFaces = async () => {
+                            for (let i = 0; i < faces.length; i++) {
+                                // 6 个面的 atlas
+                                const fileName = `${outWithoutExtname}_${i}.png`;
+                                if (!bounded) saveMipmaps(fileName, convolutionDir);
+                                mipmapLayoutList[i] = getMipmapLayout(preparedFaces[i].width);
+                                const faceName = faces[i];
+                                swapSpaceMip[faceName] = preparedFaces[i].faceImageData;
+                                const faceAsset = await asset.createSubAsset(faceName, 'texture-cube-face');
+                                mipmapAtlas[faceName] = EditorExtends.serialize.asAsset(faceAsset.uuid, cc.ImageAsset);
+                            }
+                        };
+                        if (initialStamp && outWithoutExtname !== join(convolutionDir, 'mipmap')) {
+                            await publishCubemap(file, initialStamp, outWithoutExtname, convolutionDir, createFaces);
+                            noteFsDirEntryCacheCreated(convolutionDir);
+                        } else {
+                            await createFaces();
+                        }
+                    } else {
+                        for (let i = 0; i < faces.length; i++) {
+                            // 6 个面的 atlas
+                            const fileName = `${outWithoutExtname}_${i}.png`;
+                            //拷贝mipmaps到project目录
+                            saveMipmaps(fileName, convolutionDir);
 
-                        const imageFace = sharp(fileName);
-                        const imageFaceMetadata = await imageFace.metadata();
-                        const width = imageFaceMetadata.width!;
-                        mipmapLayoutList[i] = getMipmapLayout(width);
+                            const imageFace = sharp(fileName);
+                            const imageFaceMetadata = await imageFace.metadata();
+                            const width = imageFaceMetadata.width!;
+                            mipmapLayoutList[i] = getMipmapLayout(width);
 
-                        const faceName = faces[i];
-                        const faceImageData = await imageFace.toFormat(sharp.format.png).toBuffer();
-                        swapSpaceMip[faceName] = faceImageData;
-                        const faceAsset = await asset.createSubAsset(faceName, 'texture-cube-face');
-                        mipmapAtlas[faceName] = EditorExtends.serialize.asAsset(faceAsset.uuid, cc.ImageAsset);
+                            const faceName = faces[i];
+                            const faceImageData = await imageFace.toFormat(sharp.format.png).toBuffer();
+                            swapSpaceMip[faceName] = faceImageData;
+                            const faceAsset = await asset.createSubAsset(faceName, 'texture-cube-face');
+                            mipmapAtlas[faceName] = EditorExtends.serialize.asAsset(faceAsset.uuid, cc.ImageAsset);
+                        }
                     }
 
+                    tick?.('atlas-publish');
                     const texture = new cc.TextureCube();
                     applyTextureBaseAssetUserData(userData, texture);
                     texture.isRGBE = userData.isRGBE;
@@ -207,10 +222,12 @@ export const ERPTextureCubeHandler: AssetHandler = {
                     imageSource,
                     userData.faceSize === 0 ? undefined : userData.faceSize,
                     userData.isRGBE,
+                    tick,
                 );
             }
 
             const mipmap = {} as ITextureCubeMipMap;
+            if (!bounded || simpleLayout) tick?.(simpleLayout ? 'simple-crop-encode' : 'projection-encode');
             const swapSpace = asset.getSwapSpace<IFaceSwapSpace>();
             for (const faceName of Object.getOwnPropertyNames(mipmapData) as (keyof typeof mipmapData)[]) {
                 const faceImageData = mipmapData[faceName];
@@ -267,8 +284,10 @@ async function _getFacesInEquirectangularProjected(
     imageSource: string,
     faceSize: number | undefined,
     isRGBE: boolean | undefined,
+    tick?: (stage: string) => void,
 ): Promise<ITextureFaceMipMapData> {
     const buffer = await readFile(imageSource);
+    tick?.('projection-read');
     const sharpResult = await sharp(buffer);
     const meta = await sharpResult.metadata();
 
@@ -277,11 +296,19 @@ async function _getFacesInEquirectangularProjected(
     }
 
     // 分割图片
-    const faceArray = await equirectToCubemapFaces(sharpResult, faceSize, {
-        isRGBE,
-    });
+    const bounded = isPerfSwitchEnabled('cubemapBoundedEncode');
+    const faceArray = await equirectToCubemapFaces(sharpResult, faceSize, { isRGBE }, bounded ? meta : undefined, tick);
+    tick?.('projection-transform');
+    if (bounded) {
+        const result = await encodeProjectedFacesBounded(faceArray, faceSize, meta.format);
+        tick?.('projection-encode');
+        return result;
+    }
     if (faceArray.length !== 6) {
         throw new Error('Failed to resolve equirectangular projection image.');
+    }
+    if (isPerfSwitchEnabled('cubemapFaceParallel')) {
+        return await encodeEquirectFacesParallel(faceArray, faceSize, meta.format);
     }
     // const faces = await Promise.all(faceArray.map(getCanvasData));
     return {

@@ -51,6 +51,7 @@ const mockRefresh = jest.fn(async (value: string, _options?: { reloadMetadata?: 
 const mockExternalWrites = jest.fn(async (_ids: string[], task: () => Promise<unknown>) => task());
 
 jest.mock('@cocos/asset-db', () => ({
+    setDistributedImportExecHandler: jest.fn(),
     refresh: (path: string, options?: { reloadMetadata?: boolean }) => mockRefresh(path, options),
     reimport: jest.fn(),
     queryUrl: (path: string) => mockUrl(path),
