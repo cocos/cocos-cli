@@ -2,7 +2,7 @@
 
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { accessSync, closeSync, constants, openSync, readFileSync, readSync, realpathSync, statSync } = require('node:fs');
+const { accessSync, closeSync, constants, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } = require('node:fs');
 const { homedir } = require('node:os');
 const path = require('node:path');
 
@@ -184,11 +184,24 @@ function nonDirectoryAncestor(project, relativePath) {
         try {
             if (!statSync(current).isDirectory()) return current;
         } catch (error) {
-            if (error?.code === 'ENOENT') return null;
+            if (error?.code === 'ENOENT') {
+                // Distinguish a dangling symlink from a genuinely absent directory.
+                try {
+                    lstatSync(current);
+                    return current;
+                } catch {
+                    return null;
+                }
+            }
             return current;
         }
     }
     return null;
+}
+
+function isDanglingSymlink(file) {
+    try { return lstatSync(file).isSymbolicLink(); }
+    catch { return false; }
 }
 
 function projectConfigSection(project, section, { local = false, onSection } = {}) {
@@ -238,7 +251,8 @@ function projectSceneFormat(project, { strict = false } = {}) {
             if (strict) {
                 if (error?.code !== 'ENOENT') throw new Error(`无法读取场景格式配置 ${file}：${error.message}`, { cause: error });
                 const blocked = nonDirectoryAncestor(project, name);
-                if (blocked) throw new Error(`无法读取场景格式配置 ${file}：父路径不是目录（${blocked}）`, { cause: error });
+                if (blocked) throw new Error(`无法读取场景格式配置 ${file}：父路径不可用或不是目录（${blocked}）`, { cause: error });
+                if (isDanglingSymlink(file)) throw new Error(`无法读取场景格式配置 ${file}：符号链接目标不存在`, { cause: error });
             }
             continue;
         }

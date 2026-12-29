@@ -895,6 +895,39 @@ test('sceneHint aligns with roster.ts for data classes, bare @ccclass stem, dupl
         writeFileSync(scene, 'format: tscene\n.: {name: Main}\n$doc: |2-\n  Player:\n    Gen: {}\n');
         assert.equal(sceneHint(project), undefined);
     }
+
+    // Built-in Camera takes precedence over user script assets/Camera.ts when $types is absent.
+    {
+        const { project, put } = fixture(t);
+        put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put(project, 'assets/Camera.ts', "import { _decorator, Component } from 'cc'\nconst { ccclass } = _decorator\n@ccclass()\nexport class Health extends Component {}\n");
+        put(project, 'assets/Camera.ts.meta', JSON.stringify({ uuid: '33333333-3333-4333-8333-333333333333', importer: 'typescript' }));
+        put(project, 'assets/Main.tscene', 'format: tscene\n.: {name: Main}\nN: {Camera: {}}\n');
+        assert.equal(sceneHint(project), undefined);
+    }
+
+    // Template literal string containing @ccclass, aliased decorator, trailing comma, and local class Component.
+    {
+        const { project, put } = fixture(t);
+        put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put(project, 'assets/Original.ts', "export const template = `@ccclass('Foo') export class Foo extends Component {}`\n");
+        put(project, 'assets/Original.ts.meta', JSON.stringify({ uuid: '44444444-4444-4444-8444-444444444444', importer: 'typescript' }));
+        put(project, 'assets/New.ts', "import { _decorator, Component } from 'cc'\nconst { ccclass: register } = _decorator\n@register('Foo')\nexport class Foo extends Component {}\n");
+        put(project, 'assets/New.ts.meta', JSON.stringify({ uuid: '55555555-5555-4555-8555-555555555555', importer: 'typescript' }));
+        const scene = put(project, 'assets/Main.tscene', 'format: tscene\n.: {name: Main}\nN: {Foo: {}}\n');
+        const hintAlias = sceneHint(project);
+        assert.ok(!hintAlias || !hintAlias.includes('Original.ts'), `unexpected Original.ts hint: ${hintAlias}`);
+
+        // Trailing comma in @ccclass('Foo',) resolves New.ts and never Original.ts.
+        writeFileSync(path.join(project, 'assets/New.ts'), "import { _decorator, Component } from 'cc'\nconst { ccclass } = _decorator\n@ccclass('Foo',)\nexport class Foo extends Component {}\n");
+        assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/New.ts，YAML 键 N。');
+
+        // Local class Component {} does not count as cc.Component in stale-CID case.
+        writeFileSync(path.join(project, 'assets/Original.ts'), "class Component {}\n@ccclass('Stats')\nexport class Stats extends Component {}\n");
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\nN: {Foo: {}}\n$types:\n  Foo: 44444ERERERERERERERERER\n');
+        const hintLocalComp = sceneHint(project);
+        assert.ok(!hintLocalComp || !hintLocalComp.includes('Original.ts'), `unexpected Original.ts hint: ${hintLocalComp}`);
+    }
 });
 
 test('engine-tasks and pink-project-preview reject unreceipted local JSON guides and invalid skill-install.json in text mode', t => {

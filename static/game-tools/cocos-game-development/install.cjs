@@ -6,7 +6,7 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { isUtf8 } = require('node:buffer');
 const { parseArgs } = require('node:util');
-const { conflictPath, installed, markdownFiles, older, receiptSceneFormat, record, registerDistribution, release, releaseFiles, toolFile } = require('./scripts/agent-release.cjs');
+const { conflictPath, installed, isPlaytestGuide, markdownFiles, older, playtestGuideMatchesFormat, receiptSceneFormat, record, registerDistribution, release, releaseFiles, toolFile } = require('./scripts/agent-release.cjs');
 const { projectSceneFormat, realPath, toolProfile } = require('./scripts/engine-selection.cjs');
 const { ensureStateIgnore } = require('./scripts/engine-state.cjs');
 
@@ -404,8 +404,12 @@ function planFiles(project, { target, layout, files, receipt, receiptHash, previ
             const priorGuide = priorGuideMap.get(rel);
             if (isFileHash(old)) {
                 const differsByFormat = priorDocs && !priorDocs.get(name)?.data.equals(files.get(name).data);
-                if (differsByFormat || (web && switching && name.endsWith('.md')) || priorGuide) {
-                    const originFormat = stillMatchesPrior(priorGuide, old) ? (priorGuide.format ?? previousFormat) : previousFormat;
+                const playtestMismatch = isPlaytestGuide(rel) && !playtestGuideMatchesFormat(dest, sceneFormat);
+                if (differsByFormat || (web && switching && name.endsWith('.md')) || priorGuide || playtestMismatch) {
+                    const oppositeFormat = sceneFormat === 'text' ? 'json' : 'text';
+                    const originFormat = playtestMismatch
+                        ? (priorGuide?.format && priorGuide.format !== sceneFormat ? priorGuide.format : oppositeFormat)
+                        : stillMatchesPrior(priorGuide, old) ? (priorGuide.format ?? previousFormat) : previousFormat;
                     const preserved = { file: rel, hash: old, format: originFormat };
                     preservedGuides.push(preserved);
                     if (originFormat !== sceneFormat) formatConflicts.push(preserved);

@@ -121,6 +121,13 @@ function stripComments(source) {
         match => match.startsWith('//') ? '' : match.startsWith('/*') ? match.replace(/[^\r\n]/g, ' ') : match);
 }
 
+// Replace string and template literal contents with spaces (1-to-1 length preserved)
+// so decorator/class scans never match text inside literals.
+function maskLiterals(commentsStripped) {
+    return commentsStripped.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
+        match => match[0] + match.slice(1, -1).replace(/[^\r\n]/g, ' ') + match[match.length - 1]);
+}
+
 function skipBalanced(text, start, open = '(', close = ')') {
     let depth = 0;
     for (let i = start; i < text.length; i++) {
@@ -142,61 +149,114 @@ function skipBalanced(text, start, open = '(', close = ')') {
     return -1;
 }
 
+function ccComponentImports(code, clean) {
+    let importedComponentFromNonCc = false;
+    const importRe = /\bimport\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]/g;
+    for (const m of clean.matchAll(importRe)) {
+        const [, clause, specifier] = m;
+        if (specifier === 'cc') continue;
+        const brace = /\{([\s\S]*?)\}/.exec(clause);
+        if (brace) {
+            for (const part of brace[1].split(',')) {
+                const trimmed = part.trim();
+                if (/^Component$/.test(trimmed) || /\bas\s+Component$/.test(trimmed)) importedComponentFromNonCc = true;
+            }
+        }
+        if (/^\s*Component\b/.test(clause)) importedComponentFromNonCc = true;
+    }
+    const localComponentDecl = /\b(?:class|interface|type)\s+Component\b/.test(code);
+    return {
+        isCcComponentBase(baseName) {
+            if (baseName === 'Component') return !localComponentDecl && !importedComponentFromNonCc;
+            if (baseName === 'cc.Component') return true;
+            return false;
+        },
+    };
+}
+
 function analyzeTsScript(source, filename) {
     const clean = stripComments(source);
+    const code = maskLiterals(clean);
     const stem = path.basename(filename, path.extname(filename));
+    const { isCcComponentBase } = ccComponentImports(code, clean);
     let componentName = null;
     let componentSlotUsed = false;
     let slotTainted = false;
     const poisonNames = new Set();
-    const pattern = /(?<![\w$.])@(?:(?:cc\.)?_decorator\.)?ccclass\b/g;
-    for (const match of clean.matchAll(pattern)) {
+    // Collect any aliased ccclass identifiers (e.g. `const { ccclass: register } = _decorator`).
+    const ccclassAliases = new Set();
+    for (const m of code.matchAll(/\bccclass\s*:\s*([A-Za-z_$][\w$]*)/g)) {
+        ccclassAliases.add(m[1]);
+    }
+    for (const m of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:(?:cc\.)?_decorator\.)?ccclass\b/g)) {
+        ccclassAliases.add(m[1]);
+    }
+    const pattern = /(?<![\w$.])@(?:(?:cc\.)?_decorator\.)?([A-Za-z_$][\w$]*)\b/g;
+    for (const match of code.matchAll(pattern)) {
+        const decName = match[1];
+        const isDirectCcclass = decName === 'ccclass';
+        const isAliasedCcclass = ccclassAliases.has(decName);
+        if (!isDirectCcclass && !isAliasedCcclass) continue;
         let pos = match.index + match[0].length;
-        while (pos < clean.length && /\s/.test(clean[pos])) pos++;
+        while (pos < code.length && /\s/.test(code[pos])) pos++;
         let ccclassArg = 'bare';
-        if (clean[pos] === '(') {
+        if (code[pos] === '(') {
             const end = skipBalanced(clean, pos);
             if (end < 0) continue;
             const raw = clean.slice(pos + 1, end - 1).trim();
             if (raw === '') {
                 ccclassArg = 'bare';
             } else {
-                const str = /^(['"])([^'"\r\n]+)\1$/.exec(raw);
-                if (!str) continue;
+                const str = /^(['"])([^'"\r\n]+)\1\s*,?$/.exec(raw);
+                if (!str) {
+                    slotTainted = true;
+                    continue;
+                }
                 ccclassArg = str[2];
             }
             pos = end;
         }
         // Skip stacked decorators (supporting parentheses inside quoted strings).
         let decoratorError = false;
-        while (pos < clean.length) {
-            while (pos < clean.length && /\s/.test(clean[pos])) pos++;
-            if (clean[pos] !== '@') break;
+        while (pos < code.length) {
+            while (pos < code.length && /\s/.test(code[pos])) pos++;
+            if (code[pos] !== '@') break;
             pos++;
-            const idMatch = /^[A-Za-z_$][\w$.]*/.exec(clean.slice(pos));
+            const idMatch = /^[A-Za-z_$][\w$.]*/.exec(code.slice(pos));
             if (!idMatch) { decoratorError = true; break; }
             pos += idMatch[0].length;
-            while (pos < clean.length && /\s/.test(clean[pos])) pos++;
-            if (clean[pos] === '(') {
+            while (pos < code.length && /\s/.test(code[pos])) pos++;
+            if (code[pos] === '(') {
                 const end = skipBalanced(clean, pos);
                 if (end < 0) { decoratorError = true; break; }
                 pos = end;
             }
         }
-        if (decoratorError) continue;
-        const headMatch = /^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b(?:\s+(?!extends\b|implements\b)([A-Za-z_$][\w$]*))?/.exec(clean.slice(pos));
+        if (decoratorError) { slotTainted = true; continue; }
+        const headMatch = /^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b(?:\s+(?!extends\b|implements\b)([A-Za-z_$][\w$]*))?/.exec(code.slice(pos));
         if (!headMatch) continue;
         const localName = headMatch[1] || '';
         pos += headMatch[0].length;
-        while (pos < clean.length && /\s/.test(clean[pos])) pos++;
-        if (clean[pos] === '<') {
+        while (pos < code.length && /\s/.test(code[pos])) pos++;
+        if (code[pos] === '<') {
             const end = skipBalanced(clean, pos, '<', '>');
-            if (end < 0) continue;
+            if (end < 0) { slotTainted = true; continue; }
             pos = end;
         }
-        const extendsMatch = /^\s*extends\s+([A-Za-z_$][\w$.]*)/.exec(clean.slice(pos));
+        const extendsMatch = /^\s*extends\s+([A-Za-z_$][\w$.]*)/.exec(code.slice(pos));
         const baseName = extendsMatch ? extendsMatch[1] : '';
-        if (baseName === 'Component' || baseName === 'cc.Component') {
+        if (isAliasedCcclass) {
+            // Aliased ccclass binding: do not guess, poison its name(s) and taint slot.
+            slotTainted = true;
+            if (ccclassArg === 'bare') {
+                if (localName) poisonNames.add(localName);
+                if (stem) poisonNames.add(stem);
+            } else {
+                poisonNames.add(ccclassArg);
+            }
+            continue;
+        }
+        if (isCcComponentBase(baseName)) {
             const name = ccclassArg === 'bare' ? stem : ccclassArg;
             if (!localName) {
                 if (name) poisonNames.add(name);
@@ -210,8 +270,8 @@ function analyzeTsScript(source, filename) {
             componentSlotUsed = true;
             componentName = name;
         } else if (baseName) {
-            // Unprovable custom superclass: may extend Component at runtime,
-            // so taint the module slot and poison both localName and stem (when bare).
+            // Unprovable custom superclass (or locally declared Component): may or may not
+            // extend cc.Component at runtime, so taint slot and poison names.
             slotTainted = true;
             if (ccclassArg === 'bare') {
                 if (localName) poisonNames.add(localName);
@@ -349,12 +409,14 @@ function textBinding(scene, { byCid, byName }) {
                     continue;
                 }
             } else {
+                // Follow decode.ts resolveClassId: check built-ins before user scripts by name.
+                if (isBuiltinComponent(typeKey)) continue;
                 script = byCid.get(typeKey) ?? byName.get(typeKey);
                 if (script === AMBIGUOUS) return;
                 if (!script) {
-                    if (!isBuiltinComponent(typeKey) && (properties === MULTILINE_FLOW
+                    if (properties === MULTILINE_FLOW
                         || (typeof properties === 'string' && properties.startsWith('*'))
-                        || (properties instanceof Map && !isFalseOrUnresolved(properties.get('enabled'))))) return;
+                        || (properties instanceof Map && !isFalseOrUnresolved(properties.get('enabled')))) return;
                     continue;
                 }
             }

@@ -7,7 +7,7 @@ const { DatabaseSync } = require('node:sqlite');
 
 const { sourceFingerprint } = require('../scripts/project-files.cjs');
 const { projectSceneFormat } = require('../scripts/engine-selection.cjs');
-const { conflictNames, installed, receiptSceneFormat } = require('../scripts/agent-release.cjs');
+const { conflictNames, installed, playtestGuideMatchesFormat, receiptSceneFormat } = require('../scripts/agent-release.cjs');
 
 const WEB_GUIDE = '.cocos-agent/web-playtest.md';
 const SKILL_LAYOUT = '.agents/skills/cocos-game-development';
@@ -47,12 +47,13 @@ function playtestGuide(root) {
     for (const entry of release?.preservedGuides || []) {
         if (entry && typeof entry === 'object' && entry.format !== format && entry.file) conflicts.add(entry.file);
     }
-    const webGuideExists = Boolean(fileInfo(path.join(root, WEB_GUIDE))?.isFile());
+    const webGuidePath = path.join(root, WEB_GUIDE);
+    const webGuideExists = Boolean(fileInfo(webGuidePath)?.isFile());
     const ownedWebGuide = release
         ? release.web === true && release.sceneFormat === format && !conflicts.has(WEB_GUIDE)
         : !releaseExists && format === 'json' && Boolean(webReceipt && Object.hasOwn(webReceipt, WEB_GUIDE))
             && (!skill || skill.sceneFormat === 'json');
-    if (webGuideExists && ownedWebGuide) {
+    if (webGuideExists && ownedWebGuide && playtestGuideMatchesFormat(webGuidePath, format)) {
         return { guide: WEB_GUIDE, conflicting: false, format, extension, note: `格式见 ${WEB_GUIDE}。` };
     }
     const provenLayout = release && release.sceneFormat === format
@@ -61,7 +62,8 @@ function playtestGuide(root) {
             ? skill.layout : null;
     if (provenLayout) {
         const candidate = `${provenLayout}/references/web-playtest.md`;
-        if (!conflicts.has(candidate) && fileInfo(path.join(root, candidate))?.isFile()) {
+        const candidatePath = path.join(root, candidate);
+        if (!conflicts.has(candidate) && fileInfo(candidatePath)?.isFile() && playtestGuideMatchesFormat(candidatePath, format)) {
             return {
                 guide: candidate, conflicting: true, format, extension,
                 note: `格式见 ${candidate}（当前 sceneFormat=${format}，scene 和 extraScenes 须使用 ${extension} 场景路径）。`,

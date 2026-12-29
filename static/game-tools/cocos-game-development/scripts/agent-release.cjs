@@ -214,4 +214,23 @@ function record(base, project, previous, { version, digest }, { pinkDocs, web, s
     return hash;
 }
 
-module.exports = { MAX_RECEIPT_BYTES, conflictNames, conflictPath, installed, markdownFiles, older, parseReceiptBytes, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, toolFile };
+function isPlaytestGuide(file) {
+    return file === '.cocos-agent/web-playtest.md' || (typeof file === 'string' && file.endsWith('/references/web-playtest.md'));
+}
+
+function playtestGuideMatchesFormat(filePath, targetFormat) {
+    try {
+        const info = fs.statSync(filePath);
+        if (!info.isFile() || info.size > 512 * 1024) return false;
+        const text = fs.readFileSync(filePath, 'utf8');
+        const hasSceneExample = /"(?:scene|extraScenes)"\s*:\s*(?:"[^"]*\.scene"|\[[^\]]*\.scene")/i.test(text);
+        const hasTsceneExample = /"(?:scene|extraScenes)"\s*:\s*(?:"[^"]*\.tscene"|\[[^\]]*\.tscene")/i.test(text);
+        if (targetFormat === 'text') return !hasSceneExample;
+        if (targetFormat === 'json') return !hasTsceneExample;
+        return false;
+    } catch {
+        return false;
+    }
+}
+
+module.exports = { MAX_RECEIPT_BYTES, conflictNames, conflictPath, installed, isPlaytestGuide, markdownFiles, older, parseReceiptBytes, playtestGuideMatchesFormat, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, toolFile };

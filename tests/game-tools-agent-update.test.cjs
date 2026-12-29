@@ -1170,3 +1170,67 @@ test('ENOTDIR on settings/v2 fails closed before any writes while absent config 
     assert.equal(JSON.parse(read(release)).sceneFormat, 'json');
     assert.equal(fs.existsSync(tsceneGuide), false);
 });
+
+test('dangling settings/v2 symlink fails closed on strict upgrade while working symlink stays in text mode', t => {
+    if (process.platform === 'win32') return t.skip('directory symlinks require elevation on Windows');
+    const { game, docs, release, update, run } = fixture(t);
+    fs.rmSync(join(game, 'settings/cocos.config.json'), { force: true });
+    fs.mkdirSync(join(game, 'settings/v2/packages'), { recursive: true });
+    fs.writeFileSync(join(game, 'settings/v2/packages/project.json'), JSON.stringify({ sceneFormat: 'text' }));
+    run(update, ['--confirm', notice(run(update))]);
+    const tsceneGuide = join(docs, 'references/tscene.md');
+    assert.equal(fs.existsSync(tsceneGuide), true);
+
+    // Move settings/v2 to settings/moved and symlink settings/v2 -> moved (working control).
+    fs.renameSync(join(game, 'settings/v2'), join(game, 'settings/moved'));
+    fs.symlinkSync('moved', join(game, 'settings/v2'));
+    assert.match(run(update), /\bAGENT_CURRENT\b/);
+    assert.equal(JSON.parse(read(release)).sceneFormat, 'text');
+
+    // Break the symlink target -> strict upgrade must fail before writing anything.
+    const receipts = [release, ...['skill', 'tools', 'web'].map(n => join(game, '.cocos-agent', `${n}-install.json`))];
+    const beforeFiles = new Map([tsceneGuide, ...receipts].map(file => [file, fs.readFileSync(file)]));
+    fs.renameSync(join(game, 'settings/moved'), join(game, 'settings/gone'));
+    const err = run(update, [], { reject: true });
+    assert.match(err, /project\.json/);
+    for (const [file, bytes] of beforeFiles) assert.deepEqual(fs.readFileSync(file), bytes, file);
+});
+
+test('note-only edit and missing agent-release.json recovery keep incompatible playtest guide conflicting until migrated', t => {
+    const { cli, game, docs, release, run } = fixture(t);
+    const setupScript = join(cli, 'static/game-tools/cocos-game-development/setup.cjs');
+    const webGuide = join(game, '.cocos-agent/web-playtest.md');
+    const refGuide = join(docs, 'references/web-playtest.md');
+    const { playtestGuide } = require(join(cli, 'static/game-tools/cocos-game-development/web-playtest/web-source.cjs'));
+
+    // 1. Append a local note to .cocos-agent/web-playtest.md in JSON mode (keeping Main.scene example).
+    fs.appendFileSync(webGuide, '\n<!-- note-1 -->\n');
+    setFormat(game, 'text');
+    run(setupScript, [game, '--upgrade']);
+    assert.ok(JSON.parse(read(release)).formatConflicts?.includes('.cocos-agent/web-playtest.md'));
+    assert.equal(playtestGuide(game).guide, 'docs/game-agent/cocos-game-development/references/web-playtest.md');
+
+    // 2. Append a second note in text mode WITHOUT migrating Main.scene -> conflict must stay active!
+    fs.appendFileSync(webGuide, '\n<!-- note-2 -->\n');
+    run(setupScript, [game, '--upgrade']);
+    assert.ok(JSON.parse(read(release)).formatConflicts?.includes('.cocos-agent/web-playtest.md'));
+    assert.equal(playtestGuide(game).guide, 'docs/game-agent/cocos-game-development/references/web-playtest.md');
+    assert.match(read(webGuide), /note-1[\s\S]*note-2/);
+
+    // 3. Recovery case: customize both guides with Main.scene, move aside agent-release.json, re-run upgrade.
+    fs.writeFileSync(refGuide, read(refGuide).replace(/\.tscene/g, '.scene') + '\n<!-- ref-note -->\n');
+    fs.unlinkSync(release);
+    run(setupScript, [game, '--upgrade']);
+    const recovered = JSON.parse(read(release));
+    assert.ok(recovered.formatConflicts?.includes('.cocos-agent/web-playtest.md'));
+    assert.ok(recovered.formatConflicts?.includes('docs/game-agent/cocos-game-development/references/web-playtest.md'));
+    assert.equal(playtestGuide(game).guide, null);
+
+    // 4. Genuine migration: replace .scene with .tscene in web-playtest.md -> conflict clears, both notes survive.
+    fs.writeFileSync(webGuide, read(webGuide).replace(/\.scene/g, '.tscene'));
+    run(setupScript, [game, '--upgrade']);
+    const migrated = JSON.parse(read(release));
+    assert.ok(!migrated.formatConflicts?.includes('.cocos-agent/web-playtest.md'));
+    assert.equal(playtestGuide(game).guide, '.cocos-agent/web-playtest.md');
+    assert.match(read(webGuide), /note-1[\s\S]*note-2/);
+});

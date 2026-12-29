@@ -5,6 +5,7 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 const installer = require('../install.cjs');
 const { checkPreviewScripts } = require('../legacy-web.cjs');
+const { playtestGuideMatchesFormat } = require('../scripts/agent-release.cjs');
 const { projectSceneFormat, resolveExecutable } = require('../scripts/engine-selection.cjs');
 const { resolvePlaywright } = require('./portable-tools.cjs');
 
@@ -123,8 +124,13 @@ function installClient(project, tools = null, { upgrade = false, cleanupLegacy =
                 const matchesPrior = Boolean(priorGuideEntry
                     && typeof current === 'string' && current !== 'occupied'
                     && (priorGuideEntry.hash === null || current === priorGuideEntry.hash));
-                if (typeof current === 'string' && current !== 'occupied' && (switching || priorGuideEntry)) {
-                    const originFormat = matchesPrior ? (priorGuideEntry.format ?? previousFormat) : previousFormat;
+                const contentCompatible = typeof current === 'string' && current !== 'occupied'
+                    && playtestGuideMatchesFormat(destination, sceneFormat);
+                if (typeof current === 'string' && current !== 'occupied' && (switching || priorGuideEntry || !contentCompatible)) {
+                    const oppositeFormat = sceneFormat === 'text' ? 'json' : 'text';
+                    const originFormat = !contentCompatible
+                        ? (priorGuideEntry?.format && priorGuideEntry.format !== sceneFormat ? priorGuideEntry.format : oppositeFormat)
+                        : matchesPrior ? (priorGuideEntry.format ?? previousFormat) : previousFormat;
                     keepGuidePreserved = { file: guide, hash: current, format: originFormat };
                     if (originFormat !== sceneFormat) keepGuideConflict = keepGuidePreserved;
                 }
