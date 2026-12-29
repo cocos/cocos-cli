@@ -7,12 +7,15 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, fork } = require('node:child_process');
 const ts = require('typescript');
-const { resolveEngineSelection } = require('../engine-path');
+const { resolveEngineSelection, resolveRuntimeEnginePath, resolveEnginePath, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig } = require('../engine-path');
 const cli = path.resolve(__dirname, '../..');
 
 function fixture(t) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'engine selection '));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const previous = process.env.COCOS_ENGINE_STORE;
+    process.env.COCOS_ENGINE_STORE = path.join(root, 'store');
+    t.after(() => { if (previous === undefined) delete process.env.COCOS_ENGINE_STORE; else process.env.COCOS_ENGINE_STORE = previous; });
     return root;
 }
 function write(root, file, content) {
@@ -39,21 +42,89 @@ function compile(root, source, dest) {
     }).outputText);
 }
 
-test('explicit > project > local > built-in; relative paths use their intended root', t => {
+test('explicit > project > global > CLI local > built-in, with independent install roots', t => {
     const root = fixture(t);
     const builtin = engine(root, 'packages/engine');
     const local = engine(root, 'local engine');
-    const project = engine(root, 'project engine');
+    const official = engine(root, 'official/engines/4.0.0-beta.3', '4.0.0-beta.3');
+    const custom = engine(root, 'custom/engines/team engine');
     const explicit = engine(root, 'explicit engine');
-    assert.equal(resolveEngineSelection(root).path, builtin);
+    const projectRoot = path.join(root, 'game');
+    write(projectRoot, 'package.json', { name: 'game', fallbackCli: { version: '0.2.0-beta.2' } });
+    write(projectRoot, 'settings/cocos.config.json', { engineSdk: { path: 'ignored' } });
+    write(projectRoot, '.pink/settings.json', { 'cocos.toolchain': { engineSdk: { path: 'ignored' } } });
+    assert.equal(resolveEngineSelection(root, { projectRoot }).path, builtin);
     write(root, 'config.local.json', { enginePath: 'local engine' });
     assert.equal(resolveEngineSelection(root).path, local);
-    const projectSettings = { projectRoot: path.join(root, 'game'), projectConfig: { path: '../project engine' } };
-    assert.equal(resolveEngineSelection(root, projectSettings).path, project);
-    assert.equal(resolveEngineSelection(root, { ...projectSettings, explicitPath: path.relative(process.cwd(), explicit) }).path, explicit);
+    const global = { type: 'official', version: '4.0.0-beta.3', officialLocation: path.join(root, 'official'), customLocation: path.join(root, 'custom') };
+    writeGlobalEngineConfig(global);
+    assert.deepEqual(readGlobalEngineConfig(), global);
+    assert.equal(resolveEngineSelection(root, { projectRoot }).source, 'global');
+    assert.equal(resolveRuntimeEnginePath(root), official);
+    assert.equal(resolveEnginePath(root), local);
+    const sdk = { type: 'custom', dirName: 'team engine', version: '4.0.0' };
+    writeProjectEngineConfig(projectRoot, { engineSdk: { ...sdk, customLocation: 'not portable' } });
+    assert.deepEqual(readProjectEngineConfig(projectRoot), { engineSdk: sdk, fallbackCli: { version: '0.2.0-beta.2' } });
+    assert.equal(resolveEngineSelection(root, { projectRoot }).path, custom);
+    assert.equal(resolveEngineSelection(root, { projectRoot, explicitPath: path.relative(process.cwd(), explicit) }).path, explicit);
+    writeProjectEngineConfig(projectRoot, { engineSdk: null, fallbackCli: { version: '0.2.0-beta.4' } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'))), { name: 'game', fallbackCli: { version: '0.2.0-beta.4' } });
+    assert.equal(resolveEngineSelection(root, { projectRoot }).path, official);
+    writeGlobalEngineConfig({ ...sdk, customLocation: global.customLocation });
+    assert.equal(resolveEngineSelection(root).path, custom);
     write(root, 'config.local.json', '{broken');
-    assert.equal(resolveEngineSelection(root, projectSettings).path, project);
+    assert.equal(resolveEngineSelection(root).path, custom);
+    writeGlobalEngineConfig({});
     assert.throws(() => resolveEngineSelection(root), /Cannot read CLI local configuration/);
+});
+
+test('default global file is independent of redirected installations and preserves unrelated data', t => {
+    const home = fixture(t);
+    const env = { ...process.env, HOME: home, USERPROFILE: home };
+    delete env.COCOS_ENGINE_STORE;
+    const file = write(home, '.cocos/engines/config.json', { keep: true });
+    const installed = engine(home, 'redirected/engines/4.0.0');
+    const output = execFileSync(process.execPath, ['-e', `
+        const api = require('./workflow/engine-path');
+        api.writeGlobalEngineConfig({ type: 'official', version: '4.0.0', officialLocation: process.argv[1] });
+        console.log(api.resolveEngineSelection(process.cwd()).path);
+    `, path.join(home, 'redirected')], { cwd: cli, env, encoding: 'utf8' });
+    assert.equal(output.trim(), installed);
+    assert.equal(JSON.parse(fs.readFileSync(file)).keep, true);
+});
+
+test('configuration errors do not replace existing files or silently select another version', t => {
+    const root = fixture(t);
+    const selected = engine(root, 'packages/engine');
+    const file = write(root, 'package.json', { name: 'test' });
+    assert.throws(() => writeProjectEngineConfig(root, { fallbackCli: { version: 'latest' } }), /fallbackCli.version/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'test' });
+    write(root, 'store/config.json', '{broken');
+    assert.throws(() => resolveEngineSelection(root), /config.json/);
+    assert.equal(resolveEngineSelection(root, { explicitPath: selected }).path, selected);
+    assert.throws(() => writeGlobalEngineConfig({}), /config.json/);
+    assert.equal(fs.readFileSync(path.join(root, 'store/config.json'), 'utf8'), '{broken');
+    write(root, 'store/config.json', { engineSdk: { officialLocation: 'relative' } });
+    assert.throws(() => resolveEngineSelection(root), /officialLocation/);
+});
+
+test('project pins are complete and portable, never merged with the global default', t => {
+    const root = fixture(t);
+    engine(root, 'packages/engine');
+    writeGlobalEngineConfig({ type: 'official', version: '4.0.0' });
+    for (const engineSdk of [null, [], {}, { version: '4.0.0' }, { type: 'unknown', version: '4.0.0' },
+        { type: 'official', version: '^4.0.0' }, { type: 'official', version: '../foo' }, { type: 'official' }]) {
+        write(root, 'package.json', { engineSdk });
+        assert.throws(() => resolveEngineSelection(root, { projectRoot: root }), /engineSdk/);
+    }
+    for (const dirName of [undefined, '', '.', '..', 'x/y', 'x\\y', 'C:engine', ' bad ']) {
+        write(root, 'package.json', { engineSdk: { type: 'custom', version: '4.0.0', dirName } });
+        assert.throws(() => resolveEngineSelection(root, { projectRoot: root }), /dirName/);
+    }
+    write(root, 'package.json', { engineSdk: { type: 'official', version: '4.0.0' } });
+    assert.throws(() => resolveEngineSelection(root, { projectRoot: root }), /no fallback/);
+    engine(root, 'store/4.0.0', '4.0.1');
+    assert.throws(() => resolveEngineSelection(root), /requires 4.0.0; actual 4.0.1/);
 });
 
 test('invalid selected paths and identity mismatches fail without falling back', t => {
@@ -61,10 +132,9 @@ test('invalid selected paths and identity mismatches fail without falling back',
     const selected = engine(root, 'packages/engine');
     assert.throws(() => resolveEngineSelection(root, { explicitPath: path.join(root, 'missing') }), /no fallback/);
     assert.throws(() => resolveEngineSelection(root, { explicitPath: '' }), /non-empty/);
-    assert.throws(() => resolveEngineSelection(root, { projectRoot: root, projectConfig: { path: '' } }), /engineSdk.path must be a non-empty path/);
-    assert.throws(() => resolveEngineSelection(root, { explicitPath: selected, projectConfig: { version: '4.0.1' } }), /engineSdk.version requires 4.0.1; actual 4.0.0/);
-    assert.throws(() => resolveEngineSelection(root, { projectConfig: { version: '' } }), /engineSdk.version must be a non-empty version string/);
-    assert.equal(resolveEngineSelection(root, { projectConfig: { version: '4.0.0', revision: 'stale' } }).revision, 'custom-1');
+    assert.throws(() => resolveEngineSelection(root, { explicitPath: selected, projectConfig: { type: 'official', version: '4.0.1' } }), /engineSdk.version requires 4.0.1; actual 4.0.0/);
+    assert.throws(() => resolveEngineSelection(root, { projectConfig: { type: 'official', version: '' } }), /engineSdk.version.*exact/);
+    assert.equal(resolveEngineSelection(root, { explicitPath: selected, projectConfig: { type: 'official', version: '4.0.0', revision: 'stale' } }).revision, 'custom-1');
     write(selected, 'engine-sdk.json', { schemaVersion: 1, engineVersion: '4.0.1', revision: 'wrong' });
     assert.throws(() => resolveEngineSelection(root), /engineVersion differs from package.json.version/);
     write(selected, 'engine-sdk.json', { engineVersion: '4.0.1' });
@@ -96,10 +166,10 @@ test('independent project processes can select different versions and ignore leg
     `;
     for (const version of ['4.0.0-beta.2', '4.0.0-beta.3']) {
         const name = `engine-${version}`;
-        const selected = engine(root, name, version);
+        const selected = engine(root, 'store/' + name, version);
         const project = path.join(root, `project-${version}`);
-        const config = { version: '1.0.0', engineSdk: { path: `../${name}`, version, revision: 'stale' } };
-        const filename = write(project, 'settings/cocos.config.json', config);
+        const config = { version: '1.0.0', engineSdk: { type: 'custom', dirName: name, version, revision: 'stale' } };
+        const filename = write(project, 'package.json', config);
         const before = fs.readFileSync(filename, 'utf8');
         assert.match(sourceProcess(select, [project, selected, version]), /selected project engine/);
         assert.equal(fs.readFileSync(filename, 'utf8'), before);
@@ -111,7 +181,7 @@ test('explicit API override wins over the CLI override, and a process cannot swi
     const selected = engine(root, 'explicit');
     const other = engine(root, 'other');
     const project = path.join(root, 'project');
-    write(project, 'settings/cocos.config.json', { version: '1.0.0', engineSdk: { path: '../missing', version: '4.0.0' } });
+    write(project, 'package.json', { version: '1.0.0', engineSdk: { type: 'custom', dirName: 'missing', version: '4.0.0' } });
     sourceProcess(`
         const assert = require('node:assert/strict');
         const { selectProjectEngine, selectEnginePath } = require('./src/core/engine/selection');
@@ -152,7 +222,7 @@ test('CLI help and version do not read local engine configuration or engine file
                 const original = fs[name];
                 fs[name] = function(file, ...args) {
                     const p = String(file).replaceAll('\\\\', '/');
-                    if (p.endsWith('/config.local.json') || p.includes('/packages/engine/')) {
+                    if (p.endsWith('/engines/config.json') || p.endsWith('/config.local.json') || p.includes('/packages/engine/')) {
                         forbiddenReads++;
                         console.error(new Error('Unexpected engine read: ' + p).stack);
                         throw new Error('Engine unavailable for help');

@@ -1,25 +1,11 @@
+const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { findManagedEngine, readManagedEngine } = require('./engine-parts');
-
-/**
- * The engine shipped inside the CLI (the repo.json destination). Only runtime selection goes on to the engine a CLI
- * installed without one has downloaded; source management commands (fetch:engine, install:engine, ...) keep targeting the checkout.
- */
-function defaultEnginePath(cliRoot, version, { useStore = false } = {}) {
-    const bundled = path.join(cliRoot, 'packages', 'engine');
-    if (!useStore || fs.existsSync(path.join(bundled, 'package.json'))) return bundled;
-    return findManagedEngine(cliRoot, { version }) ?? bundled;
-}
+const { engineStoreRoot, findManagedEngine, readLocalConfig, readManagedEngine } = require('./engine-parts');
 
 /** enginePath from config.local.json, relative to the CLI root. Undefined when it is not set. */
 function configuredEnginePath(cliRoot) {
-    const configPath = path.join(cliRoot, 'config.local.json');
-    if (!fs.existsSync(configPath)) return undefined;
-    let config;
-    try { config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '')); }
-    catch (error) { throw new Error(`Cannot read CLI local configuration ${configPath}: ${error.message}`); }
-    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`Expected an object in ${configPath}`);
+    const { file: configPath, config } = readLocalConfig(cliRoot);
     if (!Object.hasOwn(config, 'enginePath')) return undefined;
     if (typeof config.enginePath !== 'string' || !config.enginePath.trim()) throw new Error(`enginePath in ${configPath} must be a non-empty path`);
     return path.resolve(cliRoot, config.enginePath);
@@ -35,48 +21,167 @@ function assertSdkComplete(root) {
     }
 }
 
-function resolveEnginePathWith(root, explicitPath, version, options) {
+/** Source management always targets the checkout, independent of runtime selections. */
+function resolveEnginePath(root, explicitPath) {
     const cliRoot = path.resolve(root);
     if (explicitPath !== undefined) {
         if (typeof explicitPath !== 'string' || !explicitPath.trim()) throw new Error('engine-path must be a non-empty path');
         return path.resolve(explicitPath);
     }
-    return configuredEnginePath(cliRoot) ?? defaultEnginePath(cliRoot, version, options);
+    return configuredEnginePath(cliRoot) ?? path.join(cliRoot, 'packages', 'engine');
 }
 
-/** Engine source of this checkout for build and maintenance tooling: enginePath, else the repo.json destination. */
-function resolveEnginePath(root, explicitPath, version) {
-    return resolveEnginePathWith(root, explicitPath, version, { useStore: false });
+// PinK and the CLI can read and update these files without starting a project or loading engine code.
+const globalEngineConfigPath = () => path.join(engineStoreRoot(), 'config.json');
+
+function readObject(file, optional = false) {
+    let value;
+    try {
+        value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    } catch (error) {
+        if (optional && error.code === 'ENOENT') return {};
+        throw new Error(`Cannot read ${file}: ${error.message}`);
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Expected an object in ${file}`);
+    return value;
 }
 
-/** The engine the CLI runs with: like resolveEnginePath, but a CLI without a bundled engine uses the downloaded one. */
-function resolveRuntimeEnginePath(root, explicitPath, version) {
-    return resolveEnginePathWith(root, explicitPath, version, { useStore: true });
+function validateVersion(version, field) {
+    // Source-management commands also import this module before npm install.
+    if (typeof version !== 'string' || !/^\d/.test(version) || version.trim() !== version || !require('semver').valid(version)) {
+        throw new Error(`${field} must be an exact semantic version`);
+    }
 }
 
-/**
- * Which directory is asked for, and by whom. Does not look inside it.
- * `configured` is false when nobody named a directory: the engine is then the CLI's own or a downloaded one.
- */
-function locateEngine(root, { explicitPath, projectRoot, projectConfig = {} } = {}) {
-    if (!projectConfig || typeof projectConfig !== 'object' || Array.isArray(projectConfig)) throw new Error('engineSdk must be an object');
-    if (explicitPath !== undefined) return { path: resolveEnginePath(root, explicitPath), source: 'explicit', configured: true };
-    if (Object.hasOwn(projectConfig, 'path')) {
-        if (typeof projectConfig.path !== 'string' || !projectConfig.path.trim()) throw new Error('engineSdk.path must be a non-empty path');
-        if (!projectRoot) throw new Error('Project root is required for engineSdk.path');
-        return { path: path.resolve(projectRoot, projectConfig.path), source: 'project', configured: true };
+function validateEngineSdk(sdk, file) {
+    if (!sdk || typeof sdk !== 'object' || Array.isArray(sdk)) throw new Error(`engineSdk in ${file} must be an object`);
+    if (sdk.type !== 'official' && sdk.type !== 'custom') throw new Error(`engineSdk.type in ${file} must be official or custom`);
+    validateVersion(sdk.version, `engineSdk.version in ${file}`);
+    if ('path' in sdk) throw new Error(`engineSdk.path is not supported in ${file}. Use --engine-path for a one-off override.`);
+    if (sdk.type === 'custom') {
+        const name = sdk.dirName;
+        if (typeof name !== 'string' || !name.trim() || name !== name.trim() || /[\\/:\0]|\.$/.test(name)) {
+            throw new Error(`engineSdk.dirName in ${file} must be a single directory name`);
+        }
+    }
+    return sdk;
+}
+
+function projectFile(projectRoot) {
+    if (!fs.statSync(projectRoot, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error(`Not a project directory: ${projectRoot}`);
+    }
+    return path.join(projectRoot, 'package.json');
+}
+
+/** Read the two project bindings. A fallback CLI never constrains engine selection. */
+function readProjectEngineConfig(projectRoot) {
+    const file = projectFile(projectRoot);
+    const { engineSdk, fallbackCli } = readObject(file, true);
+    if (engineSdk !== undefined) validateEngineSdk(engineSdk, file);
+    return { engineSdk, fallbackCli };
+}
+
+function readGlobalEngineConfig() {
+    const file = globalEngineConfigPath();
+    const { engineSdk } = readObject(file, true);
+    if (engineSdk === undefined) return {};
+    if (!engineSdk || typeof engineSdk !== 'object' || Array.isArray(engineSdk)) throw new Error(`engineSdk in ${file} must be an object`);
+    return engineSdk;
+}
+
+function engineDirectory(config, type) {
+    const key = type === 'official' ? 'officialLocation' : 'customLocation';
+    if (config[key] === undefined) return engineStoreRoot();
+    if (typeof config[key] !== 'string' || !path.isAbsolute(config[key])) {
+        throw new Error(`engineSdk.${key} in ${globalEngineConfigPath()} must be an absolute directory`);
+    }
+    return path.join(config[key], 'engines');
+}
+
+// Replace only the requested fields, keeping unrelated package and machine settings.
+function saveConfig(file, config) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const temp = `${file}.${randomUUID()}.tmp`;
+    try {
+        fs.writeFileSync(temp, JSON.stringify(config, null, 2) + '\n', { flag: 'wx' });
+        fs.renameSync(temp, file);
+    } finally {
+        fs.rmSync(temp, { force: true });
+    }
+}
+
+/** Patch the project bindings independently. An explicit null clears that binding. */
+function writeProjectEngineConfig(projectRoot, changes) {
+    const file = projectFile(projectRoot);
+    const pkg = readObject(file);
+    if (Object.hasOwn(changes, 'engineSdk')) {
+        const sdk = changes.engineSdk;
+        if (sdk === null) delete pkg.engineSdk;
+        else {
+            validateEngineSdk(sdk, file);
+            pkg.engineSdk = { type: sdk.type, version: sdk.version, ...(sdk.type === 'custom' && { dirName: sdk.dirName }) };
+        }
+    }
+    if (Object.hasOwn(changes, 'fallbackCli')) {
+        if (changes.fallbackCli === null) delete pkg.fallbackCli;
+        else {
+            validateVersion(changes.fallbackCli?.version, 'fallbackCli.version');
+            pkg.fallbackCli = { version: changes.fallbackCli.version };
+        }
+    }
+    saveConfig(file, pkg);
+}
+
+function globalSelection(sdk) {
+    if (sdk && typeof sdk === 'object' && !Array.isArray(sdk)
+        && !['type', 'version', 'dirName', 'path'].some(key => Object.hasOwn(sdk, key))) return undefined;
+    return validateEngineSdk(sdk, globalEngineConfigPath());
+}
+
+/** Replace the machine's engineSdk, including its optional installation roots. */
+function writeGlobalEngineConfig(engineSdk) {
+    const file = globalEngineConfigPath();
+    const config = readObject(file, true);
+    globalSelection(engineSdk);
+    engineDirectory(engineSdk, 'official');
+    engineDirectory(engineSdk, 'custom');
+    config.engineSdk = engineSdk;
+    saveConfig(file, config);
+}
+
+/** Select a directory without loading the engine. An explicit path still has to match the project's version. */
+function locateEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
+    const project = projectConfig === undefined
+        ? projectRoot && readProjectEngineConfig(projectRoot).engineSdk
+        : validateEngineSdk(projectConfig, 'project configuration');
+    if (explicitPath !== undefined) {
+        return { path: resolveEnginePath(root, explicitPath), source: 'explicit', configured: true, version: project?.version };
+    }
+    const machine = readGlobalEngineConfig();
+    const sdk = project || globalSelection(machine);
+    if (sdk) {
+        const store = engineDirectory(machine, sdk.type);
+        const name = sdk.type === 'custom' ? sdk.dirName : sdk.version;
+        return { path: path.join(store, name), source: project ? 'project' : 'global', configured: true, version: sdk.version, type: sdk.type };
     }
     const cliRoot = path.resolve(root);
     const configured = configuredEnginePath(cliRoot);
     if (configured) return { path: configured, source: 'default', configured: true };
-    const version = typeof projectConfig.version === 'string' && projectConfig.version.trim() ? projectConfig.version : undefined;
-    return { path: defaultEnginePath(cliRoot, version, { useStore: true }), source: 'default', configured: false };
+    const store = engineDirectory(machine, 'official');
+    const bundled = path.join(cliRoot, 'packages', 'engine');
+    const selected = fs.existsSync(path.join(bundled, 'package.json')) ? bundled : findManagedEngine(cliRoot, { store }) ?? bundled;
+    return { path: selected, source: 'default', configured: false, store };
+}
+
+function resolveRuntimeEnginePath(root, explicitPath, version) {
+    const projectConfig = version === undefined ? undefined : { type: 'official', version };
+    return locateEngine(root, { explicitPath, projectConfig }).path;
 }
 
 /** Resolve one SDK identity without loading engine code or writing project files. */
 function resolveEngineSelection(root, options = {}) {
-    const { projectConfig = {} } = options;
-    const { path: located, source } = locateEngine(root, options);
+    const { path: located, source, version: expected } = locateEngine(root, options);
     let selected = located;
     const read = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
     try {
@@ -96,16 +201,14 @@ function resolveEngineSelection(root, options = {}) {
         const managed = readManagedEngine(selected);
         if (managed && managed.engineVersion !== pkg.version) throw new Error('Downloaded engine parts belong to a different engine version than package.json.version');
         const revision = metadata?.revision ?? managed?.revision;
-        // Project settings only pin path/version after Engine SDK packaging; revision stays an SDK identity field.
-        if (Object.hasOwn(projectConfig, 'version')) {
-            const expected = projectConfig.version;
-            if (typeof expected !== 'string' || !expected.trim()) throw new Error('engineSdk.version must be a non-empty version string');
-            if (pkg.version !== expected) throw new Error(`engineSdk.version requires ${expected}; actual ${pkg.version}`);
-        }
+        if (expected !== undefined && pkg.version !== expected) throw new Error(`engineSdk.version requires ${expected}; actual ${pkg.version}`);
         return { path: selected, version: pkg.version, revision, source };
     } catch (error) {
         throw new Error(`Cannot use Engine SDK at ${selected}: ${error.message}. Configure a valid engine path; no fallback was attempted.`);
     }
 }
 
-module.exports = { assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveRuntimeEnginePath, resolveEngineSelection, locateEngine };
+module.exports = {
+    assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveRuntimeEnginePath, resolveEngineSelection, locateEngine,
+    globalEngineConfigPath, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
+};

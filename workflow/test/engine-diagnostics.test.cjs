@@ -19,6 +19,9 @@ function fixture(t) {
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     write(root, 'package.json', { version: '1.2.3' });
     write(root, 'engine-compatibility.json', policy);
+    const previous = process.env.COCOS_ENGINE_STORE;
+    process.env.COCOS_ENGINE_STORE = root;
+    t.after(() => { if (previous === undefined) delete process.env.COCOS_ENGINE_STORE; else process.env.COCOS_ENGINE_STORE = previous; });
     const engine = path.join(root, 'custom engine');
     write(engine, 'package.json', { version: '4.0.0' });
     write(engine, 'engine-sdk.json', { schemaVersion: 1, engineVersion: '4.0.0', revision: 'custom-42' });
@@ -44,7 +47,7 @@ test('diagnostics report exact identity and are read-only', t => {
 test('diagnostics use the project path and check the version on explicit overrides', t => {
     const { root, engine, project } = fixture(t);
     assert.equal(diagnose(root).engine.path, engine);
-    write(project, 'settings/cocos.config.json', { engineSdk: { path: '../custom engine', version: '4.0.0', revision: 'stale' } });
+    write(project, 'package.json', { engineSdk: { type: 'custom', dirName: 'custom engine', version: '4.0.0', revision: 'stale' } });
     const explicit = diagnose(root, { projectRoot: project, explicitPath: engine });
     assert.equal(explicit.ok, true);
     assert.equal(explicit.engine.source, 'explicit');
@@ -53,21 +56,25 @@ test('diagnostics use the project path and check the version on explicit overrid
     assert.equal(selected.engine.source, 'project');
     assert.equal(selected.engine.path, engine);
     assert.equal(selected.engine.revision, 'custom-42');
-    write(project, 'settings/cocos.config.json', { engineSdk: { path: '../custom engine', version: '4.0.1' } });
+    write(project, 'package.json', { engineSdk: { type: 'custom', dirName: 'custom engine', version: '4.0.1' } });
     for (const explicitPath of [undefined, engine]) {
         const result = diagnose(root, { projectRoot: project, explicitPath });
         assert.equal(result.ok, false);
         assert.match(result.errors[0], /engineSdk.version requires 4.0.1; actual 4.0.0/);
     }
 });
-test('doctor reads modern and legacy project engine settings without migrating them', t => {
+test('doctor ignores retired engine settings without migrating them', t => {
     const { root, project } = fixture(t);
     const legacy = path.join(project, 'cocos.config.json');
     write(project, 'cocos.config.json', { engineSdk: { path: './missing' } });
     const before = fs.readFileSync(legacy);
     assert.equal(diagnose(root, { projectRoot: project }).ok, true);
     fs.unlinkSync(path.join(project, 'settings/cocos.config.json'));
-    assert.equal(diagnose(root, { projectRoot: project }).ok, false);
+    assert.equal(diagnose(root, { projectRoot: project }).ok, true);
+    write(project, 'package.json', { engineSdk: { type: 'custom', dirName: 'missing', version: '4.0.0' } });
+    const report = diagnose(root, { projectRoot: project, defaultRegistry: 'https://example.invalid' });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.warnings, []);
     assert.deepEqual(fs.readFileSync(legacy), before);
     assert.match(diagnose(root, { projectRoot: legacy }).errors[0], /Not a project directory/);
 });

@@ -517,16 +517,17 @@ function splitFixture(t, { nested = false } = {}) {
     const firstEngine = nested ? 'node_modules/engine A' : 'engine A';
     const engineA = path.join(workspace, firstEngine);
     const engineB = path.join(workspace, 'engine B');
-    for (const dir of [firstEngine, 'engine B']) put(dir + '/package.json', '{"version":"4.0"}');
+    for (const dir of [firstEngine, 'engine B']) put(dir + '/package.json', '{"version":"4.0.0"}');
     for (const file of ['workflow/engine-path.js', 'workflow/engine-parts.js']) {
         sdkFile(file, fs.readFileSync(path.resolve(__dirname, '../../../..', file)));
     }
-    put('games/demo/package.json', '{"name":"demo","dependencies":{"game-rules":"1.0.0"}}');
+    fs.cpSync(path.dirname(require.resolve('semver/package.json')), path.join(sdk, 'node_modules/semver'), { recursive: true });
+    const config = put('games/demo/package.json', JSON.stringify({ name: 'demo', dependencies: { 'game-rules': '1.0.0' },
+        engineSdk: { type: 'custom', version: '4.0.0', dirName: 'engine A' } }));
     put('games/demo/assets/Main.scene', '[]');
     put('games/demo/assets/Main.scene.meta', '{"uuid":"main"}');
     put('games/demo/assets/Rules.js', "module.exports = require('game-rules');");
-    const config = put('games/demo/settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engineA } }));
-    put('games/demo/settings/game-agent-playtest.json', '{"scene":"assets/Main.scene","steps":[{}]}');
+    put('games/demo/settings/game-agent-playtest.json', '{"scene":"assets/Main.scene"}');
     const rules = put('node_modules/game-rules/index.js', 'module.exports = true;');
     assert(!fs.existsSync(path.join(root, 'node_modules')));
     sdkFile('package.json', '{"name":"cocos-cli","version":"1"}');
@@ -542,7 +543,7 @@ function splitFixture(t, { nested = false } = {}) {
         fs.mkdirSync(temp, { recursive: true });
         const record = {
             schemaVersion: 1, status: 'initialized', cli: { path: process.cwd(), version: '1' },
-            engine: { path: engine, version: '4.0' },
+            engine: { path: engine, version: '4.0.0' },
         };
         const mode = process.env.FIXTURE_MODE;
         const state = path.join(engine, '.engine-parts/engine.json');
@@ -558,7 +559,7 @@ function splitFixture(t, { nested = false } = {}) {
         if (mode === 'wrong-cli') record.cli.version = '0';
         if (mode === 'wrong-version') record.engine.version = '3.0';
         if (mode === 'wrong-revision') record.engine.revision = 'unexpected';
-        if (mode === 'switch') fs.writeFileSync(${JSON.stringify(config)}, JSON.stringify({ engineSdk: { path: ${JSON.stringify(engineB)} } }));
+        if (mode === 'switch') fs.writeFileSync(${JSON.stringify(config)}, JSON.stringify({ engineSdk: { type: 'custom', version: '4.0.0', dirName: 'engine B' } }));
         if (mode !== 'missing') fs.writeFileSync(path.join(temp, 'engine-sdk.json'), mode === 'malformed' ? '{' : JSON.stringify(record));
         fs.mkdirSync(output, { recursive: true });
         fs.writeFileSync(path.join(output, 'index.html'), enabled ? path.basename(engine) : 'disabled');
@@ -587,7 +588,8 @@ function splitFixture(t, { nested = false } = {}) {
         })();
     `;
     const tools = { sdk, node: process.execPath, playwright: put('playwright.cjs', ''), chrome: process.execPath };
-    const driver = put('games/demo/driver.cjs', `void require(${JSON.stringify(require.resolve('./client.cjs'))})
+    const driver = put('games/demo/driver.cjs', `process.env.COCOS_ENGINE_STORE = ${JSON.stringify(path.dirname(engineA))};
+        void require(${JSON.stringify(require.resolve('./client.cjs'))})
         .main(process.argv.slice(2), { root: process.cwd(), clientFile: __filename,
             tools: { ...${JSON.stringify(tools)}, engine_override: process.env.FIXTURE_BINDING }, browser: ${JSON.stringify(browser)} });`);
     put('games/demo/.cocos-agent/preview-client.sha256', sha(fs.readFileSync(driver)));
@@ -747,7 +749,6 @@ test('managed replay checks the inherited compiler, its inputs and splash files 
     fs.writeFileSync(image, 'custom');
     fs.writeFileSync(script, 'original');
     fs.writeFileSync(config, JSON.stringify({
-        engineSdk: { path: engineA },
         builder: {
             common: { engineInfo: { typescript: { path: engineA } } },
             platforms: { 'web-mobile': {
@@ -936,11 +937,12 @@ test('only the author prepares a new engine before matching the host, never the 
     const marker = path.join(engineA, 'prepared');
     sdkFile('dist/core/engine/parts/index.js', `
         const fs = require('node:fs'), path = require('node:path');
-        exports.prepareEngine = async ({ projectConfig }) => {
+        exports.prepareEngine = async request => {
+            const target = require('../../../../workflow/engine-path').locateEngine(__dirname, request).path;
             if (process.env.FIXTURE_ROLE !== 'author') throw new Error('host must not prepare engine');
-            fs.mkdirSync(projectConfig.path, { recursive: true });
-            fs.appendFileSync(path.join(projectConfig.path, 'prepared'), 'once');
-            fs.writeFileSync(path.join(projectConfig.path, 'package.json'), '{"version":"4.0"}');
+            fs.mkdirSync(target, { recursive: true });
+            fs.appendFileSync(path.join(target, 'prepared'), 'once');
+            fs.writeFileSync(path.join(target, 'package.json'), '{"version":"4.0.0"}');
         };`);
     await withHost({ env: { FIXTURE_ROLE: 'host' } }, async () => {
         assert(!fs.existsSync(engineA));
@@ -954,7 +956,7 @@ test('a full CLI prepares the selected managed engine before the first hosted We
     const { sdkFile, engineA, engineB, run, client, withHost } = splitFixture(t);
     fs.mkdirSync(path.join(engineA, '.engine-parts'));
     fs.writeFileSync(path.join(engineA, '.engine-parts/engine.json'),
-        JSON.stringify({ schemaVersion: 1, engineVersion: '4.0', revision: 'r1' }));
+        JSON.stringify({ schemaVersion: 1, engineVersion: '4.0.0', revision: 'r1' }));
     const manager = 'dist/core/engine/parts/index.js';
     sdkFile(manager, `
         const fs = require('node:fs'), path = require('node:path');

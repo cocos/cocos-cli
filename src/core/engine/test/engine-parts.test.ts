@@ -229,23 +229,33 @@ describe('starting an engine from parts', () => {
         expect(resolveEngineSelection(root, {})).toMatchObject({ version: VERSION, revision, source: 'default' });
 
         // 工程钉住了另一个版本：另装一份，两个版本互不影响
-        await prepareEngine({ projectConfig: { version: '4.0.1' } });
+        await prepareEngine({ projectConfig: { type: 'official', version: '4.0.1' } });
         expect(readdirSync(store).sort()).toEqual([VERSION, '4.0.1']);
-        expect(resolveEngineSelection(root, { projectConfig: { version: '4.0.1' } })).toMatchObject({ version: '4.0.1', source: 'default' });
-        expect(resolveEngineSelection(root, { projectConfig: { version: VERSION } })).toMatchObject({ version: VERSION });
+        expect(resolveEngineSelection(root, { projectConfig: { type: 'official', version: '4.0.1' } })).toMatchObject({ version: '4.0.1', source: 'project' });
+        expect(resolveEngineSelection(root, { projectConfig: { type: 'official', version: VERSION } })).toMatchObject({ version: VERSION });
 
         // 已经装好的不再访问下载源
         process.env.COCOS_ENGINE_REGISTRY = join(base, 'gone');
         log.mockClear();
-        await prepareEngine({ projectConfig: { version: VERSION } });
+        await prepareEngine({ projectConfig: { type: 'official', version: VERSION } });
         expect(logged()).toEqual([]);
     });
 
-    it('installs into the project-configured directory when it does not exist yet', async () => {
-        const project = fresh('project');
-        await prepareEngine({ projectRoot: project, projectConfig: { path: 'engine' } });
-        expect(installed(join(project, 'engine'))).toEqual(['core']);
-        expect(existsSync(process.env.COCOS_ENGINE_STORE!)).toBe(false);
+    it('installs the exact global version under officialLocation and never populates a custom directory', async () => {
+        const store = process.env.COCOS_ENGINE_STORE!;
+        const officialLocation = fresh('official');
+        const customLocation = fresh('custom');
+        write(store, 'config.json', { engineSdk: { type: 'official', version: '4.0.1', officialLocation, customLocation } });
+        await prepareEngine();
+        expect(installed(join(officialLocation, 'engines', '4.0.1'))).toEqual(['core']);
+        expect(resolveEngineSelection(root, {})).toMatchObject({ version: '4.0.1', source: 'global' });
+        const projectRoot = fresh('project');
+        write(projectRoot, 'package.json', { engineSdk: { type: 'custom', dirName: 'team', version: VERSION } });
+        await prepareEngine({ projectRoot });
+        expect(existsSync(customLocation)).toBe(false);
+        expect(() => resolveEngineSelection(root, { projectRoot })).toThrow(/no fallback/);
+        write(store, 'config.json', { engineSdk: { officialLocation } });
+        expect(resolveEngineSelection(root, {})).toMatchObject({ version: '4.0.1', source: 'default' });
     });
 
     it('finishes an install that stopped before the base part was written', async () => {

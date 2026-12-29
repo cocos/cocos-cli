@@ -128,10 +128,8 @@ function selectCliSdk(project, { sdk, fallback, profile = readToolProfile(projec
     const split = [[fallback, 'cli'], [profile.sdk, 'previous']].find(([candidate]) =>
         candidate && splitEngineSelection(candidate));
     if (split) {
-        const config = projectEngineConfig(project);
-        // Both path and version are project bindings. Let the split CLI resolve
-        // and validate them before consulting a possibly stale generated wrapper.
-        if (!config || typeof config !== 'object' || Array.isArray(config) || 'path' in config || 'version' in config) return split;
+        // A project pin takes precedence over a stale generated declaration.
+        if (projectEngineConfig(project) !== undefined) return split;
     }
     const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
     if (statIfPresent(wrapper)?.isFile()) {
@@ -237,7 +235,8 @@ function projectConfigSection(project, section, { local = false, onSection } = {
 }
 
 function projectEngineConfig(project) {
-    return projectConfigSection(project, 'engineSdk').value;
+    const file = path.join(project, 'package.json');
+    return statIfPresent(file) ? readJson(file).engineSdk : undefined;
 }
 
 // Mirror core/tscene/format-registry. The legacy root config is pending migration.
@@ -302,11 +301,12 @@ function selectedEngine(project, sdk, node, explicit, { prepare = false } = {}) 
     const script = `
 const fs = require('node:fs');
 const path = require('node:path');
-const [root, projectRoot, mode, explicitPath] = process.argv.slice(1);
+const [root, projectRoot, mode, helper, explicitPath] = process.argv.slice(1);
 (async () => {
-    const { resolveEngineSelection } = require(path.join(root, 'workflow/engine-path.js'));
-    const projectConfig = JSON.parse(fs.readFileSync(0, 'utf8'));
-    const request = { projectRoot, explicitPath, projectConfig };
+    const { resolveEngineSelection, readProjectEngineConfig } = require(path.join(root, 'workflow/engine-path.js'));
+    const request = { projectRoot, explicitPath };
+    // Only old split SDKs require the caller to supply legacy settings.
+    if (!readProjectEngineConfig) request.projectConfig = require(helper).projectConfigSection(projectRoot, 'engineSdk').value;
     // Older split SDKs can select an engine but have no component installer.
     const parts = path.join(root, 'dist/core/engine/parts/index.js');
     if (mode === 'prepare' && fs.existsSync(parts)) {
@@ -319,10 +319,10 @@ const [root, projectRoot, mode, explicitPath] = process.argv.slice(1);
     process.exitCode = 1;
 });
 `;
-    const args = ['-e', script, '--', cli, project, prepare ? 'prepare' : 'inspect'];
+    const args = ['-e', script, '--', cli, project, prepare ? 'prepare' : 'inspect', __filename];
     const requested = explicit && realPath(path.resolve(project, explicit));
     if (requested) args.push(requested);
-    const result = spawnSync(executable, args, { input: JSON.stringify(projectEngineConfig(project)), encoding: 'utf8',
+    const result = spawnSync(executable, args, { encoding: 'utf8',
         timeout: prepare ? 300_000 : 15_000 });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(result.stderr.trim().slice(0, 1500) || `无法确定 CLI 引擎：${cli}`);

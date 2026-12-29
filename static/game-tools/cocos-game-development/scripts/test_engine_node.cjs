@@ -30,7 +30,7 @@ function fixture(t) {
         writeFileSync(filename, data);
         return filename;
     }
-    put(engine, 'package.json', '{"name":"fixture-engine","version":"4.0"}');
+    put(engine, 'package.json', '{"name":"fixture-engine","version":"4.0.0"}');
     put(engine, 'cc.config.json', '{"features":{}}');
     put(cli, 'package.json', '{"name":"fixture-cli","version":"0.1"}');
     put(project, 'package.json', '{"pink":{"from":"pink"}}');
@@ -47,7 +47,7 @@ function runTool(project, tool, ...args) {
     const ignored = ['PATH', 'COCOS_AGENT_NODE', 'COCOS_AGENT_SDK', 'COCOS_CLI_ROOT', 'COCOS_ENGINE_ROOT'];
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !ignored.includes(name.toUpperCase())));
     return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, tool + '.cjs'),
-        '--project', project, ...args], { encoding: 'utf8', env: { ...env, PATH: '' } });
+        '--project', project, ...args], { encoding: 'utf8', env: { ...env, PATH: '', COCOS_ENGINE_STORE: path.dirname(project), NODE_PATH: path.resolve(__dirname, '../../../../node_modules') } });
 }
 
 function runEngine({ engine, project, cli }, ...args) {
@@ -64,9 +64,9 @@ test('changing an implicitly selected CLI drops its learning-only engine in both
     const { root, engine, project, cli, put, copyEngineResolver } = fixture(t);
     const override = path.join(root, 'override');
     const other = path.join(root, 'other');
-    put(override, 'package.json', '{"version":"4.0"}');
+    put(override, 'package.json', '{"version":"4.0.0"}');
     put(override, 'cc.config.json', '{"features":{"override":{}}}');
-    put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engine } }));
+    put(project, 'package.json', JSON.stringify({ pink: { from: 'pink' }, engineSdk: { type: 'custom', version: '4.0.0', dirName: path.basename(engine) } }));
     for (const sdk of [cli, other]) {
         put(sdk, 'dist/cli.js', '');
         put(sdk, 'package.json', '{"name":"fixture-cli","version":"0.1"}');
@@ -165,7 +165,7 @@ test('setup preflights deleted active hooks and shares state exclusions with sta
     const ignore = put(project, '.cocos-agent/.gitignore', existing);
     git(project, 'init', '-q');
     put(cli, 'dist/cli.js', '');
-    put(cli, 'packages/engine/package.json', '{"version":"4.0"}');
+    put(cli, 'packages/engine/package.json', '{"version":"4.0.0"}');
     const setup = (...args) => spawnSync(process.execPath, [path.join(__dirname, '../setup.cjs'), '--sdk', cli, ...args], {
         cwd: project, encoding: 'utf8', env: { ...process.env, HOME: root, USERPROFILE: root, LOCALAPPDATA: root, XDG_CONFIG_HOME: root },
     });
@@ -204,10 +204,10 @@ test('capabilities with an explicit split CLI uses the project engine unless com
     const bundled = path.join(cli, 'packages/engine');
     put(cli, 'dist/cli.js', '');
     copyEngineResolver(cli);
-    put(bundled, 'package.json', '{"version":"4.0"}');
+    put(bundled, 'package.json', '{"version":"4.0.0"}');
     put(bundled, 'cc.config.json', '{"features":{"bundled-only":{}}}');
     put(engine, 'cc.config.json', '{"features":{"project-only":{}}}');
-    const settings = put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: path.relative(project, engine) } }));
+    const settings = put(project, 'package.json', JSON.stringify({ pink: { from: 'pink' }, engineSdk: { type: 'custom', version: '4.0.0', dirName: path.basename(engine) } }));
     const query = (...args) => runTool(project, 'capabilities', '--kind', 'feature', '--json', ...args);
     function expectEngine(result, root, feature) {
         assert.equal(result.status, 0, result.stderr);
@@ -220,7 +220,7 @@ test('capabilities with an explicit split CLI uses the project engine unless com
     assert.equal(realpathSync.native(JSON.parse(sources.stdout).observed.sources.engine.root), engine);
     expectEngine(query(), engine, 'project-only');
     expectEngine(query('--cli', cli), engine, 'project-only');
-    writeFileSync(settings, '{"engineSdk":{"path":"../missing"}}');
+    writeFileSync(settings, '{"pink":{"from":"pink"},"engineSdk":{"type":"custom","version":"4.0.0","dirName":"missing"}}');
     const missing = query('--cli', cli);
     assert.notEqual(missing.status, 0);
     assert.match(missing.stderr, /Cannot use Engine SDK.*missing/);
@@ -239,7 +239,8 @@ test('capabilities with an explicit split CLI uses the project engine unless com
     put(other, 'dist/cli.js', '');
     copyEngineResolver(other);
     put(other, 'package.json', '{"name":"other-cli"}');
-    writeFileSync(settings, JSON.stringify({ engineSdk: { path: path.relative(project, bundled) } }));
+    writeFileSync(settings, JSON.stringify({ pink: { from: 'pink' } }));
+    put(other, 'config.local.json', JSON.stringify({ enginePath: bundled }));
     expectEngine(query('--cli', other), bundled, 'bundled-only');
     const changed = runTool(project, 'engine-update', '--cli', other, 'sources');
     assert.equal(changed.status, 0, changed.stderr);

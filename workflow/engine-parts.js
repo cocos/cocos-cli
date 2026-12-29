@@ -160,8 +160,7 @@ function engineRegistry(root, env = process.env) {
 }
 
 /** A downloaded engine with its base parts in place: the requested version, otherwise the newest one this CLI supports. */
-function findManagedEngine(root, { version, env = process.env } = {}) {
-    const store = engineStoreRoot(env);
+function findManagedEngine(root, { version, env = process.env, store = engineStoreRoot(env) } = {}) {
     if (!fs.existsSync(store) || !fs.existsSync(path.join(root, 'engine-parts.json'))) return undefined;
     // Loaded here, not at the top: engine-path.js requires this file and must load before the CLI's dependencies are installed.
     const semver = require('semver');

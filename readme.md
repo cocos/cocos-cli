@@ -69,7 +69,7 @@ For native development, please refer to the [Native Development Setup Guide](htt
 
 See [Quick Start Guide](docs/en/quick-start.md) for detailed usage steps.
 
-Use `--engine-path "D:/engines/custom engine"` to select the runtime engine. The CLI uses the command-line path first, then the project's `engineSdk.path`, `enginePath` in the CLI root's `config.local.json`, and `packages/engine`. Projects can check the selected engine with `engineSdk.version`. See [environment setup](docs/dev/environment-setup.md).
+Use `--engine-path "D:/engines/custom engine"` to select the runtime engine. The CLI checks explicit paths first, followed by the project's `package.json` selection, the global default in `~/.cocos/engines/config.json`, CLI-local paths, and bundled or downloaded engines. Set `engineSdk.type` and an exact `engineSdk.version` to pin an engine. Custom engines also require `engineSdk.dirName`. See [environment setup](docs/dev/environment-setup.md).
 
 ## 📚 Commands
 
@@ -117,7 +117,7 @@ cocos tools check-assets
 cocos tools playtest --serve
 ```
 
-Installation, SDK inspection, and the bundled playtest use the same CLI selection order. An explicit `--sdk <CLI installation>` on install takes precedence and is saved for the project. Subsequent runs prefer the explicit project binding, then `COCOS_AGENT_SDK` or `COCOS_CLI_ROOT`, then automatic discovery. For a separate Engine SDK, use `--engine-path <engine directory>` or let the selected CLI resolve the project's `engineSdk.path` or its `config.local.json`. Older distributions with `packages/engine` also work.
+Installation, SDK inspection, and the bundled playtest use the same CLI selection order. An explicit `--sdk <CLI installation>` on install takes precedence and is saved for the project. Subsequent runs prefer the explicit project binding, then `COCOS_AGENT_SDK` or `COCOS_CLI_ROOT`, then automatic discovery. For a separate Engine SDK, use `--engine-path <engine directory>` or let the selected CLI resolve the project's `engineSdk` in `package.json` or the global default. Older distributions with `packages/engine` also work.
 
 After a change to the selected engine, an explicit `cocos tools playtest` can prepare missing base parts through the same CLI registry as installation. SDK inspection and receipt checks never provision the base engine. Older pinned Web launchers without an installation manifest can embed their own SDK paths. The installer stops before rebinding these clients so the maintainer can verify their origin and migrate them without losing edits.
 

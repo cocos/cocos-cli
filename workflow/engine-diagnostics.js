@@ -39,27 +39,10 @@ function cliIdentity(root) {
 function defaultEnginePending(root, options = {}) {
     try {
         const located = locateEngine(root, options);
-        // 写了 version 就不是“还没装默认引擎”。空字符串、null、false、0 都是无效设置，打开工程时会失败。
-        const pinned = options.projectConfig != null && Object.prototype.hasOwnProperty.call(options.projectConfig, 'version');
-        if (located.configured || pinned) return false;
-        return !fs.existsSync(located.path);
+        return !located.configured && !fs.existsSync(located.path);
     } catch {
         return false;
     }
-}
-
-function projectEngineSettings(projectRoot) {
-    if (!projectRoot) return undefined;
-    if (!fs.statSync(projectRoot, { throwIfNoEntry: false })?.isDirectory()) {
-        throw new Error(`Not a project directory: ${projectRoot}`);
-    }
-    const settings = path.join(projectRoot, 'settings/cocos.config.json');
-    const legacy = path.join(projectRoot, 'cocos.config.json');
-    const file = fs.existsSync(settings) ? settings : fs.existsSync(legacy) ? legacy : undefined;
-    if (!file) return undefined;
-    const config = readJson(file);
-    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`Expected configuration object in ${file}`);
-    return config.engineSdk;
 }
 
 /** defaultRegistry is the engine registry the CLI entry carries; callers that know it pass it so reports match what a download would use. */
@@ -74,8 +57,7 @@ function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
     try {
         const policy = readPolicy(root);
         report.compatibility = { supported: describePolicy(policy), profile: 'web', passed: false };
-        const projectConfig = projectEngineSettings(report.project);
-        const request = { explicitPath, projectRoot: report.project, projectConfig };
+        const request = { explicitPath, projectRoot: report.project };
         report.enginePending = defaultEnginePending(root, request);
         const selection = resolveEngineSelection(root, request);
         report.engine = engineIdentity(selection);
@@ -93,7 +75,8 @@ function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
     } catch (error) {
         report.errors.push(error.message);
         try {
-            const registry = !report.engine && resolveRegistry(root, defaultRegistry);
+            const target = !report.engine && locateEngine(root, { explicitPath, projectRoot: report.project });
+            const registry = target && target.type !== 'custom' && !fs.existsSync(path.join(target.path, 'package.json')) && resolveRegistry(root, defaultRegistry);
             if (registry) report.warnings.push(`No engine is installed yet. It is downloaded from ${registry} when a project is first opened.`);
         } catch { /* the registry setting is reported where it is used */ }
     }
@@ -132,4 +115,4 @@ function recordInitialization(root, projectRoot, selection) {
     return record;
 }
 
-module.exports = { diagnose, recordInitialization, projectEngineSettings, defaultEnginePending };
+module.exports = { diagnose, recordInitialization, defaultEnginePending };

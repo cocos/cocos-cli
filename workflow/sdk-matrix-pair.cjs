@@ -9,10 +9,11 @@ async function main() {
     const engine = read(path.join(config.engine, 'engine-sdk.json'));
     const cli = read(path.join(config.cli, 'cli-sdk.json'));
     assert.equal(fs.existsSync(path.join(config.cli, 'packages/engine')), false, 'CLI SDK must not embed Engine SDK');
-    fs.mkdirSync(path.join(config.project, 'settings'), { recursive: true });
-    fs.writeFileSync(path.join(config.project, 'settings/cocos.config.json'), JSON.stringify({
-        version: '1.0.0', engineSdk: { path: config.engine, version: engine.engineVersion },
-    }, null, 2));
+    const file = path.join(config.project, 'package.json');
+    const project = fs.existsSync(file) ? read(file) : {};
+    process.env.COCOS_ENGINE_STORE = path.dirname(config.engine);
+    project.engineSdk = { type: 'custom', dirName: path.basename(config.engine), version: engine.engineVersion };
+    fs.writeFileSync(file, JSON.stringify(project, null, 2));
     // Test payloads must not send application telemetry.
     require(path.join(config.cli, 'dist/core/base/sentry.js')).initSentry = () => {};
     const { diagnose } = require(path.join(config.cli, 'workflow/engine-diagnostics.js'));

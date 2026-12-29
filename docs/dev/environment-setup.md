@@ -1,6 +1,6 @@
 # CLI 与 Engine 环境配置
 
-## 本机默认引擎
+## CLI 源码和开发脚本的默认引擎
 
 在 CLI 根目录的 `config.local.json` 中保留现有配置并增加 `enginePath`：
 
@@ -13,30 +13,69 @@
 
 也可写 `"enginePath": "../custom-engine"`，相对 CLI 根目录解析，不受命令工作目录影响。不配置时默认 `packages/engine`。配置文件已被 Git 忽略，不应提交本机路径；模板见 `config.local.example.json`。配置无效时明确报错，不静默换回默认引擎。修改后重启 CLI 进程。
 
-CLI 的全局引擎路径、源码依赖安装、引擎编译、cc-module 生成、脚本打包和 Engine SDK 打包读取同一本机默认值。开发脚本的显式 `--engine-path`、SDK 打包的 `--source` 可以覆盖它；这些命令不会读取游戏项目配置。
+源码依赖安装、引擎编译、cc-module 生成、脚本打包和 Engine SDK 打包读取同一本机默认值。开发脚本的显式 `--engine-path`、SDK 打包的 `--source` 可以覆盖它；这些命令不会读取游戏项目配置。
 
 ## 运行时选择引擎
 
-CLI 运行时优先级为 `--engine-path` → 项目的 `engineSdk.path` → CLI 根目录 `config.local.json` 的 `enginePath` → 默认的 `packages/engine`。命令行相对路径按当前工作目录解析，项目路径按项目根目录解析，本机配置的相对路径按 CLI 根目录解析。包含空格的路径使用引号。
+CLI 和 PinK 共用 `workflow/engine-path.js`。运行时按以下顺序选择，命中后不会因为目录缺失、版本错误或不兼容而改用下一项。
+
+1. 本次调用的 API 参数 `enginePath` 或命令行 `--engine-path`。相对路径从当前工作目录解析。项目指定了版本时仍须精确匹配。
+2. 项目根目录 `package.json` 的 `engineSdk`。
+3. 本机 `~/.cocos/engines/config.json` 的 `engineSdk` 默认版本。
+4. CLI 根目录 `config.local.json` 的 `enginePath`，然后是内置 `packages/engine`。两者都没有时，优先用已下载且兼容的最新完整基础分包，首次安装使用下载源的默认版本。
+
+### 项目配置
+
+将以下字段与项目的其他字段一起保存在 `package.json`，随项目提交。
+
+```json
+{
+  "engineSdk": { "type": "official", "version": "4.0.0-beta.3" },
+  "fallbackCli": { "version": "0.2.0-beta.2" }
+}
+```
+
+自定义引擎改用 `"engineSdk": { "type": "custom", "version": "4.0.0-beta.3", "dirName": "team-engine" }`。`dirName` 是单层目录名。两类引擎都要求完整版本号，加载前会与引擎的 `package.json.version` 核对。项目不指定引擎时省略整个 `engineSdk`。`fallbackCli.version` 仅记录 PinK 最近成功使用的备用 CLI，不参与引擎选择。
+
+### 本机配置
+
+在 `~/.cocos/engines/config.json` 设置安装根目录和可选的全局默认版本。
+
+```json
+{
+  "engineSdk": {
+    "type": "official",
+    "version": "4.0.0-beta.2",
+    "officialLocation": "D:/Cocos/cocos-default",
+    "customLocation": "E:/Cocos/cocos-custom"
+  }
+}
+```
+
+- 官方目录为 `<officialLocation>/engines/<version>`，自定义目录为 `<customLocation>/engines/<dirName>`。上面的项目会使用 `D:/Cocos/cocos-default/engines/4.0.0-beta.3`，换成自定义示例后使用 `E:/Cocos/cocos-custom/engines/team-engine`。
+- 两个安装根目录可分别省略，默认直接在 `~/.cocos/engines` 下按版本或目录名查找。`COCOS_ENGINE_STORE` 可替换这个默认目录和其中的 `config.json`，方便 CI 隔离。只设置目录时省略 `type`、`version` 和 `dirName`。
+- 官方版本缺失且配置了下载源时，CLI 按指定版本安装。自定义引擎需事先放到对应目录。
+
+### 迁移与集成
+
+旧项目请将 `settings/cocos.config.json` 或根目录 `cocos.config.json` 的 `engineSdk` 改写到 `package.json`。旧的 `path` 无法自动判断引擎类型，请根据引擎来源填写类型、实际版本和对应目录名。CLI 忽略旧字段，下次保存工程设置时会移除其中的 `engineSdk`。CLI 不读取或改写 PinK 的 `cocos.toolchain`。临时使用其他引擎目录可以运行以下命令。
 
 ```sh
 cocos build --project D:/projects/game --engine-path "D:/engines/custom engine" --platform web-desktop
 ```
 
-项目可在 `<项目根目录>/settings/cocos.config.json` 中配置自己的引擎：
+PinK 可直接从 CLI 安装目录加载共用模块，无需启动 CLI 或打开工程。
 
-```json
-{
-  "engineSdk": {
-    "path": "../engines/custom-engine",
-    "version": "4.0.0-beta.3"
-  }
-}
+```js
+const engines = require('./workflow/engine-path');
+const { checkEngineCompatibility } = require('./workflow/engine-compatibility');
+const selection = engines.resolveEngineSelection(cliRoot, { projectRoot });
+checkEngineCompatibility(selection, cliRoot);
 ```
 
-`path` 和 `version` 都可以省略。填写 `version` 时，CLI 要求选定的引擎版本精确匹配，即使路径由命令行覆盖。版本号只用于校验，不会自动查找或下载 SDK。不同项目可各用自己的引擎，分别启动后端。
+`readProjectEngineConfig(projectRoot)` 返回 `engineSdk` 和 `fallbackCli`。`writeProjectEngineConfig(projectRoot, changes)` 只更新传入的字段，传 `null` 可清除对应字段。`readGlobalEngineConfig()` 和 `writeGlobalEngineConfig(engineSdk)` 读取和替换本机的整个 `engineSdk` 对象。只改版本时需保留现有安装目录。
 
-旧项目中的 `engineSdk.revision` 会被忽略。SDK 自带的 `engine-sdk.json` 仍用于识别制品。该清单须包含 `schemaVersion: 1`、与实际引擎版本匹配的 `engineVersion` 和非空的 `revision`。源码引擎可以没有这份清单。
+SDK 自带的 `engine-sdk.json` 仍用于识别制品。该清单须包含 `schemaVersion: 1`、与实际引擎版本匹配的 `engineVersion` 和非空的 `revision`。源码引擎可以没有这份清单。
 
 ### 引擎兼容性
 
@@ -130,9 +169,9 @@ node dist/cli.js doctor --project D:/projects/game --json
 node dist/cli.js doctor --project D:/projects/game --engine-path D:/engines/custom --json
 ```
 
-安装 CLI 命令后可用 `cocos doctor`。带 `--project` 时会读取项目的引擎路径和版本要求。不指定项目时，使用命令行引擎路径或本机默认值。退出码 0 表示版本、SDK 清单（如存在）和 Web 所需文件通过检查。检查失败返回 1，原因记录在 `errors`。
+安装 CLI 命令后可用 `cocos doctor`。带 `--project` 时会读取项目的引擎类型和版本要求。不指定项目时，使用命令行引擎路径或本机默认值。退出码 0 表示版本、SDK 清单（如存在）和 Web 所需文件通过检查。检查失败返回 1，原因记录在 `errors`。
 
-JSON 包含 schemaVersion、ok、cli、environment（Node / 平台 / 架构 / ABI）、engine（实际路径 / version / revision / source）、compatibility、runtimeInterfaces、lastInitialization、warnings 和 errors。CLI 的 --version 与报告均从 package.json 读取。source 为 explicit、project 或 default，default 涵盖本机配置和默认目录。
+JSON 包含 schemaVersion、ok、cli、environment（Node / 平台 / 架构 / ABI）、engine（实际路径 / version / revision / source）、compatibility、runtimeInterfaces、lastInitialization、warnings 和 errors。CLI 的 --version 与报告均从 package.json 读取。source 为 explicit、project、global 或 default，分别表示显式路径、项目指定、全局指定和 CLI 默认选择。
 
 doctor 只读项目设置和上次初始化记录，不迁移或保存项目，也不执行引擎代码。版本和文件检查通过并不证明模块接口或项目构建通过，runtimeInterfaces 始终为 not-tested。自定义源码没有 revision 时输出 null 和警告。
 

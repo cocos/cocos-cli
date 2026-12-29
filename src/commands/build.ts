@@ -22,9 +22,8 @@ interface BuildConfigProof {
 function webBuildInputs(project: string, options: IBuildCommandOption, templateDirname?: string) {
     const sdk = GlobalPaths.workspace;
     const { locateEngine } = require('../../workflow/engine-path');
-    const { projectEngineSettings } = require('../../workflow/engine-diagnostics');
     const engine: string = locateEngine(sdk, {
-        explicitPath: getEnginePathOverride(), projectRoot: project, projectConfig: projectEngineSettings(project),
+        explicitPath: getEnginePathOverride(), projectRoot: project,
     }).path;
     if (realpathSync.native(engine) !== realpathSync.native(GlobalPaths.enginePath)) {
         throw new Error('Engine selection changed during import. Retry the playtest build.');

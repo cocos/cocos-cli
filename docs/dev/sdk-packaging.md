@@ -215,7 +215,7 @@ Engine 源码打包前先安装引擎依赖并准备 adapter。独立执行 `pac
 - workspace 链接物化为目录，使产物不依赖源码位置。指向 SDK 源码根之外的依赖链接或从外部目录解析到的依赖会被拒绝，应先在 SDK 源目录准备正确依赖。
 - 产物顶层 package.json 移除开发脚本、devDependencies 和 workspaces，标记 private；这是预安装目录快照，不是用于发布到 npm registry 的包，不应在产物中重新运行 npm install。
 
-`pack:cli-sdk` 生成独立 CLI 快照。可将配套 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目的 `engineSdk.path` 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。没有引擎、又配置了下载源时，CLI 按分包下载引擎，见下一节。全版本矩阵仍属于后续工作。
+`pack:cli-sdk` 生成独立 CLI 快照。可将配套 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目 `package.json` 的 `engineSdk`、本机全局配置 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。没有引擎、又配置了下载源时，CLI 按分包下载引擎，见下一节。全版本矩阵仍属于后续工作。
 
 ## 引擎分包与按需下载
 
@@ -267,8 +267,9 @@ npm run test:engine-parts
 
 使用下载源：设置环境变量 `COCOS_ENGINE_REGISTRY`，或在 CLI 根目录的 `config.local.json` 里写 `engineRegistry`，值是 http(s) 地址或本机目录。两处都没写时，按组件下载的 CLI 用入口包 `cli-entry.json` 里带的引擎下载源。给一个已经装好的引擎补分包时顺序是：环境变量和 `config.local.json` → 装这个引擎时记在 `engine.json` 里的地址 → 入口包带的地址。从镜像装的引擎，之后不设环境变量也接着从那个镜像补。
 
-- 没有指定引擎目录、CLI 也没有自带 `packages/engine` 时，引擎装到 `~/.cocos/engines/<引擎版本>`（`COCOS_ENGINE_STORE` 可改）。版本取工程的 `engineSdk.version`，没有就取下载源的默认版本。目前按“一个 CLI 只用一个引擎版本”来使用：存放目录里已经有这个 CLI 支持的引擎时，没有指定版本的工程直接用已装的（有多个时取最新的一个），不再读下载源的默认版本。同一个存放目录里装了多个版本之后各个工程分别用哪个、下载源换了默认版本之后已装的引擎跟不跟，都不在目前的支持范围内。
-- 指定的引擎目录（`--engine-path`、工程 `engineSdk.path`、`config.local.json` 的 `enginePath`）不存在或为空时，引擎装在那个目录里。
+- 项目或全局指定官方引擎时，按精确版本安装到 `<officialLocation>/engines/<version>`，默认在 `~/.cocos/engines/<version>`。自定义引擎按 `<customLocation>/engines/<dirName>` 查找，缺失时报错。安装目录和全局默认版本见[环境配置](environment-setup.md)。
+- 未指定版本、没有本机路径和内置引擎时，使用已装且兼容的最新分包引擎。没有可用版本时安装下载源的默认版本。
+- 显式指定的目录（`--engine-path` 或 CLI 根目录 `config.local.json` 的 `enginePath`）不存在或为空时，引擎装在该目录里。
 - 只有这样装出来的引擎目录会被补装分包。源码目录和整份 Engine SDK 当作完整引擎使用，CLI 不向里面下载，也不检查分包。
 - 分包在用到它的地方补装，不依赖从哪个入口进来：创建构建任务时装目标平台的分包，启动场景进程时装场景和预览要读的分包，编译引擎之前装 `source`。SDK 宿主直接调 `Scene.startupWorker`、`Engine.startEngineCompilation` 时和从命令行进来一样。
 - 下载按索引核对大小和 SHA-256，压缩包里只接受普通文件。同一个引擎目录同时只有一个进程在装，其它进程等它装完；另一个进程的第一次安装刚开始、目录里已经有了一部分文件时也一样，不会把装到一半的目录当成完整的引擎来用。重装一个分包之前先删掉引擎目录里属于它的旧文件（按 `engine-parts.json` 判断归属，不动别的分包的文件），上一份里有、这一份里没有的文件不会留下。下载源换成了同版本的另一个 revision 时报错，不混装。文件属于哪个分包、分包之间的依赖，CLI 一律按自己的 `engine-parts.json` 算，所以下载源里这个版本如果是按另一份 `engine-parts.json` 切的（索引的 `builtFrom.catalog` 和 CLI 自己的对不上），CLI 不从它安装，报错说明要用发布时的那版 CLI、或者用现在的 CLI 重新发布；`engine.json` 里也记着装进来的分包是按哪一份切的，换了一版切法不同的 CLI 之后，这个引擎目录同样不再使用，报错提示删掉重装。等另一个进程超过 60 分钟（`COCOS_ENGINE_LOCK_TIMEOUT_MS`）时报错并写出要删的锁文件，规则和上面发布用的锁相同。随机器不同的分包（`build-tools`、`simulator`）的记录里写着装的是哪一份；在 Rosetta 和原生 Node 之间切换、或者把引擎目录搬到另一种机器上之后，记录对不上就重新下载这台机器的那一份。`COCOS_ENGINE_REGISTRY` 和 `engineRegistry` 写成相对路径时，记进 `engine.json` 的是绝对路径。
