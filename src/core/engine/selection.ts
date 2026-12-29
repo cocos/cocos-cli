@@ -64,17 +64,15 @@ export async function selectProjectEngine(projectPath?: string, enginePath?: str
     const selection = checkSelection(resolveEngineSelection(GlobalPaths.workspace, request));
     const { newerDefaultEngine, engineUpdateMessage } = require('../../../workflow/engine-update') as {
         newerDefaultEngine(root: string, options: {
-            engine: EngineSelection; projectRoot?: string; projectConfig?: EngineSdkConfiguration; explicitPath?: string; defaultRegistry?: string; timeoutMs?: number;
+            engine: EngineSelection; projectRoot?: string; projectConfig?: EngineSdkConfiguration; explicitPath?: string; defaultRegistry?: string;
         }): Promise<{ current: string; available: string } | null>;
         engineUpdateMessage(current: string, available: string): string;
     };
     if (options.notice !== false) {
         const { cliInstall } = await import('../../entry/components');
         // 引擎已经能用。登记处慢或连不上时，打开工程不能等这次提示。
-        // 没结束的请求会拖住 create 这类短命令退出，所以后台检查只等几秒。
         void newerDefaultEngine(GlobalPaths.workspace, {
             engine: selection, projectRoot, projectConfig, explicitPath: request.explicitPath, defaultRegistry: cliInstall().engineRegistry,
-            timeoutMs: 3000,
         }).then(update => {
             if (update && !warned.has(`update:${selection.path}`)) {
                 console.warn(engineUpdateMessage(update.current, update.available));

@@ -299,11 +299,15 @@ test('a downloaded engine older than the registry default is kept, and the newer
     assert.equal(await newerDefaultEngine(root, {
         engine: report.engine, projectRoot: path.join(root, 'game'), projectConfig: { version: '4.0.0-beta.4' },
     }), null);
+    for (const engines of [undefined, null, {}, { '4.0.0-beta.4': { index: '4.0.0-beta.4/index.json' } }, { '4.0.0-beta.5': null }]) {
+        write(registry, 'index.json', { schemaVersion: 1, default: '4.0.0-beta.5', engines });
+        assert.equal(await newerDefaultEngine(root, { engine: report.engine }), null, JSON.stringify(engines));
+    }
     fs.rmSync(path.join(registry, 'index.json'));
     assert.equal(await newerDefaultEngine(root, { engine: report.engine }), null);
     assert.equal(fs.existsSync(path.join(store, '4.0.0-beta.5')), false);
 
-    write(registry, 'index.json', { schemaVersion: 1, default: '4.0.0-beta.5', engines: {} });
+    write(registry, 'index.json', { schemaVersion: 1, default: '4.0.0-beta.5', engines: { '4.0.0-beta.5': { index: '4.0.0-beta.5/index.json' } } });
     const isolated = isolateCli(t);
     const invoke = args => spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e',
         "require('./src/core/base/sentry').initSentry = () => {}; process.argv = [process.execPath, 'cocos', ...process.argv.slice(1)]; require('./src/cli');", '--', ...args],
@@ -319,7 +323,7 @@ test('a downloaded engine older than the registry default is kept, and the newer
     assert.deepEqual(JSON.parse(listed.stdout).engineUpdate, { current: '4.0.0-beta.4', available: '4.0.0-beta.5' });
     assert.equal(fs.readdirSync(store).join(','), '4.0.0-beta.4');
 });
-test('a registry that never answers does not hold up engine install or the background update notice', async t => {
+test('a registry that never answers does not hold up commands that check for an engine update', async t => {
     const store = fs.mkdtempSync(path.join(os.tmpdir(), 'engine store '));
     t.after(() => fs.rmSync(store, { recursive: true, force: true }));
     // The server accepts connections and never answers, so a request ends only at its own timeout.
@@ -334,9 +338,9 @@ test('a registry that never answers does not hold up engine install or the backg
     write(installed, '.engine-parts/parts/core.json', { name: 'core' });
 
     const isolated = isolateCli(t);
-    // Explicit checks wait 30 seconds for the registry. These processes have to be gone well before that.
+    // Every update check gives up on the registry after 3 seconds.
     const run = (script, ...args) => spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e', script, '--', ...args], {
-        cwd: isolated, encoding: 'utf8', timeout: 20000,
+        cwd: isolated, encoding: 'utf8', timeout: 25000,
         env: { ...process.env, COCOS_ENGINE_STORE: store, COCOS_ENGINE_REGISTRY: registry },
     });
 
@@ -346,10 +350,22 @@ test('a registry that never answers does not hold up engine install or the backg
     assert.match(install.stdout, /Nothing to install/);
     assert.doesNotMatch(install.stdout, /asked for the update notice/);
 
-    const background = run("const update = require('./workflow/engine-update'); const check = update.newerDefaultEngine; update.newerDefaultEngine = (root, options) => { console.log('timeout ' + options.timeoutMs); return check(root, options); }; const { selectProjectEngine } = require('./src/core/engine/selection'); selectProjectEngine().then(result => { console.log('selected ' + result.version); }).catch(error => { console.error(error); process.exitCode = 1; });");
+    // Record the timeout each process asks for, so a long one fails here without waiting for it.
+    const record = "const timeout = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = ms => { console.error('registry timeout ' + ms); return timeout(ms); }; ";
+    const cliScript = record + "require('./src/core/base/sentry').initSentry = () => {}; process.argv = [process.execPath, 'cocos', ...process.argv.slice(1)]; require('./src/cli');";
+    for (const args of [['doctor', '--json'], ['engine', 'list', '--json']]) {
+        const checked = run(cliScript, ...args);
+        assert.equal(checked.status, 0, checked.stderr || checked.stdout);
+        assert.match(checked.stderr, /registry timeout 3000\b/);
+        const checkedReport = JSON.parse(checked.stdout);
+        assert.equal(checkedReport.engine.version, '4.0.0-beta.4');
+        assert.equal(checkedReport.engineUpdate, null);
+    }
+
+    const background = run(record + "const { selectProjectEngine } = require('./src/core/engine/selection'); selectProjectEngine().then(result => { console.log('selected ' + result.version); }).catch(error => { console.error(error); process.exitCode = 1; });");
     assert.equal(background.status, 0, background.stderr || background.stdout);
     assert.match(background.stdout, /selected 4\.0\.0-beta\.4/);
-    assert.match(background.stdout, /timeout 3000/);
+    assert.match(background.stderr, /registry timeout 3000\b/);
 });
 test('opening a project does not wait for the registry update notice', t => {
     const { root, engine, project } = fixture(t);
