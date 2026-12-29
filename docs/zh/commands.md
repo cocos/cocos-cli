@@ -84,6 +84,22 @@ cocos upload --platform <platform> --dest <path> [options]
 - `-d, --dest <path>` - 必需。构建出来的工程所在的路径
 - `--access-token <token>` - 目标平台上传接口使用的访问令牌
 
+每次上传一个已构建的目录。目标平台需安装提供上传阶段的插件，命令不会自动提审或发布。
+
+```bash
+cocos upload --platform wechatgame --dest build/wechatgame --upload-version 1.0.0 --upload-private-key-path /secrets/wx.key --upload-robot 2
+cocos upload --platform bytedance-mini-game --dest build/bytedance-mini-game --upload-version 1.0.0 --upload-channel 1 --upload-desc "测试"
+cocos upload --platform alipay-mini-game --dest build/alipay-mini-game --upload-app-id "$ALIPAY_APP_ID" --upload-identity-key-path /secrets/alipay.json
+cocos upload --platform huawei-quick-game --dest build/huawei-quick-game --upload-app-id "$HUAWEI_APP_ID" --upload-credentials-path /secrets/agc.json --upload-chinese-mainland-flag 0
+cocos upload --platform taobao-mini-game --dest build/taobao-mini-game --upload-app-id "$TAOBAO_APP_ID" --upload-version 1.0.0 --upload-access-token "$TAOBAO_ACCESS_TOKEN"
+```
+
+- 微信机器人编号为 1–30，插件默认 1。旧参数 `--desc` 和 `--private-key-path` 仍可用，与新参数值冲突时会报错。
+- 抖音版本号由三段非负整数组成，通道可选 1–24。可复用登录态，或同时提供 `--upload-email` 和 `--upload-password`。进程列表可能显示命令行凭据，避免在 CI 中回显。
+- 支付宝可省略版本号，由工具分配。华为分发标记只能是 0 或 1。
+- 淘宝需要 AppID、三段数字版本号和该游戏的 CLI Token。插件为每次上传创建独立的临时配置，结束后清理，不读取或覆盖全局 Token。请在 CI 中关闭命令回显。
+- 使用令牌的平台可传 `--upload-access-token`，优先于 `--access-token`。API 仍将令牌作为第三个参数，第四个参数为上传选项。
+
 ### `cocos publish`
 
 发布之前上传的包。

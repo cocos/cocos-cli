@@ -467,6 +467,124 @@ describe('executeBuildStageTask', () => {
         });
     });
 
+    it('fails an upload when the platform has no upload stage and no upload options were supplied', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        mockGetBuildStageWithHookTasks.mockReturnValue(null);
+
+        const result = await executeBuildStageTask('task-id', 'upload', {
+            dest: 'build/wechatgame',
+            platform: 'wechatgame',
+        });
+
+        expect(result).toMatchObject({ code: 34, reason: 'The installed platform plugin does not support upload.' });
+        expect(mockRequireFile).not.toHaveBeenCalled();
+    });
+
+    it.each(['wechatgame', 'bytedance-mini-game', 'alipay-mini-game', 'huawei-quick-game', 'taobao-mini-game'])(
+        'fails when %s registers upload without exporting its hook', async (platform) => {
+            const { executeBuildStageTask } = await import('../index');
+            const onAfterUpload = jest.fn();
+            mockReadJSONSync.mockReturnValue({ platform });
+            mockGetHooksInfo.mockReturnValue({
+                pkgNameOrder: [platform], infos: { [platform]: { path: platform + '/hooks', internal: true } },
+            });
+            mockGetBuildStageWithHookTasks.mockReturnValue({ name: 'upload', hook: 'upload' });
+            mockRequireFile.mockReturnValue({ throwError: true, onAfterUpload });
+            const result = await executeBuildStageTask('task-id', 'upload', { dest: 'build', platform });
+            expect(result).toMatchObject({ code: 34, reason: expect.stringContaining('did not confirm') });
+            expect(onAfterUpload).not.toHaveBeenCalled();
+        },
+    );
+
+    it('passes upload options through the original stage hook', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        const { getUploadStageOptions } = await import('../share/platforms-options');
+        const uploadOptions = { version: '1.0.0', privateKeyPath: 'C:/ci secrets/upload.key' };
+        const uploadResult = { platform: 'wechatgame', version: '1.0.0' };
+        const upload = jest.fn(async function (this: { buildExitRes: { custom: Record<string, unknown> } }, _root, options) {
+            expect(options.packages.wechatgame.version).toBe(uploadOptions.version);
+            expect(options.packages.wechatgame.privateKeyPath).toBe(uploadOptions.privateKeyPath);
+            this.buildExitRes.custom.upload = uploadResult;
+        });
+        mockReadJSONSync.mockReturnValue({ platform: 'wechatgame' });
+        mockGetHooksInfo.mockReturnValue({
+            pkgNameOrder: ['wechatgame'],
+            infos: { wechatgame: { path: 'wechatgame/hooks', internal: true } },
+        });
+        mockGetBuildStageWithHookTasks.mockReturnValue({ name: 'upload', hook: 'upload' });
+        mockRequireFile.mockReturnValue({ throwError: true, upload });
+
+        const result = await executeBuildStageTask('task-id', 'upload', {
+            dest: 'build/wechatgame',
+            platform: 'wechatgame',
+            ...getUploadStageOptions('wechatgame', undefined, uploadOptions),
+        });
+
+        expect(upload.mock.calls[0]).toHaveLength(2);
+        expect(result).toMatchObject({ code: 0, dest: 'project://build/wechatgame', custom: { upload: uploadResult } });
+    });
+
+    it('rejects an upload to a different platform before overriding the build metadata', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        mockGetBuildStageWithHookTasks.mockReturnValue({ name: 'upload', hook: 'upload' });
+        mockReadJSONSync.mockReturnValue({ platform: 'wechatgame' });
+        const result = await executeBuildStageTask('task-id', 'upload', { dest: 'build', platform: 'alipay-mini-game' });
+        expect(result).toMatchObject({ code: 34, reason: expect.stringContaining('does not match') });
+    });
+
+    it('only exposes the current Taobao token to the upload hook', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        const { getUploadStageOptions } = await import('../share/platforms-options');
+        const platform = 'taobao-mini-game';
+        mockReadJSONSync.mockImplementation(() => ({ platform, packages: { [platform]: { accessToken: 'stale' } } }));
+        mockGetHooksInfo.mockReturnValue({
+            pkgNameOrder: [platform], infos: { [platform]: { path: 'taobao/hooks', internal: true } },
+        });
+        mockGetBuildStageWithHookTasks.mockReturnValue({ name: 'upload', hook: 'upload' });
+        for (const token of ['current-token', undefined]) {
+            const runtime = getUploadStageOptions(platform, token, { appId: '123', version: '1.0.0' });
+            expect(JSON.stringify(runtime)).not.toContain('current-token');
+            mockRequireFile.mockReturnValue({
+                upload(this: { buildExitRes: { custom: Record<string, unknown> } }, _root: string, options: any) {
+                    expect(options.packages[platform].accessToken).toBe(token);
+                    expect(JSON.stringify(options)).not.toMatch(/stale|current-token/);
+                    this.buildExitRes.custom.upload = { platform };
+                },
+            });
+            const result = await executeBuildStageTask('upload', 'upload', { dest: 'build', platform, ...runtime });
+            expect(result.code).toBe(0);
+        }
+    });
+
+    it('keeps Douyin login fields out of serialized options and isolates the selected target', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        const { getUploadStageOptions } = await import('../share/platforms-options');
+        const platform = 'bytedance-mini-game';
+        const input = { version: '1.0.0', email: 'test@example.org', password: 'test-secret' };
+        const runtime = getUploadStageOptions(platform, undefined, input);
+        expect(JSON.stringify(runtime)).not.toMatch(/test-secret|test@example/);
+        mockReadJSONSync.mockReturnValue({ platform, subTaskPlatforms: ['wechatgame'] });
+        mockGetHooksInfo.mockReturnValue({
+            pkgNameOrder: [platform], infos: { [platform]: { path: 'douyin/hooks', internal: true } },
+        });
+        mockGetBuildStageWithHookTasks.mockReturnValue({ name: 'upload', hook: 'upload' });
+        const upload = jest.fn(async function (this: { buildExitRes: { custom: Record<string, unknown> } }, _root, options) {
+            expect(options.packages[platform].password).toBe(input.password);
+            expect(options.packages[platform].email).toBe(input.email);
+            expect(JSON.stringify(options)).not.toMatch(/test-secret|test@example/);
+            this.buildExitRes.custom.upload = { platform, version: input.version };
+        });
+        mockRequireFile.mockReturnValue({ throwError: true, upload });
+        const { default: utils } = await import('../../base/utils');
+        jest.mocked(utils.Path.resolveToUrl).mockReturnValueOnce('');
+        const result = await executeBuildStageTask('task-id', 'upload', { dest: 'build', platform, ...runtime });
+        expect(result).toMatchObject({ code: 0, dest: 'build' });
+        expect(upload).toHaveBeenCalledTimes(1);
+        upload.mockRejectedValueOnce(new Error(input.email + ' ' + input.password));
+        const failed = await executeBuildStageTask('task-id', 'upload', { dest: 'build', platform, ...runtime });
+        expect(failed).toMatchObject({ code: 34, reason: '[redacted] [redacted]' });
+    });
+
     it('uses current stage log destination for non-web stages by default', async () => {
         const { executeBuildStageTask } = await import('../index');
         const { newConsole } = await import('../../base/console');

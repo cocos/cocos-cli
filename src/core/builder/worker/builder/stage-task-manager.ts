@@ -6,6 +6,7 @@ import { newConsole } from '../../../base/console';
 import { IBuildOptionBase } from '../../@types';
 import { IBuildHooksInfo, IBuildStageTask, IBuildStageItem } from '../../@types/protected';
 import { BuildGlobalInfo } from '../../share/global';
+import { isSinglePlatformUpload } from '../../share/upload-options';
 import { pluginManager } from '../../manager/plugin';
 
 export interface IBuildStageConfig extends IBuildStageItem {
@@ -57,6 +58,13 @@ export class BuildStageTask extends BuildTaskBase implements IBuildStageTask {
             try {
                 for (const taskName of Object.keys(this.hookMap)) {
                     await this.runPluginTask(taskName);
+                    // Optional hooks are skipped silently. Require confirmation before onAfterUpload.
+                    if (taskName === 'upload' && isSinglePlatformUpload(this.options.platform) && !this.error) {
+                        const result = this.buildExitRes.custom.upload;
+                        if (result?.platform !== this.options.platform || result.success === false) {
+                            throw new Error(`The ${this.options.platform} upload hook did not confirm a successful upload.`);
+                        }
+                    }
                 }
             } catch (error) {
                 this.error = error as Error;
@@ -92,10 +100,25 @@ export class BuildStageTask extends BuildTaskBase implements IBuildStageTask {
     }
 
     async handleHook(func: Function, internal: boolean) {
-        if (internal) {
-            await func.call(this, this.root, this.options);
-        } else {
-            await func(this.root, this.options);
+        try {
+            if (internal) {
+                await func.call(this, this.root, this.options);
+            } else {
+                await func(this.root, this.options);
+            }
+        } catch (error) {
+            // The task runner logs hook errors before the caller can redact SDK diagnostics.
+            if (this.hook === 'upload' && this.options.platform === 'bytedance-mini-game') {
+                const login = this.options.packages?.['bytedance-mini-game'];
+                let message = error instanceof Error ? error.message : String(error);
+                for (const secret of [login?.email, login?.password]) {
+                    if (secret) {
+                        message = message.split(secret).join('[redacted]');
+                    }
+                }
+                throw new Error(message);
+            }
+            throw error;
         }
     }
 

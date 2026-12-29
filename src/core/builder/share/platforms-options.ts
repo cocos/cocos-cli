@@ -1,5 +1,7 @@
+import type { TUploadOptions } from '../../../api/builder/schema';
+import { parseUploadOptions } from './upload-options';
 import { Platform } from '../@types';
-import { OverwriteCommonOption } from '../@types/protected';
+import type { OverwriteCommonOption } from '../@types/protected';
 
 export const NATIVE_PLATFORM: Platform[] = [
     'android',
@@ -30,3 +32,26 @@ export const overwriteCommonOptions: OverwriteCommonOption[] = [
     'experimentalEraseModules',
     'buildStageGroup',
 ];
+
+export function getUploadStageOptions(platform: string, accessToken?: string, uploadOptions?: TUploadOptions) {
+    const options = parseUploadOptions(platform, uploadOptions ?? {});
+    const packageOptions: Record<string, unknown> = {};
+    if (accessToken) {
+        if (platform === 'taobao-mini-game') {
+            Object.defineProperty(packageOptions, 'accessToken', { value: accessToken });
+        } else {
+            packageOptions.accessToken = accessToken;
+        }
+    }
+    for (const [key, value] of Object.entries(options)) {
+        if (value !== undefined) {
+            if (key === 'email' || key === 'password') {
+                // Runtime-only login fields must not be copied into JSON or task logs.
+                Object.defineProperty(packageOptions, key, { value, enumerable: false });
+            } else {
+                packageOptions[key] = value;
+            }
+        }
+    }
+    return { packages: Object.getOwnPropertyNames(packageOptions).length ? { [platform]: packageOptions } : undefined };
+}

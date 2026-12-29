@@ -1,6 +1,7 @@
 import type { BuildInitializationOptions, BuildRegistration } from './registration';
 import { readJSONSync } from 'fs-extra';
 import i18n from '../base/i18n';
+import { isSinglePlatformUpload } from './share/upload-options';
 import { BuildExitCode, BuildStageProgressCallback, IBuildCommandOption, IBuildResultData, IBuildStageOptions, IBuildTaskOption, IBundleBuildOptions, Platform } from './@types/private';
 import { pluginManager } from './manager/plugin';
 import { holdPlatformAccessToken } from './manager/platform-token';
@@ -322,6 +323,9 @@ function prepareBuildOptionsForStage(options: IBuildStageOptions, stage: IBuildS
     if (!buildOptions || typeof buildOptions !== 'object' || Array.isArray(buildOptions)) {
         throw new Error('Build options must be an object.');
     }
+    if (stage?.hook === 'upload' && isSinglePlatformUpload(options.platform) && buildOptions.platform !== options.platform) {
+        throw new Error('Build output platform does not match upload target ' + options.platform);
+    }
     mergeBuildStageRuntimeOptions(buildOptions, options);
     return buildOptions;
 }
@@ -387,14 +391,32 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
         // Lazy platforms register their stage requirements when first loaded.
         await ensureStagePlatform(options.platform, stageName);
         const stage = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
+        if (stageName === 'upload' && !stage) {
+            throw new Error('The installed platform plugin does not support upload.');
+        }
+        const singleUpload = stageName === 'upload' && isSinglePlatformUpload(options.platform);
         const buildOptions = prepareBuildOptionsForStage(options, stage);
         if (stage?.requiredBuildOptions === false && options.subTaskPlatforms?.length) {
             buildOptions.subTaskPlatforms = options.subTaskPlatforms;
             buildOptions.subTaskBuildOutputs = options.subTaskBuildOutputs;
         }
+        if (stageName === 'upload' && (options.platform === 'bytedance-mini-game' || options.platform === 'taobao-mini-game')) {
+            const runtime = options.packages?.[options.platform];
+            const target = buildOptions.packages?.[options.platform];
+            if (target) {
+                // Object spread skips runtime credentials. Never reuse credentials from a build.
+                const keys = options.platform === 'taobao-mini-game' ? ['accessToken'] : ['email', 'password'];
+                for (const key of keys) {
+                    delete target[key];
+                    if (runtime?.[key] !== undefined) {
+                        Object.defineProperty(target, key, { value: runtime[key], enumerable: false });
+                    }
+                }
+            }
+        }
         // Held while the stage of this platform, and of the child platforms it cascades to, runs.
         hold = await holdPlatform(options.platform, buildOptions.packages?.[options.platform]);
-        const result = await hold.run(() => shouldCascadeBuildStage(options, buildOptions)
+        const result = await hold.run(() => !singleUpload && shouldCascadeBuildStage(options, buildOptions)
             ? executeBuildStageTaskCascade(taskId, stageName, options, buildOptions, onProgress, restoreLogSink)
             : executeSingleBuildStageTask(taskId, stageName, options, buildOptions, onProgress, restoreLogSink));
         if (result.code !== BuildExitCode.BUILD_SUCCESS) {
@@ -505,7 +527,8 @@ async function executeSingleBuildStageTask(
             console.error(`${stageLabel} package ${options.dest} failed!`);
             console.log(`[task:${stageLabel}]: failed!`);
         }
-        buildStageTask.buildExitRes.dest = utils.Path.resolveToUrl(buildStageTask.buildExitRes.dest, 'project');
+        const dest = buildStageTask.buildExitRes.dest;
+        buildStageTask.buildExitRes.dest = utils.Path.resolveToUrl(dest, 'project') || dest;
         console.log(JSON.stringify(buildStageTask.buildExitRes));
         return buildSuccess ? buildStageTask.buildExitRes : { code: BuildExitCode.BUILD_FAILED, reason: 'Build stage task failed!' };
     } catch (error: any) {

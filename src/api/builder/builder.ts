@@ -1,3 +1,5 @@
+import { getUploadStageOptions } from '../../core/builder/share/platforms-options';
+import { SchemaUploadOptions, type TUploadOptions } from './schema';
 import { build, createBuildTemplate as createCoreBuildTemplate, executeBuildStageTask, queryDefaultBuildConfigByPlatform } from '../../core/builder';
 import { HttpStatusCode, COMMON_STATUS, CommonResultType } from '../base/schema-base';
 import { BuildExitCode } from '../../core/builder/@types/protected';
@@ -157,7 +159,7 @@ export class BuilderApi {
     @title('Upload Build Package') // 上传构建产物
     @description('Upload a previously built game package, supported only by some platforms') // 上传已经构建好的游戏包，仅部分平台支持
     @result(SchemaUploadResult)
-    async upload(@param(SchemaPlatform) platform: TPlatform, @param(SchemaBuildDest) dest: TBuildDest, @param(SchemaUploadAccessToken) accessToken?: TUploadAccessToken): Promise<CommonResultType<IUploadResultData>> {
+    async upload(@param(SchemaPlatform) platform: TPlatform, @param(SchemaBuildDest) dest: TBuildDest, @param(SchemaUploadAccessToken) accessToken?: TUploadAccessToken, @param(SchemaUploadOptions) uploadOptions?: TUploadOptions): Promise<CommonResultType<IUploadResultData>> {
         const code: HttpStatusCode = COMMON_STATUS.SUCCESS;
         const ret: CommonResultType<IUploadResultData> = {
             code: code,
@@ -167,11 +169,7 @@ export class BuilderApi {
             const res = await executeBuildStageTask(platform, 'upload', {
                 dest,
                 platform,
-                packages: accessToken ? {
-                    [platform]: {
-                        accessToken,
-                    },
-                } : undefined,
+                ...getUploadStageOptions(platform, accessToken, uploadOptions),
             });
             ret.data = res as IUploadResultData;
             if (res.code !== BuildExitCode.BUILD_SUCCESS) {

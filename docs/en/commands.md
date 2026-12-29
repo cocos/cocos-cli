@@ -84,6 +84,22 @@ cocos upload --platform <platform> --dest <path> [options]
 - `-d, --dest <path>` - Required. Path of the built project
 - `--access-token <token>` - Access token used by the upload API of the target platform
 
+Upload one existing build directory at a time. The installed platform plugin must provide an upload stage. Uploading does not submit the package for review or publish it.
+
+```bash
+cocos upload --platform wechatgame --dest build/wechatgame --upload-version 1.0.0 --upload-private-key-path /secrets/wx.key --upload-robot 2
+cocos upload --platform bytedance-mini-game --dest build/bytedance-mini-game --upload-version 1.0.0 --upload-channel 1 --upload-desc "Test"
+cocos upload --platform alipay-mini-game --dest build/alipay-mini-game --upload-app-id "$ALIPAY_APP_ID" --upload-identity-key-path /secrets/alipay.json
+cocos upload --platform huawei-quick-game --dest build/huawei-quick-game --upload-app-id "$HUAWEI_APP_ID" --upload-credentials-path /secrets/agc.json --upload-chinese-mainland-flag 0
+cocos upload --platform taobao-mini-game --dest build/taobao-mini-game --upload-app-id "$TAOBAO_APP_ID" --upload-version 1.0.0 --upload-access-token "$TAOBAO_ACCESS_TOKEN"
+```
+
+- WeChat accepts robot IDs 1–30 and defaults to 1. The legacy flags `--desc` and `--private-key-path` remain available. Conflicting alias values cause an error.
+- Douyin requires three nonnegative version components and accepts channels 1–24. Reuse a local session or supply both `--upload-email` and `--upload-password`. Process listings may expose credentials. Disable command echoing in CI.
+- Alipay can assign the version automatically. Huawei accepts 0 or 1 for the mainland distribution flag.
+- Taobao requires an AppID, a three-part numeric version and a CLI token for that game. Each upload uses a temporary configuration that is removed afterward. The plugin leaves the global token untouched. Disable command echoing in CI.
+- For token authentication, `--upload-access-token` takes precedence over `--access-token`. The API still accepts the token as argument three and upload options as argument four.
+
 ### `cocos publish`
 
 Publish a package that was uploaded earlier.

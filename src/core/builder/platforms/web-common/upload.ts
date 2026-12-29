@@ -66,7 +66,7 @@ const UPLOAD_BASE_URLS: Record<UploadEnv, string> = {
 };
 
 export async function onBeforeUpload(platform: string, root: string, options: IWebUploadTaskOption) {
-    console.log(`[web-upload] onBeforeUpload: platform=${platform}, root=${root} options=${JSON.stringify(options)}`);
+    console.log(`[web-upload] onBeforeUpload: platform=${platform}, root=${root}`);
     const packageOptions = getPackageOptions(platform, options);
     if (!existsSync(root)) {
         throw new Error(`Upload root does not exist: ${root}`);

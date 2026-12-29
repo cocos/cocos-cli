@@ -10247,6 +10247,7 @@ declare class Launcher {
     static make(platform: Platform, dest: string): Promise<IBuildResultData>;
     static run(platform: Platform, dest: string): Promise<IBuildResultData>;
     static upload(platform: Platform, dest: string, accessToken?: string): Promise<IBuildResultData>;
+    static upload(platform: Platform, dest: string, accessToken: string | undefined, uploadOptions?: TUploadOptions): Promise<IBuildResultData>;
     static publish(platform: Platform, dest: string): Promise<IBuildResultData>;
     close(): Promise<void>;
     private cleanup;
@@ -10667,6 +10668,19 @@ export declare interface TextureCubeAssetUserData extends TextureBaseAssetUserDa
     bottom?: string;
 }
 export declare type TSceneTemplateType = typeof SCENE_TEMPLATE_TYPE[number];
+declare type TUploadOptions = {
+    version?: string;
+    privateKeyPath?: string;
+    desc?: string;
+    robot?: number;
+    channel?: number;
+    email?: string;
+    password?: string;
+    appId?: string;
+    identityKeyPath?: string;
+    credentialsPath?: string;
+    chineseMainlandFlag?: number;
+};
 export declare type UIAlignType = 'top' | 'v-center' | 'bottom' | 'left' | 'h-center' | 'right';
 export declare type UpdateCreateDragResult = CreateDragResult<CreateDragSession | {
     sessionId: string;
