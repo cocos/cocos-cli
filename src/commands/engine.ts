@@ -38,7 +38,8 @@ export class EngineCommand extends BaseCommand {
                     }
                 }
                 // 引擎在、但没能读出分包的状态：这是错误，不能当成“完整的引擎”
-                // 还没装默认引擎时列表成功返回：引擎会在第一次打开工程时下载
+                // 还没装默认引擎、并且已经配置了下载源时，列表成功返回：引擎会在第一次打开工程时下载
+                // 没有下载源时 report.ok 仍是 false，列表失败：这时打开工程也不会下载
                 const pending = !report.engine && !!report.enginePending && !!report.ok;
                 const failed = !!report.partsError || (!report.engine && !pending);
                 if (options.json) {

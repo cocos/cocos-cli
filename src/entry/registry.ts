@@ -17,6 +17,11 @@ export interface RegistryArtifact {
     file: string;
     sha256: string;
     bytes: number;
+    /**
+     * 压缩包里的内容的摘要，形如 sha256:<64 位十六进制>。同样的内容每次打出来的压缩包字节不同、sha256 也不同，
+     * 这个摘要相同就说明解压出来的东西相同，本机缓存的压缩包可以直接用。引擎分包和旧的下载源没有
+     */
+    digest?: string;
     /** 解压后的文件数和总大小 */
     files: number;
     unpackedBytes: number;
