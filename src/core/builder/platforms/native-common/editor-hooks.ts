@@ -11,7 +11,10 @@ export interface ProgramPaths {
 }
 
 export interface StageOptions {
-    packages?: Record<string, ProgramPaths>;
+    packages?: Record<string, ProgramPaths & {
+        /** Last automatic values, persisted with build options to distinguish them from overrides. */
+        __resolvedProgramPaths?: ProgramPaths;
+    }>;
 }
 
 /** Editor-only preferences must not introduce a dependency on PinK in CLI hooks. */
@@ -19,6 +22,9 @@ export function createPreStageHook(platform: string) {
     return async (options: StageOptions) => {
         const pkg = options.packages?.[platform] || {};
         const patch: ProgramPaths = {};
+        const previous = pkg.__resolvedProgramPaths || {};
+        const resolved: ProgramPaths = {};
+        const isExplicit = (name: keyof ProgramPaths) => !!pkg[name] && pkg[name] !== previous[name];
         const defaults: Partial<Record<keyof ProgramPaths, string>> = {
             cmakePath: 'programManager.cMake',
         };
@@ -36,7 +42,7 @@ export function createPreStageHook(platform: string) {
         }
         for (const [field, key] of Object.entries(defaults)) {
             const name = field as keyof ProgramPaths;
-            if (pkg[name]) continue;
+            if (isExplicit(name)) continue;
             const value = await pink.configuration.get<string>(key, 'global');
             if (typeof value === 'string' && value) {
                 if (name === 'cmakePath') {
@@ -45,31 +51,42 @@ export function createPreStageHook(platform: string) {
                     try {
                         if (fs.statSync(value).isDirectory()) {
                             const direct = path.join(value, executable);
-                            patch.cmakePath = fs.existsSync(direct) ? direct : path.join(value, 'bin', executable);
+                            resolved.cmakePath = patch.cmakePath = fs.existsSync(direct) ? direct : path.join(value, 'bin', executable);
                             continue;
                         }
                     } catch {
                         // Missing paths are validated when CMake is invoked.
                     }
                 }
-                patch[name] = value;
+                resolved[name] = patch[name] = value;
+            } else if (previous[name] !== undefined) {
+                // Clearing a preference must not revive its saved value on Make.
+                resolved[name] = patch[name] = '';
             }
         }
 
-        const javaHome = pkg.javaHome || patch.javaHome;
-        if (javaHome && !pkg.javaPath) {
+        const javaHome = patch.javaHome ?? pkg.javaHome;
+        if (!isExplicit('javaPath') && previous.javaPath !== undefined) {
+            resolved.javaPath = patch.javaPath = '';
+        }
+        if (javaHome && !isExplicit('javaPath')) {
             try {
                 const isFile = fs.statSync(javaHome).isFile();
                 const javaPath = isFile ? javaHome : path.join(javaHome, 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
                 if (fs.existsSync(javaPath)) {
-                    patch.javaPath = javaPath;
+                    resolved.javaPath = patch.javaPath = javaPath;
                     // Normalize preferences, while preserving explicit API overrides.
-                    if (isFile && !pkg.javaHome) patch.javaHome = path.dirname(path.dirname(javaPath));
+                    if (isFile && !isExplicit('javaHome')) {
+                        resolved.javaHome = patch.javaHome = path.dirname(path.dirname(javaPath));
+                    }
                 }
             } catch {
                 // The CLI validates required tool paths when the tool is used.
             }
         }
-        if (Object.keys(patch).length) return { packages: { [platform]: patch } };
+        // Replace old provenance, including fields the user has since overridden.
+        if (Object.keys(patch).length || Object.keys(previous).length) {
+            return { packages: { [platform]: { ...patch, __resolvedProgramPaths: resolved } } };
+        }
     };
 }

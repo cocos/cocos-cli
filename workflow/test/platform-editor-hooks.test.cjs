@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const esbuild = require('esbuild');
 const base = path.resolve(__dirname, '../../src/core/builder/platforms');
 const platforms = ['android', 'google-play', 'harmonyos-next', 'huawei-agc', 'windows', 'mac', 'ios', 'ohos'];
-function load(platform, read) {
+function load(platform, read, entryPoint = 'preStageHook') {
     const root = path.join(base, platform);
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
     const entry = manifest.contributes.pinkBuildPlatforms[0].editorHooks;
@@ -21,8 +21,45 @@ function load(platform, read) {
         require: name => name === 'pink' ? { configuration: { get: read } } : require(name),
     }, { filename: source });
     assert.equal(typeof module.exports.preStageHook, 'function');
-    return module.exports.preStageHook;
+    assert.equal(module.exports.preBuildHook, module.exports.preStageHook);
+    return module.exports[entryPoint];
 }
+
+test('initial Build and saved Make refresh automatic paths while retaining explicit overrides', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'platform-refresh-'));
+    try {
+        for (const version of ['a', 'b', 'explicit']) {
+            fs.mkdirSync(path.join(dir, version, 'bin'), { recursive: true });
+            fs.writeFileSync(path.join(dir, version, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'), '');
+        }
+        let version = 'a';
+        const read = async key => key.endsWith('javaHome') ? path.join(dir, version) : `/tools/${version}/${key}`;
+        const build = load('android', read, 'preBuildHook');
+        const stage = load('android', read);
+        const initial = await build({ packages: { android: {} } });
+        const saved = JSON.parse(JSON.stringify(initial));
+        version = 'b';
+        const fresh = (await stage(saved)).packages.android;
+        assert.equal(fresh.javaHome, path.join(dir, 'b'));
+        assert.equal(fresh.javaPath, path.join(dir, 'b', 'bin', process.platform === 'win32' ? 'java.exe' : 'java'));
+        assert.equal(fresh.sdkPath, '/tools/b/programManager.androidSDK');
+        assert.equal(fresh.ndkPath, '/tools/b/programManager.androidNDK');
+        assert.equal(fresh.cmakePath, '/tools/b/programManager.cMake');
+        assert.equal(saved.packages.android.javaHome, path.join(dir, 'a'));
+        saved.packages.android.javaHome = path.join(dir, 'explicit');
+        const overridden = (await stage(saved)).packages.android;
+        assert.equal(overridden.javaHome, undefined);
+        assert.equal(overridden.__resolvedProgramPaths.javaHome, undefined);
+        assert.equal(overridden.javaPath, path.join(dir, 'explicit', 'bin', process.platform === 'win32' ? 'java.exe' : 'java'));
+        const cleared = (await load('android', async () => '')(initial)).packages.android;
+        for (const key of ['javaHome', 'javaPath', 'sdkPath', 'ndkPath', 'cmakePath']) assert.equal(cleared[key], '');
+        // Legacy saved paths have no provenance; preserve them as explicit values.
+        assert.equal(await stage({ packages: { android: {
+            javaHome: '/legacy/jdk', javaPath: '/legacy/java', sdkPath: '/legacy/sdk',
+            ndkPath: '/legacy/ndk', cmakePath: '/legacy/cmake',
+        } } }), undefined);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 for (const platform of platforms) {
     test(`${platform}: fresh global preferences, explicit overrides and immutable patches`, async () => {
         let version = 1;
@@ -65,6 +102,38 @@ test('Java executable preferences normalize home without replacing explicit valu
         assert.equal(explicit.javaHome, undefined);
         assert.equal(explicit.javaPath, exe);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Make refreshes SDK and NDK properties without replacing unrelated project settings', () => {
+    const source = path.join(base, 'native-common/pack-tool/platforms/tool-path-properties.ts');
+    const { outputFiles } = esbuild.buildSync({ entryPoints: [source], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['fs-extra'] });
+    const module = { exports: {} };
+    vm.runInNewContext(outputFiles[0].text, { module, exports: module.exports, require });
+    const refresh = module.exports.refreshToolPathProperties;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'make-paths-'));
+    try {
+        const ndk = path.join(root, 'ndk-b');
+        fs.mkdirSync(ndk);
+        fs.writeFileSync(path.join(ndk, 'source.properties'), 'Pkg.Revision = 27.1.0\n');
+        fs.writeFileSync(path.join(root, 'local.properties'), '# Keep comment\r\nsdk.dir=/old/sdk\r\nndk.dir=/old/ndk\r\ncustom=value\r\n');
+        fs.writeFileSync(path.join(root, 'gradle.properties'), 'PROP_NDK_PATH=/old/ndk\nPROP_NDK_VERSION=21\nAPPLICATION_ID=keep.me\n');
+        refresh(root, { sdkPath: 'C:\\tools\\sdk-b', ndkPath: ndk });
+        const local = fs.readFileSync(path.join(root, 'local.properties'), 'utf8');
+        assert.ok(local.includes('sdk.dir=C\\:/tools/sdk-b'));
+        assert.ok(local.includes('# Keep comment\r\n'));
+        assert.ok(local.includes('custom=value'));
+        const gradle = fs.readFileSync(path.join(root, 'gradle.properties'), 'utf8');
+        assert.ok(gradle.includes('PROP_NDK_VERSION=27.1.0'));
+        assert.ok(gradle.includes('APPLICATION_ID=keep.me'));
+        assert.ok(!gradle.includes('/old/ndk'));
+        refresh(root, {});
+        assert.equal(fs.readFileSync(path.join(root, 'local.properties'), 'utf8'), local);
+        refresh(root, { sdkPath: '', ndkPath: '' });
+        assert.doesNotMatch(fs.readFileSync(path.join(root, 'local.properties'), 'utf8'), /(?:sdk|ndk)\.dir=/);
+        assert.doesNotMatch(fs.readFileSync(path.join(root, 'gradle.properties'), 'utf8'), /PROP_NDK_(PATH|VERSION)=/);
+        refresh(root, { sdkPath: '/ohos/sdk' }, false);
+        assert.match(fs.readFileSync(path.join(root, 'local.properties'), 'utf8'), /sdk.dir=\/ohos\/sdk/);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 test('program keys have a single owner and localized global declarations', () => {
     const programs = {
@@ -125,13 +194,25 @@ test('standalone make uses the current CMake override and retains cached fallbac
     let received;
     const exports = {};
     vm.runInNewContext(outputText, { exports, require: name => name === './pack-tool/manager' ? {
-        make: async params => { received = params.cmakePath; return { paths: { nativePrjDir: '/project' }, getExecutableFile: async () => '/app' }; },
-    } : {} });
+        make: async params => { received = params; return { paths: { nativePrjDir: '/project' }, getExecutableFile: async () => '/app' }; },
+    } : name === './native-utils' ? { getCmakePath: async () => '/builtin/cmake' } : {} });
     const context = { buildExitRes: { custom: {} } };
     await exports.make.call(context, '/root', { platform: 'android', packages: { android: { cmakePath: '/new/cmake' } }, cocosParams: { cmakePath: '/cached/cmake' } });
-    assert.equal(received, '/new/cmake');
+    assert.equal(received.cmakePath, '/new/cmake');
     await exports.make.call(context, '/root', { platform: 'android', packages: { android: {} }, cocosParams: { cmakePath: '/cached/cmake' } });
-    assert.equal(received, '/cached/cmake');
+    assert.equal(received.cmakePath, '/cached/cmake');
+    const saved = { cmakePath: '/cached/cmake', platformParams: {
+        javaHome: '/old/jdk', javaPath: '/old/java', sdkPath: '/old/sdk', ndkPath: '/old/ndk', packageName: 'keep.me',
+    } };
+    const before = structuredClone(saved);
+    const paths = { javaHome: '/new/jdk', javaPath: '/new/java', sdkPath: '/new/sdk', ndkPath: '/new/ndk' };
+    await exports.make.call(context, '/root', { platform: 'android', packages: { android: paths }, cocosParams: saved });
+    assert.deepEqual(JSON.parse(JSON.stringify(received.platformParams)), { ...paths, packageName: 'keep.me' });
+    assert.deepEqual(saved, before);
+    await exports.make.call(context, '/root', { platform: 'android', packages: { android: { cmakePath: '', javaHome: '', javaPath: '' } }, cocosParams: saved });
+    assert.equal(received.cmakePath, '/builtin/cmake');
+    assert.equal(received.platformParams.javaHome, '');
+    assert.equal(received.platformParams.javaPath, '');
 });
 
 test('CMake folder preference resolves installation and bin folders, preserving explicit paths', async () => {

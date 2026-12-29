@@ -329,9 +329,22 @@ export async function onBeforeMake(this: IBuildStageTask, root: string, options:
  */
 export async function make(this: IBuildStageTask, root: string, options: ITaskOption) {
     // A standalone make stage may reuse parameters saved by an earlier build.
-    const cmakePath = options.packages?.[options.platform]?.cmakePath;
-    if (cmakePath) options.cocosParams.cmakePath = cmakePath;
-    const tool = await nativePackToolMg.make(options.cocosParams);
+    const pkg = options.packages?.[options.platform] || {};
+    const params = {
+        ...options.cocosParams,
+        platformParams: { ...options.cocosParams.platformParams },
+    };
+    if (typeof pkg.cmakePath === 'string') {
+        params.cmakePath = pkg.cmakePath || await getCmakePath();
+    }
+    // The native tool consumes platformParams, not packages. Overlay only runtime
+    // tool paths; retain all other parameters saved by the original Build.
+    for (const key of ['sdkPath', 'ndkPath', 'javaHome', 'javaPath'] as const) {
+        if (typeof pkg[key] === 'string') {
+            Object.assign(params.platformParams, { [key]: pkg[key] });
+        }
+    }
+    const tool = await nativePackToolMg.make(params);
     this.buildExitRes.custom.nativePrjDir = tool.paths.nativePrjDir;
     this.buildExitRes.custom.executableFile = await tool.getExecutableFile();
 }

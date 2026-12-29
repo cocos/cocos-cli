@@ -1,3 +1,4 @@
+import { refreshToolPathProperties } from './tool-path-properties';
 import * as fs from 'fs-extra';
 import * as ps from 'path';
 import { cchelper } from '../utils';
@@ -325,6 +326,8 @@ export default class AndroidPackTool extends NativePackTool {
         if (!fs.existsSync(nativePrjDir)) {
             throw new Error(`[Android] Project directory not found: ${nativePrjDir}`);
         }
+
+        refreshToolPathProperties(nativePrjDir, options);
 
         let gradlew = 'gradlew';
         if (process.platform === 'win32') {

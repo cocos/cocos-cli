@@ -1,3 +1,4 @@
+import { refreshToolPathProperties } from './tool-path-properties';
 import * as fs from 'fs-extra';
 import * as ps from 'path';
 import { cchelper } from '../utils';
@@ -141,6 +142,7 @@ export default class GooglePlayPackTool extends NativePackTool {
         if (!fs.existsSync(projDir)) {
             throw new Error(`dir ${projDir} not exits`);
         }
+        refreshToolPathProperties(projDir, options);
         cleanBrokenGradleWrapperCache(projDir, 'GooglePlay');
         let gradle = 'gradlew';
         if (process.platform === 'win32') {

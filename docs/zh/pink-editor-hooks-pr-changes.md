@@ -1,5 +1,17 @@
 # PinK 编辑器构建钩子迁移 PR 修改清单
 
+## 2026-12-29：PR 1101 首次构建与独立 Make 修正
+
+核对 `tangkaikk/cocos-pal-wechat` 最新 `main`（`4fe2edc`）后，微信仍通过 `src/editor-hooks.ts` 直接导出 `preStageHook`，在阶段执行前读取开发者工具路径。原生平台还需要覆盖首次 Build，因此八个原生平台入口同时导出 `preBuildHook` 和 `preStageHook`，共用同一个解析函数，不依赖宿主把首次 Build 当作独立阶段调用。
+
+自动注入的路径通过平台包内的 `__resolvedProgramPaths` 保存上次解析值。再次执行时，仍等于该记录的路径重新读取全局设置；与记录不同的非空路径保留为显式覆盖。自动派生的 `javaPath` 随 JDK 更新；清空全局设置也会清除旧自动值。宿主合并钩子补丁和保存构建选项时，应保留该记录。
+
+历史构建产物没有来源记录，无法可靠区分手工路径和旧默认值，因此保留为显式覆盖。需要让旧任务重新跟随全局设置时，清空对应任务中的工具路径并重新 Build，生成带来源记录的新配置。显式指定与上次自动值完全相同的路径也无法仅凭值区分；固定这类路径时需同时移除对应来源记录。
+
+独立 Make 将本次工具路径覆盖到实际传给原生工具的 `cocosParams` / `platformParams`，保留其他历史构建参数。Android（含 Huawei AGC）、Google Play 和 HarmonyOS Next 在 Make 前同步对应 `local.properties`；Android 系列还刷新 NDK 路径和版本，保留无关工程属性。
+
+验证：`node --test workflow/test/platform-editor-hooks.test.cjs`、主工程 TypeScript 检查。尚未在真实 PinK 宿主及完整原生工具链上执行打包验收。
+
 核对日期：2026-12-10。本文记录三个 PR 在本次核对时的远端版本，三者均未合并。
 
 共同变化是将编辑器钩子直接声明为 `editorHooks`，替换此前的独立 `pinkBuildHooks` 和 `activate()` 返回 `buildHooks` 的方式。构建执行侧的 `hooks` 与编辑器侧的 `editorHooks` 保持不同职责。

@@ -1,3 +1,4 @@
+import { refreshToolPathProperties } from './tool-path-properties';
 
 import NativePackTool, { CocosParams } from '../base/default';
 import * as ps from 'path';
@@ -152,6 +153,7 @@ export default class HarmonyOSNextPackTool extends NativePackTool {
     }
 
     async make() {
+        refreshToolPathProperties(this.paths.platformTemplateDirInPrj, this.params.platformParams, false);
         this.initEnv();
         const ohosProjDir = this.paths.platformTemplateDirInPrj;
         if (!fs.existsSync(ps.join(ohosProjDir, 'node_modules'))) {
