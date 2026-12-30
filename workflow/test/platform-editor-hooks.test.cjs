@@ -194,6 +194,7 @@ test('standalone make uses the current CMake override and retains cached fallbac
     let received;
     const exports = {};
     vm.runInNewContext(outputText, { exports, require: name => name === './pack-tool/manager' ? {
+        run: async params => { received = params; },
         make: async params => { received = params; return { paths: { nativePrjDir: '/project' }, getExecutableFile: async () => '/app' }; },
     } : name === './native-utils' ? { getCmakePath: async () => '/builtin/cmake' } : {} });
     const context = { buildExitRes: { custom: {} } };
@@ -209,6 +210,12 @@ test('standalone make uses the current CMake override and retains cached fallbac
     await exports.make.call(context, '/root', { platform: 'android', packages: { android: paths }, cocosParams: saved });
     assert.deepEqual(JSON.parse(JSON.stringify(received.platformParams)), { ...paths, packageName: 'keep.me' });
     assert.deepEqual(saved, before);
+    for (const sdkPath of ['', '/old/sdk']) {
+        const runSaved = { ...saved, platformParams: { ...saved.platformParams, sdkPath } };
+        await exports.run('/root', { platform: 'android', packages: { android: paths }, cocosParams: runSaved });
+        assert.equal(received.platformParams.sdkPath, '/new/sdk');
+        assert.equal(runSaved.platformParams.sdkPath, sdkPath);
+    }
     await exports.make.call(context, '/root', { platform: 'android', packages: { android: { cmakePath: '', javaHome: '', javaPath: '' } }, cocosParams: saved });
     assert.equal(received.cmakePath, '/builtin/cmake');
     assert.equal(received.platformParams.javaHome, '');
@@ -228,4 +235,44 @@ test('CMake folder preference resolves installation and bin folders, preserving 
             assert.equal(await hook({ packages: { android: { cmakePath: '/explicit/cmake' } } }), undefined);
         }
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+for (const platform of ['android', 'google-play']) {
+    test(`${platform}: Build detection remains overridable at Make while explicit SDK wins`, async () => {
+        const ts = require('typescript');
+        const source = fs.readFileSync(path.join(base, platform, 'src/utils.ts'), 'utf8');
+        const exports = {};
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'detected-sdk-'));
+        try {
+            vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
+                { exports, require, process: { platform: process.platform, env: { ANDROID_HOME: dir } }, console });
+            for (const explicit of [false, true]) {
+                const options = { packages: { [platform]: explicit ? { sdkPath: dir } : {} } };
+                await exports.generateAndroidOptions(options);
+                const saved = JSON.parse(JSON.stringify(options));
+                const patch = await load(platform, async key => key === 'programManager.androidSDK' ? '/preferred/sdk' : undefined)(saved);
+                assert.equal(patch?.packages[platform].sdkPath, explicit ? undefined : '/preferred/sdk');
+                assert.equal(saved.packages[platform].sdkPath, dir);
+            }
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+}
+
+test('unconfigured paths preserve manually maintained properties', () => {
+    const source = path.join(base, 'native-common/pack-tool/platforms/tool-path-properties.ts');
+    const { outputFiles } = esbuild.buildSync({ entryPoints: [source], bundle: true, write: false, platform: 'node', format: 'cjs', packages: 'external' });
+    const module = { exports: {} };
+    vm.runInNewContext(outputFiles[0].text, { module, exports: module.exports, require });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'manual-sdk-'));
+    try {
+        const file = path.join(root, 'local.properties');
+        const text = 'sdk.dir=/manual/sdk\nndk.dir=/manual/ndk\n';
+        fs.writeFileSync(file, text);
+        module.exports.refreshToolPathProperties(root, { sdkPath: '', ndkPath: '' });
+        assert.equal(fs.readFileSync(file, 'utf8'), text);
+        module.exports.refreshToolPathProperties(root, { sdkPath: '/injected/sdk' });
+        fs.writeFileSync(file, text);
+        module.exports.refreshToolPathProperties(root, { sdkPath: '' });
+        assert.equal(fs.readFileSync(file, 'utf8'), text);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

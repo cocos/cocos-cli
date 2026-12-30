@@ -327,7 +327,7 @@ export async function onBeforeMake(this: IBuildStageTask, root: string, options:
  * @param root
  * @param options
  */
-export async function make(this: IBuildStageTask, root: string, options: ITaskOption) {
+async function resolveRuntimeNativeParams(options: ITaskOption) {
     // A standalone make stage may reuse parameters saved by an earlier build.
     const pkg = options.packages?.[options.platform] || {};
     const params = {
@@ -344,6 +344,11 @@ export async function make(this: IBuildStageTask, root: string, options: ITaskOp
             Object.assign(params.platformParams, { [key]: pkg[key] });
         }
     }
+    return params;
+}
+
+export async function make(this: IBuildStageTask, root: string, options: ITaskOption) {
+    const params = await resolveRuntimeNativeParams(options);
     const tool = await nativePackToolMg.make(params);
     this.buildExitRes.custom.nativePrjDir = tool.paths.nativePrjDir;
     this.buildExitRes.custom.executableFile = await tool.getExecutableFile();
@@ -355,5 +360,5 @@ export async function make(this: IBuildStageTask, root: string, options: ITaskOp
  * @param options
  */
 export async function run(root: string, options: ITaskOption) {
-    await nativePackToolMg.run(options.cocosParams);
+    await nativePackToolMg.run(await resolveRuntimeNativeParams(options));
 }
