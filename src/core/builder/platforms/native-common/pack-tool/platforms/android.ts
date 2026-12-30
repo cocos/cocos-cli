@@ -326,6 +326,7 @@ export default class AndroidPackTool extends NativePackTool {
             throw new Error(`[Android] Project directory not found: ${nativePrjDir}`);
         }
 
+
         let gradlew = 'gradlew';
         if (process.platform === 'win32') {
             gradlew += '.bat';

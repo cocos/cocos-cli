@@ -42,7 +42,7 @@ async function genCocosParams(options: ITaskOption, result: InternalBuildResult)
         buildDir: dirname(result.paths.dir),
         buildAssetsDir: result.paths.dir,
         projDir: result.paths.projectRoot,
-        cmakePath: await getCmakePath(),
+        cmakePath: pkgOptions.cmakePath || await getCmakePath(),
         nativeEnginePath: engineInfo.native.path,
         enginePath: engineInfo.typescript.path,
         projectName: name,
@@ -328,6 +328,7 @@ export async function onBeforeMake(this: IBuildStageTask, root: string, options:
  * @param options
  */
 export async function make(this: IBuildStageTask, root: string, options: ITaskOption) {
+    // PinK prepares tool paths before invoking the stage; consume its final parameters.
     const tool = await nativePackToolMg.make(options.cocosParams);
     this.buildExitRes.custom.nativePrjDir = tool.paths.nativePrjDir;
     this.buildExitRes.custom.executableFile = await tool.getExecutableFile();
