@@ -164,21 +164,33 @@ function validateScenes(scenes: IBuildSceneItem[], bundleConfigs?: IBundleOption
 }
 
 /**
-  * 确认初始场景对错
-  * @param uuidOrUrl 
-  */
-export function checkStartScene(uuidOrUrl: string): boolean | Error {
+ * 启动场景是否可用：资源存在，且不在自定义 Asset Bundle 里。
+ * 导入失败另查，避免把这次构建不会用到的场景提前拦下。
+ */
+function getStartSceneEligibilityError(uuidOrUrl: string): Error | null {
     const asset = asSceneAsset(assetManager.queryAsset(uuidOrUrl));
     if (!asset) {
         return new Error(`can not find asset by uuid or url ${uuidOrUrl}`);
     }
-    const importError = getSceneImportError(uuidOrUrl);
-    if (importError) {
-        return importError;
-    }
     const bundleDirInfos = (assetManager.queryAssets({ isBundle: true }) || []) as SceneAssetLike[];
     if (bundleDirInfos.find((info) => (asset.url || '').startsWith((info.url || '') + '/'))) {
         return new Error(`asset ${uuidOrUrl} is in bundle, can not be set as start scene`);
+    }
+    return null;
+}
+
+/**
+  * 确认初始场景对错
+  * @param uuidOrUrl 
+  */
+export function checkStartScene(uuidOrUrl: string): boolean | Error {
+    const eligibilityError = getStartSceneEligibilityError(uuidOrUrl);
+    if (eligibilityError) {
+        return eligibilityError;
+    }
+    const importError = getSceneImportError(uuidOrUrl);
+    if (importError) {
+        return importError;
     }
 
     return true;
@@ -377,7 +389,10 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
             }
         case 'startScene':
             {
-                const startScene = value || getDefaultStartScene();
+                // 先判断配置的启动场景能不能用。不能用时回退到默认场景，再检查这次真正会启动的场景有没有导入失败。
+                const fallback = getDefaultStartScene();
+                const eligible = !!value && !getStartSceneEligibilityError(value);
+                const startScene = eligible ? value : fallback;
                 const importError = getSceneImportError(startScene);
                 if (importError) {
                     res = createInvalidCheckResult(importError.message, null);
@@ -385,7 +400,7 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
                 }
                 const error = checkStartScene(value) || false;
                 if (error instanceof Error) {
-                    res = createInvalidCheckResult(error.message, getDefaultStartScene());
+                    res = createInvalidCheckResult(error.message, fallback);
                 }
                 return res;
             }

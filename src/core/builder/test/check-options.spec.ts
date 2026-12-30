@@ -63,6 +63,87 @@ describe('check-options', () => {
             expect(result).toBeInstanceOf(Error);
             expect(String(result)).toContain('db://assets/qa.scene');
         });
+        it('rejects a broken bundled scene as ineligible before reporting the import failure', () => {
+            mockQueryAsset.mockReturnValue({
+                url: 'db://assets/legacy/bad.scene',
+                uuid: 'bad-scene-uuid',
+                invalid: true,
+                imported: false,
+            });
+            mockQueryAssets.mockReturnValue([{ url: 'db://assets/legacy' }]);
+            const result = checkStartScene('bad-scene-uuid');
+            expect(result).toBeInstanceOf(Error);
+            expect(String(result)).toContain('is in bundle');
+            expect(String(result)).not.toContain('db://assets/legacy/bad.scene');
+        });
+    });
+
+    describe('start-scene preflight', () => {
+        const broken = {
+            url: 'db://assets/legacy/bad.scene',
+            uuid: 'bad-scene-uuid',
+            invalid: true,
+            imported: false,
+        };
+        const good = {
+            url: 'db://assets/good.scene',
+            uuid: 'good-scene-uuid',
+        };
+        const setup = (legacyOutput?: boolean) => {
+            mockQueryAsset.mockImplementation((id: string) => {
+                if (id === broken.uuid || id === broken.url) {
+                    return broken;
+                }
+                if (id === good.uuid || id === good.url) {
+                    return good;
+                }
+                return undefined;
+            });
+            mockQueryAssets.mockImplementation((query: { ccType?: string; isBundle?: boolean }) => {
+                if (query.isBundle) {
+                    return [{ url: 'db://assets/legacy', meta: { userData: { isBundle: true, output: legacyOutput } } }];
+                }
+                if (query.ccType === 'cc.SceneAsset') {
+                    return [broken, good];
+                }
+                return [];
+            });
+        };
+
+        it('falls back when a stale startScene points at a broken scene inside a bundle', async () => {
+            setup(false);
+            await expect(checkBuildCommonOptionsByKey('startScene', broken.uuid, {
+                bundleConfigs: [{ root: 'db://assets/legacy', name: 'legacy', output: false }],
+            } as any)).resolves.toMatchObject({
+                valid: false,
+                fixedValue: good.uuid,
+            });
+        });
+
+        it('still aborts when the eligible start scene failed to import', async () => {
+            mockQueryAsset.mockReturnValue({
+                url: 'db://assets/qa.scene',
+                uuid: 'qa-scene-uuid',
+                invalid: true,
+                imported: false,
+            });
+            mockQueryAssets.mockImplementation((query: { ccType?: string }) => {
+                if (query.ccType === 'cc.SceneAsset') {
+                    return [{
+                        url: 'db://assets/qa.scene',
+                        uuid: 'qa-scene-uuid',
+                        invalid: true,
+                        imported: false,
+                    }];
+                }
+                return [];
+            });
+            await expect(checkBuildCommonOptionsByKey('startScene', 'qa-scene-uuid', {} as any)).resolves.toMatchObject({
+                valid: false,
+                level: 'error',
+                fixedValue: null,
+            });
+        });
     });
 
     describe('check-scenes', () => {
