@@ -2,6 +2,9 @@ const fs = require('fs');
 const path = require('path');
 const fse = require('fs-extra');
 
+// Incremental asset builds must not retain obsolete platform view bundles.
+require('./clean-platform-views').cleanPlatformViews();
+
 const srcPlatformsDir = path.join(__dirname, '..', 'src', 'core', 'builder', 'platforms');
 const distPlatformsDir = path.join(__dirname, '..', 'dist', 'core', 'builder', 'platforms');
 const assetNames = ['package.json', 'package.nls.json', 'package.nls.zh.json', 'static'];

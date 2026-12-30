@@ -81,6 +81,8 @@
         "chmod": "chmod +x dist/entry/cli.js dist/cli.js",
         "rebuild:node-gyp": "node workflow/node-gyp-rebuild.js",
         "build:scene-runtime": "node workflow/build-scene-runtime.js",
+        "clean:platform-views": "node workflow/clean-platform-views.js",
+        "test:platform-settings": "node --test workflow/test/platform-settings.test.cjs",
         "build:nls": "node workflow/build-platform-nls.js",
         "build:platform-assets": "node workflow/build-platform-assets.js"
     },

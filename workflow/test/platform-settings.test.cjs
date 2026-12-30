@@ -78,3 +78,30 @@ test('Make and Run consume host-prepared native parameters without package overr
     assert.equal(received, cocosParams);
     assert.equal(JSON.stringify(options), before);
 });
+
+
+test('legacy view cleanup removes only retired bundles and is repeatable', () => {
+    const os = require('node:os');
+    const { cleanPlatformViews } = require('../clean-platform-views');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'platform-view-cleanup-'));
+    try {
+        const directories = ['android', 'google-play', 'harmonyos-next'].flatMap(platform => [
+            `src/core/builder/platforms/${platform}/dist/view`,
+            `dist/core/builder/platforms/${platform}/dist/view`,
+            `dist/core/builder/platforms/${platform}/src/view`,
+        ]);
+        for (const relative of directories) {
+            const directory = path.join(root, relative);
+            fs.mkdirSync(directory, { recursive: true });
+            fs.writeFileSync(path.join(directory, 'build-config-host.js'), 'old');
+            fs.writeFileSync(path.join(directory, 'build-config.js.map'), 'old');
+            fs.writeFileSync(path.join(directory, 'keep.js'), 'keep');
+        }
+        cleanPlatformViews(root);
+        cleanPlatformViews(root);
+        for (const relative of directories) {
+            const directory = path.join(root, relative);
+            assert.deepEqual(fs.readdirSync(directory), ['keep.js']);
+        }
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
