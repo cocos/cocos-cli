@@ -100,6 +100,7 @@ describe('AssetDBManager waiting tasks', () => {
     it('coalesces only matching primitive refreshes and drains the queue past callback-free tasks', async () => {
         const calls: unknown[] = [];
         function _refreshAsset(...args: unknown[]) { calls.push(args); return calls.length; }
+        function _refreshAssetWithHooks(...args: unknown[]) { calls.push(args); return calls.length; }
         function copyAsset(...args: unknown[]) { calls.push(args); return calls.length; }
         assetDBManager['state'] = 'busy';
         const enqueue = (func: Function, ...args: unknown[]) => assetDBManager.addTask(func.bind(null), args);
@@ -108,6 +109,9 @@ describe('AssetDBManager waiting tasks', () => {
             const pending = [
                 enqueue(_refreshAsset, 'a,b', 'c'),
                 enqueue(_refreshAsset, 'a,b', 'c'),
+                enqueue(_refreshAssetWithHooks, 'db://assets/main.tscene'),
+                enqueue(_refreshAssetWithHooks, 'db://assets/main.tscene'),
+                enqueue(_refreshAssetWithHooks, 'db://assets/other.tscene'),
                 enqueue(_refreshAsset, 'a', 'b,c'),
                 enqueue(_refreshAsset, { only: true }),
                 enqueue(_refreshAsset, { only: false }),
@@ -118,8 +122,8 @@ describe('AssetDBManager waiting tasks', () => {
             ];
             assetDBManager['state'] = 'free';
             await assetDBManager.step();
-            expect(calls).toHaveLength(9);
-            await expect(Promise.all(pending)).resolves.toEqual([2, 2, 3, 4, 5, 6, 7, 8, 9]);
+            expect(calls).toHaveLength(11);
+            await expect(Promise.all(pending)).resolves.toEqual([2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
         } finally {
             assetDBManager['state'] = 'free';
         }
