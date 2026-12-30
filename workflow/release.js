@@ -17,7 +17,7 @@ const { resolveEnginePath } = require('./engine-path');
 const { hashReleaseZip, writeReleaseInfo, publishNpmReceipt } = require('./release-info');
 const { mainReleaseVersion, stampReleaseVersion } = require('./release-version');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
-const { uploadReleaseArchives, validateFtpEnvironment, checkEngineRebuild } = require('./release-ftp');
+const { uploadReleaseArchives, validateFtpEnvironment, checkEngineRebuild, publishWindowsCliManifest } = require('./release-ftp');
 const { finishNpmLayout, npmLayoutName, npmRegistryUrls } = require('./npm-release-layout');
 const { buildEngineSimulator, portableCcDeclarations, validateEngineOutputs } = require('./pack-sdk');
 const { assertEnginePartsSource, planVerifiedSdkParts } = require('./pack-engine-parts');
@@ -822,6 +822,8 @@ async function releaseTask() {
         buildsComplete = true;
         await uploadArchives();
         await publishReleaseMetadata();
+        // Only uploaded targets receive a zipUrl. A local Node ZIP may accompany an Electron upload.
+        if (context.results.nodejs?.zipUrl) await publishWindowsCliManifest(context.results.nodejs);
     } catch (error) {
         failure = error;
     }

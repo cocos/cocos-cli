@@ -169,6 +169,14 @@ npm run release:resume -- 261220121600 --upload
 
 加上 `--upload` 后，FTP 超时为 5 分钟。服务器上同名且 SHA-256 一致的 ZIP 会跳过，内容冲突时停止。全部 ZIP 和展开目录上传或校验成功后，命令补写 npm 回执，再向三个环境提交发布数据。旧版上传中断留下的零字节回执可自动补写，已有回执内容冲突时会停止登记。如果只有部分环境的登记失败，请用 `npm run upload:release-info -- --release-dir <发布子目录> --env <环境> --only <engine|cli|compatibility>` 补交对应请求，避免重复提交已成功的记录。
 
+### Windows Node.js CLI 公开清单
+
+使用标准文件名发布 Windows x64 Node.js CLI 时，脚本在 ZIP 上传校验和管理平台登记成功后更新 [latest-win.json](https://download.cocos.org/CocosSDK/latest-win.json)。首次成功发布后，小游戏包体检查即可自动读取该文件。清单包含格式版本 `schemaVersion: 1`、`releaseType`、`platform`、`arch`、CLI 版本 `version`、带构建时间的 ZIP 地址 `url` 和不带前缀的 `sha256`。本地打包、补传预览、Electron、macOS 和其他下载站均不会更新清单。
+
+脚本检查最终 ZIP 中的 CLI、引擎编译器和微信、抖音、淘宝三个免登录插件入口，并核对公开下载地址返回的文件长度。发布脚本持有 FTP 锁时，按语义版本（含预发布版本）和同版本内的构建时间决定是否更新。它会先校验临时清单的 SHA-256，再重命名为 `latest-win.json`。补发旧包不会回退版本。
+
+如果 CDN 尚未同步或清单写入失败，保留原发布目录和 ZIP。确认 CDN 可访问、登记环境允许重试后，按上节用同一批次执行 `release:resume --upload`，该命令也会重新提交登记请求。只补交管理平台请求不会更新清单。
+
 ## 使用方式
 
 在 CLI 仓库根目录执行：

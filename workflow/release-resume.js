@@ -140,6 +140,8 @@ async function resume(args) {
         await ftp.uploadReleaseArchives(archive, [...releases, ...archives], process.env, new Client(300_000), layout);
         for (const receipt of receipts) await completeReceipt(receipt);
         await management.sendRequests(requests);
+        const node = releases.find(target => target.type === 'nodejs');
+        if (node) await ftp.publishWindowsCliManifest(node);
     } finally {
         if (archive.workspace) await fs.promises.rm(archive.workspace, { recursive: true, force: true });
     }
