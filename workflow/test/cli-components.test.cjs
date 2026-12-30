@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-/* global require, process, __dirname, console, setTimeout, Buffer */
+/* global require, process, __dirname, console, setTimeout, Buffer, structuredClone */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const tar = require('tar');
-const { REQUIRED } = require('../pack-sdk');
+const { REQUIRED, ENGINE_SELECTION_FILES } = require('../pack-sdk');
 const { getToolsForPlatform, ToolDownloader } = require('../download-tools');
 const { installedDigest } = require('../tool-integrity');
 const {
@@ -207,6 +207,37 @@ exports.createProgram = () => {
     dependency('unused');
     return { root, output: path.join(root, 'registry') };
 }
+
+test('PinK can use the published entry without a CLI runtime or an installed engine', async t => {
+    const { root, output } = await fixture(t);
+    const manifest = read(path.join(root, 'package.json'));
+    manifest.exports = { './engine-selection': require('../../package.json').exports['./engine-selection'] };
+    manifest.dependencies.semver = '*';
+    write(root, 'package.json', manifest);
+    const semver = path.dirname(require.resolve('semver/package.json'));
+    fs.cpSync(semver, path.join(root, 'node_modules/semver'), { recursive: true });
+    for (const file of ENGINE_SELECTION_FILES) fs.copyFileSync(path.resolve(__dirname, '../..', file), path.join(root, file));
+    const { entry } = await packCliEntry({ source: root, output, registry: 'https://example.test/cli', allowUnpublished: true });
+    const consumer = temporary(t);
+    const target = path.join(consumer, 'node_modules/cocos-cli');
+    fs.mkdirSync(target, { recursive: true });
+    await tar.extract({ file: entry.file, cwd: target, strip: 1 });
+    assert.equal(read(path.join(target, 'package.json')).dependencies.semver, require('semver/package.json').version);
+    assert.ok(fs.existsSync(path.join(target, 'workflow/engine-selection.d.ts')));
+    fs.cpSync(semver, path.join(consumer, 'node_modules/semver'), { recursive: true });
+    require('node:child_process').execFileSync(process.execPath, ['-e', `
+        const assert = require('node:assert/strict');
+        const api = require('cocos-cli/engine-selection');
+        assert.deepEqual(api.listCustomEngines(), []);
+        assert.equal(api.locateEngine().configured, false);
+        assert.throws(() => api.selectEngine(), /Cannot use Engine SDK/);
+        assert.equal(require('node:fs').existsSync(process.env.COCOS_ENGINE_STORE), false);
+        assert.equal(Object.keys(require.cache).some(file => file.split(require('node:path').sep).includes('dist')), false);
+    `], {
+        cwd: consumer,
+        env: { ...process.env, NODE_PATH: '', USERPROFILE: consumer, HOME: consumer, COCOS_ENGINE_STORE: path.join(consumer, 'store') },
+    });
+});
 
 test('CLI and Engine npm registries build in distinct child processes and close before returning', async t => {
     const { packNpmRegistry } = require('../npm-pack-process.cjs');

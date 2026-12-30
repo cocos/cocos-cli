@@ -12,7 +12,7 @@ async function main() {
     const file = path.join(config.project, 'package.json');
     const project = fs.existsSync(file) ? read(file) : {};
     process.env.COCOS_ENGINE_STORE = path.dirname(config.engine);
-    project.engineSdk = { type: 'custom', dirName: path.basename(config.engine), version: engine.engineVersion };
+    project['cocos.toolchain'] = { formatVersion: 1, engine: { type: 'custom', path: config.engine, version: engine.engineVersion } };
     fs.writeFileSync(file, JSON.stringify(project, null, 2));
     // Test payloads must not send application telemetry.
     require(path.join(config.cli, 'dist/core/base/sentry.js')).initSentry = () => {};

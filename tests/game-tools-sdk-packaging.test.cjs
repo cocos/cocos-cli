@@ -83,8 +83,8 @@ test('agent install prepares only core in the selected cold SDK, while inspectio
     // before resolving its identity, even if the browser is not installed.
     const switched = path.join(tmp, 'switched', 'engines', '4.0.0');
     const temporary = path.join(tmp, 'one-off engine');
-    write(store, 'config.json', JSON.stringify({ engineSdk: { officialLocation: path.join(tmp, 'switched') } }));
-    write(game, 'package.json', JSON.stringify({ name: 'game', creator: { version: '4.0.0' }, engineSdk: { type: 'official', version: '4.0.0' } }));
+    write(store, 'config.json', JSON.stringify({ 'cocos.toolchain': { formatVersion: 1, officialLocation: path.join(tmp, 'switched') } }));
+    write(game, 'package.json', JSON.stringify({ name: 'game', creator: { version: '4.0.0' }, 'cocos.toolchain': { formatVersion: 1, engine: { type: 'official', version: '4.0.0' } } }));
     write(game, 'settings/game-agent-playtest.json', '{"scene":"assets/Main.scene"}');
     assert.notEqual(inspect().status, 0);
     const stop = spawnSync(process.execPath, ['-e',

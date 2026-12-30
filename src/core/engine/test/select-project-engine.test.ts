@@ -32,7 +32,7 @@ describe('selecting the engine of a project without opening the project', () => 
         const project = join(base, 'legacy-project');
         mkdirSync(project);
         const legacy = JSON.stringify({ engineSdk: { path: '../ignored' } });
-        writeFileSync(join(project, 'package.json'), JSON.stringify({ engineSdk: { type: 'custom', dirName: 'engine', version: '4.0.0' } }));
+        writeFileSync(join(project, 'package.json'), JSON.stringify({ 'cocos.toolchain': { formatVersion: 1, engine: { type: 'custom', path: engine, version: '4.0.0' } } }));
         writeFileSync(join(project, 'cocos.config.json'), legacy);
 
         const previous = process.env.COCOS_ENGINE_STORE;

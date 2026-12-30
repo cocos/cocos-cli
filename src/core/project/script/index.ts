@@ -13,6 +13,13 @@ const { updateProjectPackage } = require('../../../../workflow/engine-path') as 
     updateProjectPackage: (root: string, change: (info: ProjectInfo) => void) => ProjectInfo;
 };
 
+// The manifest uses a literal dotted key for the toolchain.
+function infoKeys(key: string) {
+    const keys = key.split('.');
+    if (keys[0] === 'cocos' && keys[1] === 'toolchain') keys.splice(0, 2, 'cocos.toolchain');
+    return keys;
+}
+
 export interface IProject {
     /**
      * Gets the project directory path
@@ -218,7 +225,7 @@ export class Project implements IProject {
         if (typeof key !== 'string') {
             return this._info;
         }
-        const keys = key.split('.');
+        const keys = infoKeys(key);
 
         let current = this._info;
         for (const k of keys) {
@@ -234,13 +241,13 @@ export class Project implements IProject {
         try {
             this._info = updateProjectPackage(this.path, info => {
                 if (typeof keyOrValue === 'string') {
-                    const keys = keyOrValue.split('.');
+                    const keys = infoKeys(keyOrValue);
                     let current = info;
 
                     for (let i = 0; i < keys.length - 1; i++) {
                         const k = keys[i];
                         if (current[k] === undefined || current[k] === null) {
-                            current[k] = {};
+                            current[k] = i === 0 && k === 'cocos.toolchain' ? { formatVersion: 1 } : {};
                         } else if (typeof current[k] !== 'object' || current[k] === null) {
                             throw new Error(`Cannot set property on non-object at path: ${keys.slice(0, i + 1).join('.')}`);
                         }

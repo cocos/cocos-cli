@@ -69,7 +69,7 @@
 
 查看 [快速开始指南](docs/zh/quick-start.md) 了解详细使用步骤。
 
-运行时可用 `--engine-path "D:/engines/custom engine"` 指定引擎。CLI 依次使用显式路径、项目 `package.json` 的 `engineSdk`、本机 `~/.cocos/engines/config.json` 的默认引擎、CLI 本地路径和内置或已下载的引擎。项目指定引擎时填写 `type` 和完整的 `version`，自定义引擎还需填写 `dirName`。详见[环境配置说明](docs/dev/environment-setup.md)。
+运行时可用 `--engine-path "D:/engines/custom engine"` 指定引擎。CLI 依次使用显式路径、项目 `package.json` 的 `cocos.toolchain.engine`、本机 `~/.cocos/engines/config.json` 的默认引擎、CLI 本地路径和内置或已下载的引擎。项目指定引擎时填写 `type` 和完整的 `version`，自定义引擎还需填写绝对路径 `path`。PinK 可以通过 `require('cocos-cli/engine-selection')` 在启动 CLI 前选版。详见[环境配置说明](docs/dev/environment-setup.md)。
 
 ## 📚 基本命令
 
@@ -117,7 +117,7 @@ cocos tools check-assets
 cocos tools playtest --serve
 ```
 
-安装、SDK 检查和内置试玩使用同一选取顺序。安装命令传入 `--sdk <CLI 安装目录>` 时优先选用并登记该路径。之后优先使用项目显式登记的 CLI，其次使用 `COCOS_AGENT_SDK` 或 `COCOS_CLI_ROOT`，最后自动定位。分离的 Engine SDK 可用 `--engine-path <引擎目录>` 指定，也可由实际 CLI 根据项目 `package.json` 的 `engineSdk` 或本机全局配置 定位。旧版随 CLI 提供的 `packages/engine` 也可以使用。
+安装、SDK 检查和内置试玩使用同一选取顺序。安装命令传入 `--sdk <CLI 安装目录>` 时优先选用并登记该路径。之后优先使用项目显式登记的 CLI，其次使用 `COCOS_AGENT_SDK` 或 `COCOS_CLI_ROOT`，最后自动定位。分离的 Engine SDK 可用 `--engine-path <引擎目录>` 指定，也可由实际 CLI 根据项目 `package.json` 的 `cocos.toolchain.engine` 或本机全局配置 定位。旧版随 CLI 提供的 `packages/engine` 也可以使用。
 
 更换引擎后，主动运行 `cocos tools playtest` 可通过安装时使用的 CLI 分包源准备缺少的基础引擎组件。SDK 检查和回执核对不会安装基础引擎。旧版 Web 客户端可能内嵌 SDK 路径。只有脚本摘要、缺少安装清单时，安装器会在换绑前停止，保留原配置和本地修改，交由维护者核对来源后迁移。
 

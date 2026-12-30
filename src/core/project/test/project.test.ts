@@ -188,6 +188,16 @@ describe('Project', () => {
             expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(project.getInfo());
         });
 
+        test('keeps the literal toolchain key when updating a project binding', async () => {
+            const engine = { type: 'official', version: '4.0.0' };
+            expect(await project.updateInfo('cocos.toolchain.engine', engine)).toBe(true);
+            expect(project.getInfo('cocos.toolchain.engine')).toEqual(engine);
+            expect(await project.updateInfo('cocos.toolchain.engine.version', '4.0.1')).toBe(true);
+            expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+                ...mockProjectInfo, 'cocos.toolchain': { formatVersion: 1, engine: { ...engine, version: '4.0.1' } },
+            });
+        });
+
         test('should update successfully with nested key-value pair', async () => {
             const result = await project.updateInfo('creator.version', '4.1.0');
 

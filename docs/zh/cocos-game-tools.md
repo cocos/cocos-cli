@@ -123,7 +123,7 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 | `scripts/engine-state.cjs` | 统一读写学习库和旧版引擎绑定。保留已有 Git 忽略规则并补齐数据库与日志文件的排除项。 |
 | `scripts/engine-format.cjs` | 生成稳定的 JSON、SHA256 和时间戳。维持旧版指纹的序列化规则，让原基线可复用。 |
 | `scripts/engine-diff.cjs` | 比较新旧文件内容，生成有限长度的逐行差异。本地 SDK 没有 Git 历史时也可核对已有快照。 |
-| `scripts/engine-selection.cjs` | 学习、安装和浏览器试玩共用 SDK 选择规则。CLI 优先读取项目 `package.json` 的 `engineSdk`，其次读取 `~/.cocos/engines/config.json` 的全局默认引擎。直接运行拆分 CLI 时可用当前 CLI 目录兜底。 |
+| `scripts/engine-selection.cjs` | 学习、安装和浏览器试玩共用 SDK 选择规则。CLI 优先读取项目 `package.json` 的 `cocos.toolchain.engine`，其次读取 `~/.cocos/engines/config.json` 的全局默认引擎。直接运行拆分 CLI 时可用当前 CLI 目录兜底。 |
 | `scripts/engine-sources.cjs` | 按主题采集引擎、CLI、声明、项目配置及平台产物，缓存摘要和旧内容。覆盖 SDK 的 `bin/dev/cc-min`、`bin/simulator` 和 `bin/native-preview`。 |
 | `scripts/engine-baseline.cjs` | 首次登记时识别有可比历史的参考版本。可比时从该基线计算增量，否则记录当前观测。 |
 | `scripts/engine-upstream.cjs` | 按设置查询 Git 上游。开发者确认同步且目标满足现有保护条件后，才执行快进更新。 |

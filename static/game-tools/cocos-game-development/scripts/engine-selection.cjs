@@ -247,9 +247,18 @@ function projectConfigSection(project, section, { local = false, onSection } = {
     return { value, mtimeMs };
 }
 
+function configuredEngine(file) {
+    if (!statIfPresent(file)) return undefined;
+    const config = readJson(file)['cocos.toolchain'];
+    if (config === undefined) return undefined;
+    if (!config || typeof config !== 'object' || Array.isArray(config) || config.formatVersion !== 1) {
+        throw new Error(`Expected cocos.toolchain.formatVersion 1 in ${file}`);
+    }
+    return config.engine;
+}
+
 function projectEngineConfig(project) {
-    const file = path.join(project, 'package.json');
-    return statIfPresent(file) ? readJson(file).engineSdk : undefined;
+    return configuredEngine(path.join(project, 'package.json'));
 }
 
 // Mirror core/tscene/format-registry. The legacy root config is pending migration.
@@ -306,27 +315,23 @@ function legacyEngineConfig(project, explicit) {
         const legacy = projectConfigSection(project, 'engineSdk').value;
         if (explicit || legacy?.path !== undefined || legacy?.version !== undefined) return legacy;
         const file = globalEngineConfigPath();
-        const global = statIfPresent(file) && readJson(file).engineSdk;
-        if (global !== undefined && (!global || typeof global !== 'object' || Array.isArray(global)
-            || ['type', 'version', 'dirName', 'path'].some(key => Object.hasOwn(global, key)))) {
-            throw new Error(`当前 CLI 不支持全局 engineSdk（${file}），请升级 CLI 或用 --engine-path 指定引擎。`);
+        if (configuredEngine(file) !== undefined) {
+            throw new Error(`当前 CLI 不支持全局 cocos.toolchain.engine（${file}），请升级 CLI 或用 --engine-path 指定引擎。`);
         }
         return legacy;
     }
-    if (!explicit) throw new Error('当前 CLI 不支持 package.json 的 engineSdk，请升级 CLI 或用 --engine-path 指定匹配版本的引擎。');
+    if (!explicit) throw new Error('当前 CLI 不支持 package.json 的 cocos.toolchain.engine，请升级 CLI 或用 --engine-path 指定匹配版本的引擎。');
     // Old SDKs cannot validate a package binding. Check its shape before
     // translating it to the version-only request those SDKs understand.
-    if (pin?.type !== 'official' && pin?.type !== 'custom') throw new Error('engineSdk.type must be official or custom');
-    if ('path' in pin) throw new Error('engineSdk.path is not supported in package.json');
-    if (pin.type === 'custom') {
-        const name = pin.dirName;
-        if (typeof name !== 'string' || !name.trim() || name !== name.trim() || /[\\/:\0]|\.$/.test(name)) {
-            throw new Error('engineSdk.dirName must be a single directory name');
-        }
+    if (pin?.type !== 'official' && pin?.type !== 'custom') throw new Error('cocos.toolchain.engine.type must be official or custom');
+    if (pin.type === 'official' && 'path' in pin) throw new Error('cocos.toolchain.engine.path is only valid for custom engines');
+    if (pin.type === 'custom' && (typeof pin.path !== 'string' || !path.isAbsolute(pin.path) || pin.path.includes('\0')
+        || (process.platform === 'win32' && path.parse(pin.path).root.length === 1))) {
+        throw new Error('cocos.toolchain.engine.path must be an absolute directory. Add the custom engine again.');
     }
     const { version } = readJson(path.join(explicit, 'package.json'));
     if (typeof pin.version !== 'string' || !pin.version || pin.version !== version) {
-        throw new Error(`engineSdk.version requires ${pin?.version}; actual ${version}`);
+        throw new Error(`cocos.toolchain.engine.version requires ${pin?.version}; actual ${version}`);
     }
     return { version };
 }

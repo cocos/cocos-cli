@@ -542,7 +542,7 @@ function splitFixture(t, { nested = false, official = false } = {}) {
     }
     fs.cpSync(path.dirname(require.resolve('semver/package.json')), path.join(sdk, 'node_modules/semver'), { recursive: true });
     const config = put('games/demo/package.json', JSON.stringify({ name: 'demo', dependencies: { 'game-rules': '1.0.0' },
-        engineSdk: official ? { type: 'official', version: '4.0.0' } : { type: 'custom', version: '4.0.0', dirName: folder } }));
+        'cocos.toolchain': { formatVersion: 1, engine: official ? { type: 'official', version: '4.0.0' } : { type: 'custom', version: '4.0.0', path: engineA } } }));
     put('games/demo/assets/Main.scene', '[]');
     put('games/demo/assets/Main.scene.meta', '{"uuid":"main"}');
     put('games/demo/assets/Rules.js', "module.exports = require('game-rules');");
@@ -578,7 +578,7 @@ function splitFixture(t, { nested = false, official = false } = {}) {
         if (mode === 'wrong-cli') record.cli.version = '0';
         if (mode === 'wrong-version') record.engine.version = '3.0';
         if (mode === 'wrong-revision') record.engine.revision = 'unexpected';
-        if (mode === 'switch') fs.writeFileSync(${JSON.stringify(config)}, JSON.stringify({ engineSdk: { type: 'custom', version: '4.0.0', dirName: 'engine B' } }));
+        if (mode === 'switch') fs.writeFileSync(${JSON.stringify(config)}, JSON.stringify({ 'cocos.toolchain': { formatVersion: 1, engine: { type: 'custom', version: '4.0.0', path: ${JSON.stringify(engineB)} } } }));
         if (mode !== 'missing') fs.writeFileSync(path.join(temp, 'engine-sdk.json'), mode === 'malformed' ? '{' : JSON.stringify(record));
         fs.mkdirSync(output, { recursive: true });
         fs.writeFileSync(path.join(output, 'index.html'), enabled ? path.basename(engine) : 'disabled');
@@ -833,10 +833,10 @@ test('Stop detects a global engine change even when the store path stays the sam
         assert.equal(job.status, 0, job.stderr);
         return JSON.parse(job.stdout || '{}');
     };
-    put('store/config.json', '{"engineSdk":{"type":"official","version":"4.0.0"}}');
+    put('store/config.json', '{"cocos.toolchain":{"formatVersion":1,"engine":{"type":"official","version":"4.0.0"}}}');
     hook('UserPromptSubmit');
     assert.deepEqual(hook('Stop'), {});
-    put('store/config.json', '{"engineSdk":{"type":"official","version":"4.0.1"}}');
+    put('store/config.json', '{"cocos.toolchain":{"formatVersion":1,"engine":{"type":"official","version":"4.0.1"}}}');
     assert.equal(hook('Stop').hookSpecificOutput?.decision, 'block');
 });
 

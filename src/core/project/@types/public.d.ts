@@ -36,13 +36,13 @@ export interface ProjectCreatorInfo {
 
 export type EngineSdkConfiguration =
     | { type: 'official'; version: string }
-    | { type: 'custom'; version: string; dirName: string };
+    | { type: 'custom'; version: string; path: string };
 
 /**
  * Project information
  */
 export interface ProjectInfo {
-    engineSdk?: EngineSdkConfiguration;
+    'cocos.toolchain'?: { formatVersion: 1; engine?: EngineSdkConfiguration };
     fallbackCli?: { version: string };
 
     /**

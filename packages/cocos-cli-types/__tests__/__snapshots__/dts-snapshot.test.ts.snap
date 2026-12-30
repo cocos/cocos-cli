@@ -13243,7 +13243,7 @@ export declare interface EngineInfo {
 }
 export declare type EngineSdkConfiguration =
 | { type: 'official'; version: string }
-| { type: 'custom'; version: string; dirName: string };
+| { type: 'custom'; version: string; path: string };
 export declare function ensureProjectBackend(project: string, options?: StartProjectBackendOptions): Promise<ProjectBackendDescriptor>;
 export declare type EventEmitterMethods = Pick<EventEmitter, 'on' | 'off' | 'once' | 'emit'>;
 export declare interface ExecuteAnimationGraphCommandRequest {
@@ -14451,7 +14451,7 @@ export declare interface ProjectFormatInspection {
 export declare type ProjectFormatMode = 'text' | 'json';
 export declare type ProjectFormatSource = 'settings/cocos.config.json' | 'settings/v2/packages/project.json' | 'cocos.config.json' | 'none';
 export declare interface ProjectInfo {
-    engineSdk?: EngineSdkConfiguration;
+    'cocos.toolchain'?: { formatVersion: 1; engine?: EngineSdkConfiguration };
     fallbackCli?: { version: string };
     name: string;
     type: ProjectType;
@@ -15047,7 +15047,7 @@ export declare namespace Editor {
 }
 export declare type EngineSdkConfiguration =
 | { type: 'official'; version: string }
-| { type: 'custom'; version: string; dirName: string };
+| { type: 'custom'; version: string; path: string };
 export declare function ensureProjectBackend(project: string, options?: StartProjectBackendOptions): Promise<ProjectBackendDescriptor>;
 export declare function get(): Promise<Project>;
 export declare function getInfo(): Promise<ProjectInfoResult>;
@@ -15123,7 +15123,7 @@ export declare interface ProjectCreatorInfo {
     };
 }
 export declare interface ProjectInfo {
-    engineSdk?: EngineSdkConfiguration;
+    'cocos.toolchain'?: { formatVersion: 1; engine?: EngineSdkConfiguration };
     fallbackCli?: { version: string };
     name: string;
     type: ProjectType;

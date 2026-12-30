@@ -1,5 +1,5 @@
 /**
- * 单独打 npm 命令入口包（只有 entry + commander/tar）。
+ * 单独打 npm 命令入口包（含独立引擎选版模块）。
  * 不跑组件 registry，也不挂进 pack:cli-components / 旧 dailybuild（release、pack:*-sdk）。
  */
 'use strict';

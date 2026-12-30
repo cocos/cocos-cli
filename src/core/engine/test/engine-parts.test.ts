@@ -244,48 +244,48 @@ describe('starting an engine from parts', () => {
     it('installs the exact global version under officialLocation and never populates a custom directory', async () => {
         const store = process.env.COCOS_ENGINE_STORE!;
         const officialLocation = fresh('official');
-        const customLocation = fresh('custom');
-        write(store, 'config.json', { engineSdk: { type: 'official', version: '4.0.1', officialLocation, customLocation } });
+        const customFolder = fresh('custom');
+        write(store, 'config.json', { 'cocos.toolchain': { formatVersion: 1, officialLocation, engine: { type: 'official', version: '4.0.1' } } });
         await prepareEngine();
         expect(installed(join(officialLocation, 'engines', '4.0.1'))).toEqual(['core']);
         expect(resolveEngineSelection(root, {})).toMatchObject({ version: '4.0.1', source: 'global' });
         const projectRoot = fresh('project');
-        write(projectRoot, 'package.json', { engineSdk: { type: 'custom', dirName: 'team', version: VERSION } });
+        write(projectRoot, 'package.json', { 'cocos.toolchain': { formatVersion: 1, engine: { type: 'custom', path: customFolder, version: VERSION } } });
         await prepareEngine({ projectRoot });
-        expect(existsSync(customLocation)).toBe(false);
+        expect(existsSync(customFolder)).toBe(false);
         expect(() => resolveEngineSelection(root, { projectRoot })).toThrow(/no fallback/);
-        write(store, 'config.json', { engineSdk: { officialLocation } });
+        write(store, 'config.json', { 'cocos.toolchain': { formatVersion: 1, officialLocation } });
         expect(resolveEngineSelection(root, {})).toMatchObject({ version: '4.0.1', source: 'default' });
     });
 
     it('does not install an official project version into the global custom directory', async () => {
         const store = process.env.COCOS_ENGINE_STORE!;
         const projectRoot = fresh('project');
-        write(projectRoot, 'package.json', { engineSdk: { type: 'official', version: VERSION } });
-        write(store, 'config.json', { engineSdk: { type: 'custom', version: VERSION, dirName: VERSION } });
+        write(projectRoot, 'package.json', { 'cocos.toolchain': { formatVersion: 1, engine: { type: 'official', version: VERSION } } });
+        write(store, 'config.json', { 'cocos.toolchain': { formatVersion: 1, engine: { type: 'custom', version: VERSION, path: join(store, VERSION) } } });
         await expect(prepareEngine({ projectRoot })).rejects.toThrow(/official.*custom.*same directory/i);
         expect(existsSync(join(store, VERSION))).toBe(false);
     });
 
     it('keeps an explicit path to the configured custom directory out of the official installer', async () => {
         const store = process.env.COCOS_ENGINE_STORE!;
-        const customLocation = fresh('custom');
+        const customFolder = fresh('custom');
         const projectRoot = fresh('project');
-        const custom = { type: 'custom', dirName: 'team', version: VERSION };
-        const target = join(customLocation, 'engines', 'team');
-        write(projectRoot, 'package.json', { engineSdk: custom });
-        write(store, 'config.json', { engineSdk: { customLocation } });
+        const target = join(customFolder, 'game-a', 'engine');
+        const custom = { type: 'custom', path: target, version: VERSION };
+        write(projectRoot, 'package.json', { 'cocos.toolchain': { formatVersion: 1, engine: custom } });
+        write(store, 'config.json', { 'cocos.toolchain': { formatVersion: 1, customEngines: [target] } });
         await prepareEngine({ projectRoot, explicitPath: target });
         expect(existsSync(target)).toBe(false);
 
-        write(store, 'config.json', { engineSdk: { ...custom, customLocation } });
+        write(store, 'config.json', { 'cocos.toolchain': { formatVersion: 1, engine: custom } });
         await prepareEngine({ explicitPath: target });
         expect(existsSync(target)).toBe(false);
 
         const alias = fresh('alias');
-        mkdirSync(customLocation);
-        symlinkSync(customLocation, alias, 'junction');
-        await prepareEngine({ projectRoot, explicitPath: join(alias, 'engines', 'team') });
+        mkdirSync(customFolder);
+        symlinkSync(customFolder, alias, 'junction');
+        await prepareEngine({ projectRoot, explicitPath: join(alias, 'game-a', 'engine') });
         expect(existsSync(target)).toBe(false);
 
         const other = fresh('explicit');
@@ -300,10 +300,10 @@ describe('starting an engine from parts', () => {
         await installEngine(target, VERSION, registry);
         const loader = 'bin/.cache/dev-cli/web/loader.js';
         write(target, loader, 'custom');
-        const custom = { type: 'custom', dirName: 'team', version: VERSION };
+        const custom = { type: 'custom', path: target, version: VERSION };
         const projectRoot = fresh('project');
-        write(projectRoot, 'package.json', { engineSdk: custom });
-        write(store, 'config.json', { engineSdk: custom });
+        write(projectRoot, 'package.json', { 'cocos.toolchain': { formatVersion: 1, engine: custom } });
+        write(store, 'config.json', { 'cocos.toolchain': { formatVersion: 1, engine: custom } });
         for (const options of [{ projectRoot }, {}, { projectRoot, explicitPath: target }, { explicitPath: target }]) {
             await prepareEngine(options);
             expect(() => resolveEngineSelection(root, options)).toThrow(/custom.*\.engine-parts/i);

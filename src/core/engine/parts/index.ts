@@ -65,7 +65,8 @@ const shared = require('../../../../workflow/engine-parts') as {
 };
 /** 占着锁的进程，以及记着它的那个文件 */
 interface LockOwner { pid: number; host: string; file: string }
-const { locateEngine } = require('../../../../workflow/engine-path') as {
+const { locateEngine, isCustomPath } = require('../../../../workflow/engine-path') as {
+    isCustomPath(directory: string): boolean;
     locateEngine(root: string, options: EngineRequest): { path: string; version?: string; type?: EngineSdkConfiguration['type'] }
         & ({ configured: true } | { configured: false; store: string });
 };
@@ -335,7 +336,7 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
         const managed = shared.readManagedEngine(located.path);
         if (!managed) return false;
         if (located.version && managed.engineVersion !== located.version) {
-            throw new Error(`engineSdk.version requires ${located.version}; actual ${managed.engineVersion} at ${located.path}`);
+            throw new Error(`cocos.toolchain.engine.version requires ${located.version}; actual ${managed.engineVersion} at ${located.path}`);
         }
         await ensureEngineParts(enginePartsCatalog().base, { enginePath: located.path });
         return true;
@@ -356,7 +357,9 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
     }
     const index = await readRegistryIndex(registry);
     const version = located.version ?? index.default;
-    await installEngine(located.configured ? located.path : join(located.store, version), version, registry, index);
+    const target = located.configured ? located.path : join(located.store, version);
+    if (!located.configured && isCustomPath(target)) throw new Error(`Cannot install official engine into a registered custom directory: ${target}`);
+    await installEngine(target, version, registry, index);
 }
 
 export interface EnginePartsReport {
