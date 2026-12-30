@@ -2,7 +2,7 @@
 
 const { closeSync, lstatSync, openSync, readdirSync, readSync } = require('node:fs');
 const path = require('node:path');
-const { projectSceneFormat, statIfPresent } = require('./engine-selection.cjs');
+const { projectSceneFormat, readToolProfile, statIfPresent } = require('./engine-selection.cjs');
 
 const NAME = /^[\p{L}\p{N}_ .-]{1,60}$/u;
 const PATH = /^[\p{L}\p{N}_ ./-]{1,140}$/u;
@@ -21,8 +21,9 @@ const NODE_FIELDS = new Set([
 
 const KNOWN_BUILTIN_COMPONENTS = new Set([
     'Camera', 'MeshRenderer', 'SkinnedMeshRenderer', 'BatchedSkinningModelComponent',
-    'Sprite', 'Label', 'LabelOutline', 'LabelShadow', 'RichText',
-    'UITransform', 'UIOpacity', 'UIMeshRenderer', 'UICoordinateTracker',
+    'Sprite', 'SpriteRenderer', 'Label', 'LabelOutline', 'LabelShadow', 'RichText',
+    'UITransform', 'UIOpacity', 'UIMeshRenderer', 'UICoordinateTracker', 'UISkew',
+    'UIRenderer', 'UIStaticBatch', 'Sorting', 'Sorting2D',
     'Canvas', 'Button', 'Widget', 'Layout', 'Mask', 'Graphics',
     'ScrollView', 'ScrollBar', 'PageView', 'PageViewIndicator', 'EditBox',
     'Toggle', 'ToggleContainer', 'Slider', 'ProgressBar', 'BlockInputEvents',
@@ -36,6 +37,7 @@ const KNOWN_BUILTIN_COMPONENTS = new Set([
     'CapsuleCollider', 'CylinderCollider', 'ConeCollider', 'MeshCollider',
     'PlaneCollider', 'SimplexCollider', 'TerrainCollider', 'Collider2D',
     'BoxCollider2D', 'CircleCollider2D', 'PolygonCollider2D', 'ConstantForce',
+    'CharacterController', 'BoxCharacterController', 'CapsuleCharacterController',
     'HingeConstraint', 'PointToPointConstraint', 'FixedConstraint', 'ConfigurableConstraint',
     'Joint2D', 'DistanceJoint2D', 'FixedJoint2D', 'HingeJoint2D', 'MouseJoint2D',
     'RelativeJoint2D', 'SliderJoint2D', 'SpringJoint2D', 'WheelJoint2D',
@@ -43,9 +45,38 @@ const KNOWN_BUILTIN_COMPONENTS = new Set([
     'FSR', 'FXAA', 'HBAO', 'TAA', 'MissingScript', 'Skeleton', 'ArmatureDisplay',
 ]);
 
-function isBuiltinComponent(typeKey) {
+function loadBuiltinComponents(project) {
+    const names = new Set(KNOWN_BUILTIN_COMPONENTS);
+    const cliCandidates = [path.resolve(__dirname, '../../../..')];
+    try {
+        const profile = readToolProfile(project);
+        if (typeof profile?.sdk === 'string' && profile.sdk) cliCandidates.push(profile.sdk);
+    } catch { /* ignore */ }
+    for (const cliRoot of cliCandidates) {
+        const metaEntry = path.join(cliRoot, 'dist/core/metadata/index.js');
+        if (!statIfPresent(metaEntry)?.isFile()) continue;
+        try {
+            const { loadBuiltinManifestSync, resolveEngineIdentity } = require(metaEntry);
+            if (typeof resolveEngineIdentity !== 'function' || typeof loadBuiltinManifestSync !== 'function') continue;
+            const resolved = resolveEngineIdentity({ projectPath: project });
+            const loaded = loadBuiltinManifestSync(resolved);
+            if (!loaded?.manifest?.classes) continue;
+            for (const cid of Object.keys(loaded.manifest.classes)) {
+                names.add(cid);
+                const short = cid.replace(/^(?:cc|sp|dragonBones)\./, '');
+                if (short && short !== cid) names.add(short);
+            }
+            break;
+        } catch {
+            // Fall through to static floor if engine identity or manifest is unavailable.
+        }
+    }
+    return names;
+}
+
+function isBuiltinComponent(typeKey, builtinNames = KNOWN_BUILTIN_COMPONENTS) {
     return typeKey.startsWith('cc.') || typeKey.startsWith('sp.')
-        || typeKey.startsWith('dragonBones.') || KNOWN_BUILTIN_COMPONENTS.has(typeKey);
+        || typeKey.startsWith('dragonBones.') || builtinNames.has(typeKey);
 }
 
 function validTextPath(value) {
@@ -116,16 +147,175 @@ function componentIds(uuid, compressedOnly = false) {
     return [normal, compress(2), compress(5)];
 }
 
-function stripComments(source) {
-    return source.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
-        match => match.startsWith('//') ? '' : match.startsWith('/*') ? match.replace(/[^\r\n]/g, ' ') : match);
-}
-
-// Replace string and template literal contents with spaces (1-to-1 length preserved)
-// so decorator/class scans never match text inside literals.
-function maskLiterals(commentsStripped) {
-    return commentsStripped.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
-        match => match[0] + match.slice(1, -1).replace(/[^\r\n]/g, ' ') + match[match.length - 1]);
+// Strip comments and mask string/template literal contents (including nested `${...}`
+// template literals) with spaces while preserving 1-to-1 length and newlines.
+function lexTsSource(source) {
+    const clean = [];
+    const code = [];
+    const pushBoth = ch => { clean.push(ch); code.push(ch); };
+    const pushMasked = (rawCh, cleanCh = rawCh) => {
+        clean.push(cleanCh);
+        code.push(rawCh === '\r' || rawCh === '\n' ? rawCh : ' ');
+    };
+    function regexAllowed() {
+        const before = clean.slice(-256).join('').trimEnd();
+        return !before || /[([{,;=:!&|?+\-*%~^<>]$/.test(before)
+            || /\b(?:return|typeof|case|throw|in|of|delete|void|else|do)$/.test(before);
+    }
+    function scanRegex(start) {
+        let i = start + 1;
+        let inClass = false;
+        pushMasked('/', ' ');
+        while (i < source.length && source[i] !== '\r' && source[i] !== '\n') {
+            const ch = source[i];
+            pushMasked(ch, ' ');
+            i++;
+            if (ch === '\\' && i < source.length && source[i] !== '\r' && source[i] !== '\n') {
+                pushMasked(source[i], ' ');
+                i++;
+            } else if (ch === '[') {
+                inClass = true;
+            } else if (ch === ']') {
+                inClass = false;
+            } else if (ch === '/' && !inClass) {
+                break;
+            }
+        }
+        return i;
+    }
+    function scanString(start, quote) {
+        pushBoth(source[start]);
+        let i = start + 1;
+        while (i < source.length) {
+            const ch = source[i];
+            if (ch === '\r' || ch === '\n') return i;
+            if (ch === '\\' && i + 1 < source.length) {
+                pushMasked(ch);
+                pushMasked(source[i + 1]);
+                i += 2;
+                continue;
+            }
+            if (ch === quote) {
+                pushBoth(ch);
+                return i + 1;
+            }
+            pushMasked(ch);
+            i++;
+        }
+        return i;
+    }
+    function scanTemplate(start) {
+        pushBoth('`');
+        let i = start + 1;
+        while (i < source.length) {
+            const ch = source[i];
+            if (ch === '\\' && i + 1 < source.length) {
+                pushMasked(ch);
+                pushMasked(source[i + 1]);
+                i += 2;
+                continue;
+            }
+            if (ch === '`') {
+                pushBoth('`');
+                return i + 1;
+            }
+            if (ch === '$' && source[i + 1] === '{') {
+                pushMasked('$');
+                pushMasked('{');
+                i += 2;
+                let braceDepth = 1;
+                while (i < source.length && braceDepth > 0) {
+                    const inner = source[i];
+                    if (inner === '"' || inner === "'") {
+                        i = scanString(i, inner);
+                        continue;
+                    }
+                    if (inner === '`') {
+                        i = scanTemplate(i);
+                        continue;
+                    }
+                    if (inner === '/' && source[i + 1] === '/') {
+                        while (i < source.length && source[i] !== '\r' && source[i] !== '\n') {
+                            pushMasked(source[i], ' ');
+                            i++;
+                        }
+                        continue;
+                    }
+                    if (inner === '/' && source[i + 1] === '*') {
+                        pushMasked('/', ' ');
+                        pushMasked('*', ' ');
+                        i += 2;
+                        while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+                            pushMasked(source[i], source[i] === '\r' || source[i] === '\n' ? source[i] : ' ');
+                            i++;
+                        }
+                        if (i + 1 < source.length) {
+                            pushMasked('*', ' ');
+                            pushMasked('/', ' ');
+                            i += 2;
+                        }
+                        continue;
+                    }
+                    if (inner === '/' && regexAllowed()) {
+                        i = scanRegex(i);
+                        continue;
+                    }
+                    if (inner === '{') braceDepth++;
+                    else if (inner === '}') braceDepth--;
+                    pushMasked(inner);
+                    i++;
+                }
+                continue;
+            }
+            pushMasked(ch);
+            i++;
+        }
+        return i;
+    }
+    let i = 0;
+    while (i < source.length) {
+        const ch = source[i];
+        if (ch === '"' || ch === "'") {
+            i = scanString(i, ch);
+            continue;
+        }
+        if (ch === '`') {
+            i = scanTemplate(i);
+            continue;
+        }
+        if (ch === '/' && source[i + 1] === '/') {
+            while (i < source.length && source[i] !== '\r' && source[i] !== '\n') {
+                clean.push(' ');
+                code.push(' ');
+                i++;
+            }
+            continue;
+        }
+        if (ch === '/' && source[i + 1] === '*') {
+            clean.push(' ', ' ');
+            code.push(' ', ' ');
+            i += 2;
+            while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+                const c = source[i] === '\r' || source[i] === '\n' ? source[i] : ' ';
+                clean.push(c);
+                code.push(c);
+                i++;
+            }
+            if (i + 1 < source.length) {
+                clean.push(' ', ' ');
+                code.push(' ', ' ');
+                i += 2;
+            }
+            continue;
+        }
+        if (ch === '/' && regexAllowed()) {
+            i = scanRegex(i);
+            continue;
+        }
+        pushBoth(ch);
+        i++;
+    }
+    return { clean: clean.join(''), code: code.join('') };
 }
 
 function skipBalanced(text, start, open = '(', close = ')') {
@@ -150,24 +340,32 @@ function skipBalanced(text, start, open = '(', close = ')') {
 }
 
 function ccComponentImports(code, clean) {
-    let importedComponentFromNonCc = false;
+    let importedWrongComponent = false;
     const importRe = /\bimport\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]/g;
     for (const m of clean.matchAll(importRe)) {
         const [, clause, specifier] = m;
-        if (specifier === 'cc') continue;
         const brace = /\{([\s\S]*?)\}/.exec(clause);
         if (brace) {
             for (const part of brace[1].split(',')) {
                 const trimmed = part.trim();
-                if (/^Component$/.test(trimmed) || /\bas\s+Component$/.test(trimmed)) importedComponentFromNonCc = true;
+                if (!trimmed) continue;
+                const aliasMatch = /^([A-Za-z_$][\w$]*)\s+as\s+Component$/.exec(trimmed);
+                if (specifier === 'cc') {
+                    if (aliasMatch && aliasMatch[1] !== 'Component') importedWrongComponent = true;
+                } else if (/^Component$/.test(trimmed) || aliasMatch) {
+                    importedWrongComponent = true;
+                }
             }
         }
-        if (/^\s*Component\b/.test(clause)) importedComponentFromNonCc = true;
+        if (specifier !== 'cc' && /^\s*Component\b/.test(clause)) importedWrongComponent = true;
     }
-    const localComponentDecl = /\b(?:class|interface|type)\s+Component\b/.test(code);
+    const localComponentDecl = /\b(?:const|let|var|function|class|interface|type)\s+Component\b/.test(code);
+    const destructuredComponent = [...code.matchAll(/\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([\w$.]+)?/g)]
+        .some(([, names, from]) => /(?:^|,)\s*(?:[\w$]+\s*:\s*)?Component\s*(?:=|,|$)/.test(names)
+            && (from !== 'cc' || /:\s*Component\b/.test(names)));
     return {
         isCcComponentBase(baseName) {
-            if (baseName === 'Component') return !localComponentDecl && !importedComponentFromNonCc;
+            if (baseName === 'Component') return !localComponentDecl && !destructuredComponent && !importedWrongComponent;
             if (baseName === 'cc.Component') return true;
             return false;
         },
@@ -175,27 +373,29 @@ function ccComponentImports(code, clean) {
 }
 
 function analyzeTsScript(source, filename) {
-    const clean = stripComments(source);
-    const code = maskLiterals(clean);
+    const { clean, code } = lexTsSource(source);
     const stem = path.basename(filename, path.extname(filename));
     const { isCcComponentBase } = ccComponentImports(code, clean);
     let componentName = null;
     let componentSlotUsed = false;
     let slotTainted = false;
     const poisonNames = new Set();
-    // Collect any aliased ccclass identifiers (e.g. `const { ccclass: register } = _decorator`).
+    // Collect aliased ccclass identifiers (e.g. `const { ccclass: register } = _decorator`,
+    // `import { ccclass as reg } from ...`, `const reg = d.ccclass`).
     const ccclassAliases = new Set();
-    for (const m of code.matchAll(/\bccclass\s*:\s*([A-Za-z_$][\w$]*)/g)) {
+    for (const m of clean.matchAll(/\bccclass\s*(?::|\bas\b)\s*([A-Za-z_$][\w$]*)/g)) {
         ccclassAliases.add(m[1]);
     }
-    for (const m of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:(?:cc\.)?_decorator\.)?ccclass\b/g)) {
+    for (const m of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:[A-Za-z_$][\w$]*\.)*ccclass\b/g)) {
         ccclassAliases.add(m[1]);
     }
-    const pattern = /(?<![\w$.])@(?:(?:cc\.)?_decorator\.)?([A-Za-z_$][\w$]*)\b/g;
+    const pattern = /(?<![\w$.])@((?:[A-Za-z_$][\w$]*\.)*)([A-Za-z_$][\w$]*)\b/g;
     for (const match of code.matchAll(pattern)) {
-        const decName = match[1];
-        const isDirectCcclass = decName === 'ccclass';
-        const isAliasedCcclass = ccclassAliases.has(decName);
+        const prefix = match[1] || '';
+        const decName = match[2];
+        const isDirectCcclass = decName === 'ccclass' && (prefix === '' || prefix === '_decorator.' || prefix === 'cc._decorator.');
+        const isAliasedCcclass = !isDirectCcclass
+            && (decName === 'ccclass' || (prefix === '' && ccclassAliases.has(decName)));
         if (!isDirectCcclass && !isAliasedCcclass) continue;
         let pos = match.index + match[0].length;
         while (pos < code.length && /\s/.test(code[pos])) pos++;
@@ -368,12 +568,12 @@ function sceneFields(source) {
     return root;
 }
 
-function textBinding(scene, { byCid, byName }) {
+function textBinding(scene, { byCid, byName, builtinNames }) {
     const nodes = sceneFields(smallText(scene, 1024 * 1024));
     if (unquote(nodes.get('format')) !== 'tscene') return;
     if (nodes.has('$types') && !(nodes.get('$types') instanceof Map)) return;
     const types = nodes.get('$types') instanceof Map ? nodes.get('$types') : null;
-    const root = unquote(nodes.get('.')?.get('name')) ?? path.basename(scene, '.tscene');
+    const root = unquote(nodes.get('.')?.get('name')) ?? path.basename(scene, path.extname(scene));
     function inactive(address) {
         let cur = address.replace(/^\+/, '');
         for (;;) {
@@ -410,7 +610,7 @@ function textBinding(scene, { byCid, byName }) {
                 }
             } else {
                 // Follow decode.ts resolveClassId: check built-ins before user scripts by name.
-                if (isBuiltinComponent(typeKey)) continue;
+                if (isBuiltinComponent(typeKey, builtinNames)) continue;
                 script = byCid.get(typeKey) ?? byName.get(typeKey);
                 if (script === AMBIGUOUS) return;
                 if (!script) {
@@ -444,11 +644,12 @@ function singleBinding(project) {
     while (folders.length) {
         const directory = folders.pop();
         for (const entry of readdirSync(directory, { withFileTypes: true })) {
+            if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
             if (++found > 128 || entry.isSymbolicLink()) return;
             const filename = path.join(directory, entry.name);
             if (entry.isDirectory()) {
                 folders.push(filename);
-            } else if (entry.isFile() && entry.name.endsWith(extension)) {
+            } else if (entry.isFile() && entry.name.toLowerCase().endsWith(extension)) {
                 scenes.push(filename);
                 if (scenes.length > 1) return;
             } else if (entry.isFile() && entry.name.endsWith('.ts.meta')) {
@@ -458,6 +659,7 @@ function singleBinding(project) {
             }
         }
     }
+    if (scenes.length !== 1 || (!tsFiles.length && !tsMetas.length)) return;
     const registeredScripts = new Set();
     for (const filename of tsFiles) {
         const { componentName, hasComponent, poisonNames } = analyzeTsScript(smallText(filename, 1024 * 1024), filename);
@@ -478,8 +680,9 @@ function singleBinding(project) {
             byCid.set(id, script);
         }
     }
-    if ((!byCid.size && !byName.size) || scenes.length !== 1) return;
-    const match = text ? textBinding(scenes[0], { byCid, byName }) : jsonBinding(scenes[0], byCid);
+    if (!byCid.size && !byName.size) return;
+    const builtinNames = text ? loadBuiltinComponents(project) : KNOWN_BUILTIN_COMPONENTS;
+    const match = text ? textBinding(scenes[0], { byCid, byName, builtinNames }) : jsonBinding(scenes[0], byCid);
     if (match) {
         const relative = filename => path.relative(project, filename).split(path.sep).join('/');
         const scenePath = relative(scenes[0]);

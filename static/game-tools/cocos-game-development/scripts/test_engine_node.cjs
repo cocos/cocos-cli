@@ -896,37 +896,87 @@ test('sceneHint aligns with roster.ts for data classes, bare @ccclass stem, dupl
         assert.equal(sceneHint(project), undefined);
     }
 
-    // Built-in Camera takes precedence over user script assets/Camera.ts when $types is absent.
-    {
+    // Built-in components (Camera, SpriteRenderer, BoxCharacterController, Sorting2D, UISkew)
+    // take precedence over same-named user scripts when $types is absent.
+    for (const builtinName of ['Camera', 'SpriteRenderer', 'BoxCharacterController', 'Sorting2D', 'UISkew']) {
         const { project, put } = fixture(t);
         put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
-        put(project, 'assets/Camera.ts', "import { _decorator, Component } from 'cc'\nconst { ccclass } = _decorator\n@ccclass()\nexport class Health extends Component {}\n");
-        put(project, 'assets/Camera.ts.meta', JSON.stringify({ uuid: '33333333-3333-4333-8333-333333333333', importer: 'typescript' }));
-        put(project, 'assets/Main.tscene', 'format: tscene\n.: {name: Main}\nN: {Camera: {}}\n');
-        assert.equal(sceneHint(project), undefined);
+        put(project, `assets/${builtinName}.ts`, "import { _decorator, Component } from 'cc'\nconst { ccclass } = _decorator\n@ccclass()\nexport class Health extends Component {}\n");
+        put(project, `assets/${builtinName}.ts.meta`, JSON.stringify({ uuid: '33333333-3333-4333-8333-333333333333', importer: 'typescript' }));
+        put(project, 'assets/Main.tscene', `format: tscene\n.: {name: Main}\nC: {Camera: {}}\nN: {${builtinName}: {}}\n`);
+        assert.equal(sceneHint(project), undefined, `unexpected script hint for built-in ${builtinName}`);
     }
 
-    // Template literal string containing @ccclass, aliased decorator, trailing comma, and local class Component.
+    // Template literal (simple & nested), aliased decorator, trailing comma, hidden .backup dir,
+    // and stale-CID positive/negative Component base controls.
     {
         const { project, put } = fixture(t);
+        const origUuid = '44444444-4444-4444-8444-444444444444';
+        const origCid = compressCid(origUuid);
         put(project, 'settings/cocos.config.json', '{"sceneFormat":"text"}');
         put(project, 'assets/Original.ts', "export const template = `@ccclass('Foo') export class Foo extends Component {}`\n");
-        put(project, 'assets/Original.ts.meta', JSON.stringify({ uuid: '44444444-4444-4444-8444-444444444444', importer: 'typescript' }));
+        put(project, 'assets/Original.ts.meta', JSON.stringify({ uuid: origUuid, importer: 'typescript' }));
         put(project, 'assets/New.ts', "import { _decorator, Component } from 'cc'\nconst { ccclass: register } = _decorator\n@register('Foo')\nexport class Foo extends Component {}\n");
         put(project, 'assets/New.ts.meta', JSON.stringify({ uuid: '55555555-5555-4555-8555-555555555555', importer: 'typescript' }));
         const scene = put(project, 'assets/Main.tscene', 'format: tscene\n.: {name: Main}\nN: {Foo: {}}\n');
         const hintAlias = sceneHint(project);
         assert.ok(!hintAlias || !hintAlias.includes('Original.ts'), `unexpected Original.ts hint: ${hintAlias}`);
 
+        // Nested template literal in Original.ts + `import { _decorator as d } from 'cc'` in New.ts.
+        writeFileSync(path.join(project, 'assets/Original.ts'), "export const example = `prefix ${`@ccclass('Foo') export class Foo extends Component {}`}`\n");
+        writeFileSync(path.join(project, 'assets/New.ts'), "import { _decorator as d, Component } from 'cc'\n@d.ccclass('Foo')\nexport class Foo extends Component {}\n");
+        const hintNested = sceneHint(project);
+        assert.ok(!hintNested || !hintNested.includes('Original.ts'), `unexpected Original.ts hint on nested template: ${hintNested}`);
+
         // Trailing comma in @ccclass('Foo',) resolves New.ts and never Original.ts.
         writeFileSync(path.join(project, 'assets/New.ts'), "import { _decorator, Component } from 'cc'\nconst { ccclass } = _decorator\n@ccclass('Foo',)\nexport class Foo extends Component {}\n");
         assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/New.ts，YAML 键 N。');
 
-        // Local class Component {} does not count as cc.Component in stale-CID case.
-        writeFileSync(path.join(project, 'assets/Original.ts'), "class Component {}\n@ccclass('Stats')\nexport class Stats extends Component {}\n");
-        writeFileSync(scene, 'format: tscene\n.: {name: Main}\nN: {Foo: {}}\n$types:\n  Foo: 44444ERERERERERERERERER\n');
-        const hintLocalComp = sceneHint(project);
-        assert.ok(!hintLocalComp || !hintLocalComp.includes('Original.ts'), `unexpected Original.ts hint: ${hintLocalComp}`);
+        // Stale-CID positive control: real cc.Component resolves Original.ts via derived CID.
+        writeFileSync(path.join(project, 'assets/Original.ts'), "import { _decorator, Component } from 'cc'\nconst { ccclass } = _decorator\n@ccclass('Stats')\nexport class Stats extends Component {}\n");
+        writeFileSync(scene, `format: tscene\n.: {name: Main}\nN: {Foo: {}}\n$types:\n  Foo: ${origCid}\n`);
+        assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/Original.ts，YAML 键 N。');
+
+        // Stale-CID negative controls: local class/const/destructured Component and wrong cc import must NOT select Original.ts.
+        for (const nonCcSource of [
+            "class Component {}\n@ccclass('Stats')\nexport class Stats extends Component {}\n",
+            "const Component = class {};\n@ccclass('Stats')\nexport class Stats extends Component {}\n",
+            "import * as shim from './shim';\nconst { Component } = shim;\n@ccclass('Stats')\nexport class Stats extends Component {}\n",
+            "import * as shim from './shim';\nconst { Base: Component } = shim;\n@ccclass('Stats')\nexport class Stats extends Component {}\n",
+            "import { _decorator, Node as Component } from 'cc'\nconst { ccclass } = _decorator\n@ccclass('Stats')\nexport class Stats extends Component {}\n",
+        ]) {
+            writeFileSync(path.join(project, 'assets/Original.ts'), nonCcSource);
+            const hint = sceneHint(project);
+            assert.ok(!hint || !hint.includes('Original.ts'), `unexpected Original.ts hint for ${nonCcSource}: ${hint}`);
+        }
+
+        // Regex literals containing quotes or comment tokens must not desynchronize lexTsSource.
+        writeFileSync(scene, 'format: tscene\n.: {name: Main}\nN: {Foo: {}}\n');
+        writeFileSync(path.join(project, 'assets/Original.ts'), "const Q = /'/;\nconst sample = '@ccclass(\"Foo\") export class Foo extends Component {}';\n");
+        writeFileSync(path.join(project, 'assets/New.ts'), "import { _decorator, Component } from 'cc'\nconst { ccclass } = _decorator\nconst R = /[/*]/;\n@ccclass('Foo')\nexport class Foo extends Component {}\n");
+        assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/New.ts，YAML 键 N。');
+
+        // Unrecognized/indirect ccclass aliases in Original.ts must poison 'Foo' so New.ts is not falsely treated as unique.
+        for (const aliasedSource of [
+            "import * as cc from 'cc'\nconst { _decorator: d } = cc;\n@d.ccclass('Foo')\nexport class Foo extends cc.Component {}\n",
+            "import * as engine from 'cc'\n@engine._decorator.ccclass('Foo')\nexport class Foo extends engine.Component {}\n",
+            "import { _decorator as d, Component } from 'cc'\nconst reg = d.ccclass;\n@reg('Foo')\nexport class Foo extends Component {}\n",
+            "import { ccclass as reg } from './decorators'\n@reg('Foo')\nexport class Foo extends Component {}\n",
+        ]) {
+            writeFileSync(path.join(project, 'assets/Original.ts'), aliasedSource);
+            assert.equal(sceneHint(project), undefined, `expected ambiguity suppression for ${aliasedSource}`);
+        }
+
+        // Hidden directory assets/.backup/Original.ts must be skipped (matching roster.ts).
+        rmSync(path.join(project, 'assets/Original.ts'));
+        rmSync(path.join(project, 'assets/Original.ts.meta'));
+        put(project, 'assets/.backup/Original.ts', "import { _decorator, Component } from 'cc'\nconst { ccclass } = _decorator\n@ccclass('Foo')\nexport class Foo extends Component {}\n");
+        put(project, 'assets/.backup/Original.ts.meta', JSON.stringify({ uuid: origUuid, importer: 'typescript' }));
+        assert.equal(sceneHint(project), '场景 assets/Main.tscene（Main）已挂载 assets/New.ts，YAML 键 N。');
+
+        // Mixed-case second scene (Level.Tscene alongside Main.tscene) must trigger the multi-scene guard.
+        put(project, 'assets/Level.Tscene', 'format: tscene\n.: {name: Level}\n');
+        assert.equal(sceneHint(project), undefined);
     }
 });
 

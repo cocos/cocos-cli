@@ -353,7 +353,7 @@ function readPlan({ root, planPath }) {
     try { plan = JSON.parse(planBytes.toString('utf8')); }
     catch { return invalid(`请核对 ${path.relative(root, planPath)} 的 JSON 格式。`); }
     const extension = format === 'text' ? '.tscene' : '.scene';
-    const matches = name => typeof name === 'string' && path.extname(name) === extension;
+    const matches = name => typeof name === 'string' && path.extname(name).toLowerCase() === extension;
     if (!matches(plan?.scene) || (plan.extraScenes !== undefined &&
         (!Array.isArray(plan.extraScenes) || !plan.extraScenes.every(matches)))) {
         return invalid(`sceneFormat=${format}，scene 和 extraScenes 必须使用 ${extension} 场景路径。`);
@@ -733,4 +733,4 @@ async function main(args, options) {
     process.exitCode = result.exit_code;
 }
 
-module.exports = { main, buildDiagnostic, copyProject, effectImportError, prepareWebBuild, pruneRuns, receipt, replayTimeout, unmigratedRootSceneFormat };
+module.exports = { main, buildDiagnostic, copyProject, effectImportError, prepareWebBuild, pruneRuns, readPlan, receipt, replayTimeout, unmigratedRootSceneFormat };

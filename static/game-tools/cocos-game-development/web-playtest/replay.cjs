@@ -41,7 +41,7 @@ function actionIdentity(step) {
 }
 
 function planOf(raw) {
-    const assetScene = name => text(name) && /^assets\/.+\.t?scene$/.test(name) && !name.includes('\\') && name.split('/').every(part => part && part !== '..' && part !== '.');
+    const assetScene = name => text(name) && name.startsWith('assets/') && /\.t?scene$/i.test(name) && !name.includes('\\') && name.split('/').every(part => part && part !== '..' && part !== '.');
     check(assetScene(raw.scene), 'scene must be an assets/*.scene or assets/*.tscene path');
     check(raw.extraScenes === undefined || (Array.isArray(raw.extraScenes) && raw.extraScenes.length <= 128 && raw.extraScenes.every(assetScene)), 'Invalid extraScenes');
     check(text(raw.intent) && Array.isArray(raw.steps) && raw.steps.length > 0 && raw.steps.length <= 32, 'Set original intent and 1–32 player steps');
@@ -367,7 +367,7 @@ async function main() {
     process.exitCode = status === 'PASS' ? 0 : status === 'FAIL' ? 1 : 2;
 }
 
-module.exports = { main, sceneField, meshBindings };
+module.exports = { main, planOf, sceneField, meshBindings };
 if (require.main === module) {
     main().catch(e => { console.error(e.message); process.exitCode=2; });
 }

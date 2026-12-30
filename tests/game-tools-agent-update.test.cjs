@@ -1233,4 +1233,77 @@ test('note-only edit and missing agent-release.json recovery keep incompatible p
     assert.ok(!migrated.formatConflicts?.includes('.cocos-agent/web-playtest.md'));
     assert.equal(playtestGuide(game).guide, '.cocos-agent/web-playtest.md');
     assert.match(read(webGuide), /note-1[\s\S]*note-2/);
+
+    // 5. Bracketed folder name inside extraScenes: incompatible `.scene` must stay flagged,
+    // while valid `.tscene` inside `[Boss]` keeps the local guide usable.
+    const bracketedBad = '# Playtest\n\n```json\n{\n  "scene": "assets/Main.tscene",\n  "extraScenes": ["assets/scenes/[Boss]/Level.scene"]\n}\n```\n<!-- note-bracket -->\n';
+    fs.writeFileSync(webGuide, bracketedBad);
+    run(setupScript, [game, '--upgrade']);
+    assert.ok(JSON.parse(read(release)).formatConflicts?.includes('.cocos-agent/web-playtest.md'));
+    assert.notEqual(playtestGuide(game).guide, '.cocos-agent/web-playtest.md');
+
+    const bracketedGood = bracketedBad.replace('Level.scene', 'Level.tscene');
+    fs.writeFileSync(webGuide, bracketedGood);
+    run(setupScript, [game, '--upgrade']);
+    assert.ok(!JSON.parse(read(release)).formatConflicts?.includes('.cocos-agent/web-playtest.md'));
+    assert.equal(playtestGuide(game).guide, '.cocos-agent/web-playtest.md');
+    assert.match(read(webGuide), /note-bracket/);
+});
+
+test('migrating playtest guide examples before first format-switch upgrade clears conflicts across repeated upgrades', t => {
+    const { cli, game, docs, release, update, run } = fixture(t);
+    const setupScript = join(cli, 'static/game-tools/cocos-game-development/setup.cjs');
+    const webGuide = join(game, '.cocos-agent/web-playtest.md');
+    const refGuide = join(docs, 'references/web-playtest.md');
+    const { playtestGuide } = require(join(cli, 'static/game-tools/cocos-game-development/web-playtest/web-source.cjs'));
+
+    // Before switching/upgrading, migrate both guides' .scene examples to .tscene and add team notes.
+    fs.writeFileSync(webGuide, read(webGuide).replace(/\.scene/g, '.tscene') + '\n<!-- team-web-note -->\n');
+    fs.writeFileSync(refGuide, read(refGuide).replace(/\.scene/g, '.tscene') + '\n<!-- team-ref-note -->\n');
+    setFormat(game, 'text');
+
+    for (let i = 0; i < 2; i++) {
+        run(setupScript, [game, '--upgrade']);
+        const rec = JSON.parse(read(release));
+        assert.equal(rec.sceneFormat, 'text');
+        assert.equal(rec.formatConflicts, undefined);
+        const guideEntry = rec.preservedGuides?.find(e => e.file === '.cocos-agent/web-playtest.md');
+        const refEntry = rec.preservedGuides?.find(e => e.file === 'docs/game-agent/cocos-game-development/references/web-playtest.md');
+        assert.equal(guideEntry?.format, 'text');
+        assert.equal(refEntry?.format, 'text');
+        assert.doesNotMatch(run(update), /AGENT_FORMAT_CONFLICT/);
+        assert.equal(playtestGuide(game).guide, '.cocos-agent/web-playtest.md');
+        assert.match(read(webGuide), /team-web-note/);
+        assert.match(read(refGuide), /team-ref-note/);
+    }
+
+    // Preceding ```sh fence + JSONC comments / trailing comma must still be inspected accurately across format switches.
+    const shAndJsonc = [
+        '# Playtest',
+        '```sh',
+        'npm run dev',
+        '```',
+        '```jsonc',
+        '// custom comment before jsonc',
+        '{',
+        '  "scene": "assets/Main.tscene",',
+        '  "extraScenes": ["assets/scenes/[Boss]/Level.tscene",],',
+        '}',
+        '```',
+        '<!-- sh-jsonc-note -->',
+    ].join('\n') + '\n';
+    fs.writeFileSync(webGuide, shAndJsonc);
+    for (let i = 0; i < 2; i++) {
+        run(setupScript, [game, '--upgrade']);
+        const rec = JSON.parse(read(release));
+        assert.equal(rec.formatConflicts, undefined);
+        assert.equal(rec.preservedGuides?.find(e => e.file === '.cocos-agent/web-playtest.md')?.format, 'text');
+        assert.equal(playtestGuide(game).guide, '.cocos-agent/web-playtest.md');
+        assert.match(read(webGuide), /sh-jsonc-note/);
+    }
+    // Switching back to json must flag the `.tscene` JSONC guide as conflicting.
+    setFormat(game, 'json');
+    run(setupScript, [game, '--upgrade']);
+    assert.ok(JSON.parse(read(release)).formatConflicts?.includes('.cocos-agent/web-playtest.md'));
+    assert.notEqual(playtestGuide(game).guide, '.cocos-agent/web-playtest.md');
 });

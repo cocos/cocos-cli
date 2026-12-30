@@ -1463,3 +1463,45 @@ test('replay and HUD shared node resolver resolves lone literal Enemy~2 and retu
     assert.match(dupMesh.targets[0].unverified, /同名子节点/);
     assert.throws(() => evalIsolated(renderer, { nodePath: 'Wave/Box', enabled: false, mesh: false }), /同名子节点/);
 });
+
+test('playtest client and replay accept mixed-case .Tscene/.Scene suffixes in both scene and extraScenes', t => {
+    const { readPlan } = require('./client.cjs');
+    const { planOf } = require('./replay.cjs');
+    const { root } = fixture(t, 'cocos-mixed-ext-');
+    fs.mkdirSync(path.join(root, 'settings'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }));
+
+    const basePlan = {
+        intent: 'Press Space to jump',
+        steps: [{
+            requirement: 'Press Space to jump',
+            inputs: [{ key: 'Space' }],
+            observe: { node: 'Player', field: 'position.y' },
+            before: 0,
+            after: 1,
+        }],
+    };
+    const planPath = path.join(root, 'settings/game-agent-playtest.json');
+    for (const variant of [
+        { ...basePlan, scene: 'assets/Main.Tscene' },
+        { ...basePlan, scene: 'assets/main.tscene', extraScenes: ['assets/Sub.Tscene'] },
+    ]) {
+        fs.writeFileSync(planPath, JSON.stringify(variant));
+        const res = readPlan({ root, planPath });
+        assert.equal(res.error, undefined, JSON.stringify(res.error));
+        assert.equal(res.plan.scene, variant.scene);
+        const parsed = planOf(variant);
+        assert.equal(parsed.scene, variant.scene);
+    }
+
+    // Wrong format extension (mixed-case .Scene in text mode) must still be rejected by readPlan,
+    // while replay's planOf accepts both .Scene and .Tscene and rejects invalid extensions / traversal.
+    const jsonVariant = { ...basePlan, scene: 'assets/Main.Scene' };
+    fs.writeFileSync(planPath, JSON.stringify(jsonVariant));
+    const rejected = readPlan({ root, planPath });
+    assert.equal(rejected.error?.status, 'UNVERIFIED');
+    assert.equal(planOf(jsonVariant).scene, 'assets/Main.Scene');
+    assert.throws(() => planOf({ ...basePlan, scene: 'Assets/Main.tscene' }), /scene must be/);
+    assert.throws(() => planOf({ ...basePlan, scene: 'assets/Main.txt' }), /scene must be/);
+    assert.throws(() => planOf({ ...basePlan, scene: 'assets/../Main.Tscene' }), /scene must be/);
+});

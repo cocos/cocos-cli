@@ -218,19 +218,73 @@ function isPlaytestGuide(file) {
     return file === '.cocos-agent/web-playtest.md' || (typeof file === 'string' && file.endsWith('/references/web-playtest.md'));
 }
 
-function playtestGuideMatchesFormat(filePath, targetFormat) {
+function inspectPlaytestGuideFormat(filePath, targetFormat) {
     try {
         const info = fs.statSync(filePath);
-        if (!info.isFile() || info.size > 512 * 1024) return false;
+        if (!info.isFile() || info.size > 512 * 1024) return 'unknown';
         const text = fs.readFileSync(filePath, 'utf8');
-        const hasSceneExample = /"(?:scene|extraScenes)"\s*:\s*(?:"[^"]*\.scene"|\[[^\]]*\.scene")/i.test(text);
-        const hasTsceneExample = /"(?:scene|extraScenes)"\s*:\s*(?:"[^"]*\.tscene"|\[[^\]]*\.tscene")/i.test(text);
-        if (targetFormat === 'text') return !hasSceneExample;
-        if (targetFormat === 'json') return !hasTsceneExample;
-        return false;
+        let hasText = false;
+        let hasJson = false;
+        let hasOther = false;
+        const classifyPath = value => {
+            if (typeof value !== 'string') return;
+            const ext = path.extname(value).toLowerCase();
+            if (ext === '.tscene') hasText = true;
+            else if (ext === '.scene') hasJson = true;
+            else if (ext) hasOther = true;
+        };
+        const inspectObject = value => {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+            if (typeof value.scene === 'string') classifyPath(value.scene);
+            if (Array.isArray(value.extraScenes)) {
+                for (const item of value.extraScenes) classifyPath(item);
+            }
+        };
+        const fenceRe = /^[ \t]*(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm;
+        for (const match of text.matchAll(fenceRe)) {
+            if (!/^\s*(?:jsonc?\b.*)?$/i.test(match[2])) continue;
+            const raw = match[3]
+                .replace(/"(?:[^"\\]|\\.)*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, token => token[0] === '"' ? token : ' ')
+                .trim();
+            if (!raw.startsWith('{')) continue;
+            try {
+                inspectObject(JSON.parse(raw));
+            } catch {
+                // JSONC trailing commas or placeholders: classify quoted scene paths only.
+                for (const token of raw.matchAll(/"((?:[^"\\\r\n]|\\.)*\.t?scene)"/gi)) {
+                    classifyPath(token[1]);
+                }
+            }
+        }
+        if (hasOther) return 'incompatible';
+        if (targetFormat === 'text') {
+            if (hasJson) return 'incompatible';
+            if (hasText) return 'compatible';
+            return 'unknown';
+        }
+        if (targetFormat === 'json') {
+            if (hasText) return 'incompatible';
+            if (hasJson) return 'compatible';
+            return 'unknown';
+        }
+        return 'unknown';
     } catch {
-        return false;
+        return 'unknown';
     }
 }
 
-module.exports = { MAX_RECEIPT_BYTES, conflictNames, conflictPath, installed, isPlaytestGuide, markdownFiles, older, parseReceiptBytes, playtestGuideMatchesFormat, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, toolFile };
+function playtestGuideMatchesFormat(filePath, targetFormat) {
+    return inspectPlaytestGuideFormat(filePath, targetFormat) !== 'incompatible';
+}
+
+function resolvePlaytestGuideOriginFormat({ filePath, sceneFormat, previousFormat, priorGuide, matchesPrior }) {
+    const status = inspectPlaytestGuideFormat(filePath, sceneFormat);
+    if (status === 'compatible') return sceneFormat;
+    if (status === 'incompatible') {
+        const oppositeFormat = sceneFormat === 'text' ? 'json' : 'text';
+        return priorGuide?.format && priorGuide.format !== sceneFormat ? priorGuide.format : oppositeFormat;
+    }
+    return matchesPrior ? (priorGuide?.format ?? previousFormat) : previousFormat;
+}
+
+module.exports = { MAX_RECEIPT_BYTES, conflictNames, conflictPath, inspectPlaytestGuideFormat, installed, isPlaytestGuide, markdownFiles, older, parseReceiptBytes, playtestGuideMatchesFormat, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, resolvePlaytestGuideOriginFormat, toolFile };
