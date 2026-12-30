@@ -1,7 +1,6 @@
 'use strict';
 
 import type { IAssetFileSystemProvider, IAssetRenameOptions, IAssetWriteFileOptions } from '@cocos/asset-db';
-import { constants, open } from 'fs/promises';
 import { copy as fsCopy, ensureDir, existsSync, move, outputFile, readFile as fsReadFile, remove } from 'fs-extra';
 import { dirname } from 'path';
 import type { IMoveOptions } from '../@types/private';
@@ -18,17 +17,7 @@ const localFileSystemProvider: IAssetFileSystemProvider = {
 
         return await fsReadFile(path);
     },
-    async writeFile(path: string, content: Buffer | string | Uint8Array, options?: IAssetWriteFileOptions): Promise<void> {
-        if (options?.create === false) {
-            // O_TRUNC without O_CREAT fails if the source disappeared before open.
-            const file = await open(path, constants.O_WRONLY | constants.O_TRUNC);
-            try {
-                await file.writeFile(content);
-            } finally {
-                await file.close();
-            }
-            return;
-        }
+    async writeFile(path: string, content: Buffer | string | Uint8Array, _options?: IAssetWriteFileOptions): Promise<void> {
         await ensureDir(dirname(path));
         await outputFile(path, content as any);
     },

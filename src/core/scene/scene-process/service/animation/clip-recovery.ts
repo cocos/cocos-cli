@@ -5,10 +5,6 @@ import { loadAnimationClip, setDefaultClipPreservingSlots, visitAnimationClipsIn
 import { queryAnimationComponent } from './scene-node';
 import { clipUuid } from './utils';
 
-export function hasClipSource(uuid: string): Promise<boolean> {
-    return Rpc.getInstance().request('assetManager', 'hasAssetSource', [uuid]);
-}
-
 function isBound(component: Animation | null, uuid: string): component is Animation {
     return !!component && (clipUuid(component.defaultClip) === uuid || component.clips?.some(item => clipUuid(item) === uuid));
 }

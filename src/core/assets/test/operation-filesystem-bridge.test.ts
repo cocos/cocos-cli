@@ -1131,7 +1131,7 @@ describe('asset operation filesystem bridge', () => {
 
         await assetOperation.saveAsset('db://assets/scripts/Board.ts', content);
 
-        expect(mockSaveAssetByHandler).toHaveBeenCalledWith(asset, content, undefined);
+        expect(mockSaveAssetByHandler).toHaveBeenCalledWith(asset, content);
         expect(reimport).toHaveBeenCalledWith('script-uuid');
     });
 
@@ -1220,7 +1220,7 @@ describe('asset operation filesystem bridge', () => {
 
         await assetOperation.saveAsset('db://assets/scenes/GameScene.scene', sceneContent);
 
-        expect(mockSaveAssetByHandler).toHaveBeenCalledWith(sceneAsset, sceneContent, undefined);
+        expect(mockSaveAssetByHandler).toHaveBeenCalledWith(sceneAsset, sceneContent);
         expect(reimport).toHaveBeenCalledWith('scene-uuid');
 
         jest.clearAllMocks();
@@ -1250,7 +1250,7 @@ describe('asset operation filesystem bridge', () => {
 
         await assetOperation.saveAsset('db://assets/prefabs/Hero.prefab', prefabContent);
 
-        expect(mockSaveAssetByHandler).toHaveBeenCalledWith(prefabAsset, prefabContent, undefined);
+        expect(mockSaveAssetByHandler).toHaveBeenCalledWith(prefabAsset, prefabContent);
         expect(prefabReimport).toHaveBeenCalledWith('prefab-uuid');
     });
 });

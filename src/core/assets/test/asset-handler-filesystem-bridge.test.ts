@@ -125,26 +125,6 @@ describe('asset handler filesystem bridge', () => {
         expect(mockOutputJSON).not.toHaveBeenCalled();
     });
 
-    it('forwards requireExisting to the filesystem provider for any default writer', async () => {
-        const manager = require('../manager/asset-handler').default;
-        const asset = { source: 'file.bin', meta: { importer: 'binary' } };
-        const content = Buffer.from([1, 2]);
-        await manager.saveAsset(asset, content, { requireExisting: true });
-        expect(mockWritePath).toHaveBeenCalledWith(asset.source, content, { create: false, overwrite: true });
-    });
-
-    it('does not silently bypass requireExisting through a custom save handler', async () => {
-        const manager = require('../manager/asset-handler').default;
-        const save = jest.fn().mockResolvedValue(true);
-        manager.name2handler.custom = { createInfo: { save } };
-        const asset = { source: 'file.custom', meta: { importer: 'custom' } };
-        await expect(manager.saveAsset(asset, 'edit', { requireExisting: true })).rejects.toThrow('requireExisting');
-        expect(save).not.toHaveBeenCalled();
-        expect(mockWritePath).not.toHaveBeenCalled();
-        await expect(manager.saveAsset(asset, 'edit')).resolves.toBe(true);
-        expect(save).toHaveBeenCalledWith(asset, 'edit');
-    });
-
     it('createAsset should preserve binary content for the filesystem bridge', async () => {
         const assetHandlerManager = require('../manager/asset-handler').default as typeof import('../manager/asset-handler').default;
         const target = 'D:/project/assets/new.terrain';

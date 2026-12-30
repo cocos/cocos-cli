@@ -453,11 +453,6 @@ export interface AssetOperationOption {
     rename?: boolean;
 }
 
-export interface AssetSaveOptions {
-    /** 仅更新已有源文件，文件缺失时禁止重建。 */
-    requireExisting?: boolean;
-}
-
 /** Options specific to moving an existing asset. */
 export interface AssetMoveOptions extends AssetOperationOption {
     /** Single-use token returned by preflightMoveAsset for this source and target. */

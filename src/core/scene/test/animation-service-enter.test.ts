@@ -185,7 +185,7 @@ describe('AnimationService enter', () => {
         const { assetManager } = require('cc');
         assetManager.assets.get.mockReset();
         assetManager.loadAny.mockReset();
-        mockAnimationRequest.mockReset().mockResolvedValue(true);
+        mockAnimationRequest.mockReset();
         saveAnimationServiceClipMock.mockResolvedValue(true);
     });
 
@@ -208,11 +208,8 @@ describe('AnimationService enter', () => {
         return { service, clip, other, component, assetManager, release };
     }
 
-    it('detects a missing source before the watcher, preserves edits and only releases on discard', async () => {
+    it('preserves edits after a deletion notification and only releases on discard', async () => {
         const { service, clip, release } = createRecoverySession();
-        mockAnimationRequest.mockResolvedValueOnce(false);
-        await expect(service.save()).rejects.toThrow('asset not found');
-        expect(saveAnimationServiceClipMock).not.toHaveBeenCalled();
         expect(service.deferClipDeletion('old', release)).toBe(true);
         service.onAssetDeleted('old');
         expect(service._broadcastStateChanged).toHaveBeenCalledTimes(1);
@@ -232,8 +229,10 @@ describe('AnimationService enter', () => {
         expect(service.deferClipDeletion('other', release)).toBe(false);
         expect(service.deferClipDeletion('old', release)).toBe(true);
         service.onAssetDeleted('old');
-        mockAnimationRequest.mockResolvedValueOnce(false);
+        mockAnimationRequest.mockResolvedValueOnce(null);
         await expect(service.save()).rejects.toThrow('asset not found');
+        expect(mockAnimationRequest).toHaveBeenCalledWith('assetManager', 'queryAssetInfo', ['old']);
+        expect(saveAnimationServiceClipMock).not.toHaveBeenCalled();
         const recoverTo = '/project/assets/Copy.anim';
         mockAnimationRequest.mockRejectedValueOnce(new Error('occupied'));
         await expect(service.save({ recoverTo })).rejects.toThrow('occupied');
@@ -320,22 +319,26 @@ describe('AnimationService enter', () => {
     it.each(['save', 'refresh'])('recognizes a restored source on %s and cancels deferred deletion', async mode => {
         const { service, clip, release } = createRecoverySession();
         service.deferClipDeletion('old', release);
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'old' });
         if (mode === 'refresh') {
             await service._refreshCurrentClipAsset('old');
             expect(await service.queryState()).toMatchObject({ dirty: true });
             expect(service._session.missingClipSource).toBeFalsy();
         }
         await expect(service.save()).resolves.toBe(true);
+        expect(mockAnimationRequest).toHaveBeenCalledTimes(1);
+        expect(mockAnimationRequest).toHaveBeenCalledWith('assetManager', 'queryAssetInfo', ['old']);
         expect(saveAnimationServiceClipMock).toHaveBeenCalledWith(expect.objectContaining({ clip }));
         expect(service._session.missingClipSource).toBeFalsy();
         await service.exit({ save: false });
         expect(release).not.toHaveBeenCalled();
     });
 
-    it('ignores an earlier source check when the same clip is deleted again', async () => {
+    it('ignores an earlier asset query when the same clip is deleted again', async () => {
         const { service, release } = createRecoverySession();
         const latestRelease = jest.fn();
         service.deferClipDeletion('old', release);
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'old' });
         const refresh = service._refreshCurrentClipAsset('old');
         service.deferClipDeletion('old', latestRelease);
         await refresh;
@@ -345,22 +348,35 @@ describe('AnimationService enter', () => {
         expect(latestRelease).toHaveBeenCalledTimes(1);
     });
 
-    it('marks a clip missing when its source disappears after the initial check', async () => {
-        const { service, clip } = createRecoverySession();
+    it('keeps the missing session if the restoration query fails', async () => {
+        const { service, release } = createRecoverySession();
+        service.deferClipDeletion('old', release);
+        mockAnimationRequest.mockRejectedValueOnce(new Error('query failed'));
+        await expect(service.save()).rejects.toThrow('query failed');
+        expect(await service.queryState()).toMatchObject({ dirty: true, missingClipSource: true });
+        expect(saveAnimationServiceClipMock).not.toHaveBeenCalled();
+        expect(release).not.toHaveBeenCalled();
+    });
+
+    it('keeps the original save requests and preserves edits if deletion is reported during save', async () => {
+        const { service, clip, release } = createRecoverySession();
         saveAnimationServiceClipMock.mockImplementationOnce(
             jest.requireActual('../scene-process/service/animation/service-save').saveAnimationServiceClip,
         );
         (EditorExtends.serialize as jest.Mock).mockReturnValueOnce('edited clip');
-        mockAnimationRequest.mockResolvedValueOnce(true)
-            .mockResolvedValueOnce({ uuid: 'old' })
-            .mockRejectedValueOnce(new Error('ENOENT'))
-            .mockResolvedValueOnce(false);
-        await expect(service.save()).rejects.toThrow('ENOENT');
-        expect(mockAnimationRequest).toHaveBeenCalledWith('assetManager', 'saveAsset', [
-            'old', 'edited clip', { requireExisting: true },
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'old' })
+            .mockImplementationOnce(async () => {
+                service.deferClipDeletion('old', release);
+                return { uuid: 'old' };
+            });
+        await expect(service.save()).rejects.toThrow('deleted during save');
+        expect(mockAnimationRequest.mock.calls).toEqual([
+            ['assetManager', 'queryAssetInfo', ['old']],
+            ['assetManager', 'saveAsset', ['old', 'edited clip']],
         ]);
         expect(await service.queryState()).toMatchObject({ dirty: true, missingClipSource: true });
         expect(service._animationStates.get('old').clip).toBe(clip);
+        expect(release).not.toHaveBeenCalled();
     });
 
     it('reports the recovered binding even if the scene save fails', async () => {

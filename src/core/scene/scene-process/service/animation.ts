@@ -31,6 +31,7 @@ import {
     NodeEventType,
 } from '../../common';
 import { BaseService, register, Service, ServiceEvents } from './core';
+import { Rpc } from '../rpc';
 import {
     animationClipSnapshotsEqual,
     captureAnimationClipSnapshot,
@@ -41,7 +42,7 @@ import { syncAnimationClipDuration } from './animation/clip-duration';
 import { applyClipOperation, validateAnimationOperation } from './animation/clip-operations';
 import { queryAuxiliaryCurveValueAtFrame } from './animation/auxiliary-curve';
 import { captureAnimationSampledState, restoreAnimationSampledState } from './animation/sampled-state';
-import { hasClipSource, recoverAnimationClip } from './animation/clip-recovery';
+import { recoverAnimationClip } from './animation/clip-recovery';
 import { saveAnimationServiceClip } from './animation/service-save';
 import { AnimationStateRegistry } from './animation/state-registry';
 import { AnimationClipSnapshotCommand } from './animation/undo';
@@ -655,14 +656,15 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             });
         }
 
-        const sourceUuid = session.clipUuid;
-        const sourceMissing = !sourceUuid.includes('@') && !await this._checkClipSource(session);
-        if (this._session !== session || sourceUuid !== session.clipUuid) {
-            throw new Error('Animation session changed during save.');
-        }
-        if (session.missingClipSource || sourceMissing) {
-            this._markMissingClipSource(session);
-            throw new Error(`Animation clip asset not found: ${session.clipUuid}`);
+        if (session.missingClipSource) {
+            const uuid = session.clipUuid;
+            await this._refreshMissingClip(session);
+            if (this._session !== session || session.clipUuid !== uuid) {
+                throw new Error('Animation session changed during save.');
+            }
+            if (session.missingClipSource) {
+                throw new Error(`Animation clip asset not found: ${uuid}`);
+            }
         }
         const propertyMetadataContext = createAnimationPropertyCurveMetadataContext(rootNode);
         const savedSnapshot = captureAnimationClipSnapshot(state.clip, propertyMetadataContext);
@@ -674,13 +676,9 @@ export class AnimationService extends BaseService<Record<string, any>> implement
                 session,
                 rootNode,
                 clip: state.clip,
-                sourceOptions: { requireExisting: true },
             });
         } catch (error) {
             this._selfSavedClipRefreshes.delete(session.clipUuid);
-            if (!sourceUuid.includes('@') && !await hasClipSource(sourceUuid).catch(() => true) && sourceUuid === session.clipUuid) {
-                this._markMissingClipSource(session);
-            }
             throw error;
         }
         if (session.missingClipSource) {
@@ -718,9 +716,8 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             return false;
         }
         if (this._session.missingClipSource) {
-            // Keep the in-memory binding even if the source check fails.
-            void this._checkClipSource(this._session).catch(error => {
-                console.warn('[Animation] Failed to check restored clip source:', error);
+            void this._refreshMissingClip(this._session).catch(error => {
+                console.warn('[Animation] Failed to query restored clip:', error);
             });
             return true;
         }
@@ -732,16 +729,16 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         return true;
     }
 
-    private async _checkClipSource(session: IAnimationSession): Promise<boolean> {
-        const { clipUuid: uuid, missingClipSource, releaseDeletedClip } = session;
-        const exists = await hasClipSource(uuid);
-        if (exists && missingClipSource && this._session === session && session.clipUuid === uuid
+    private async _refreshMissingClip(session: IAnimationSession): Promise<void> {
+        const { clipUuid: uuid, releaseDeletedClip } = session;
+        const info = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [uuid]);
+        // Ignore a query that predates a second deletion or a change of session.
+        if (info?.uuid === uuid && this._session === session && session.clipUuid === uuid
             && session.missingClipSource && session.releaseDeletedClip === releaseDeletedClip) {
             session.missingClipSource = false;
             session.releaseDeletedClip = undefined;
             this._broadcastStateChanged('asset-refresh', this._currentState());
         }
-        return exists;
     }
 
     private _markMissingClipSource(session: IAnimationSession): boolean {

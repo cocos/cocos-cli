@@ -17,7 +17,6 @@ import { AssetDBStartOptions } from './builder';
 import { AssetMoveOptions as AssetMoveOptions_2 } from './assets';
 import { AssetOperationOption as AssetOperationOption_2 } from './assets';
 import { AssetPropertySchemaMap as AssetPropertySchemaMap_2 } from './assets';
-import { AssetSaveOptions as AssetSaveOptions_2 } from './assets';
 import { AssetUserDataMap as AssetUserDataMap_2 } from './assets';
 import { CreateAssetByTypeOptions as CreateAssetByTypeOptions_2 } from './assets';
 import { CreateAssetOptions as CreateAssetOptions_2 } from './assets';
@@ -786,7 +785,7 @@ declare class AssetHandlerManager {
     createAssetTemplate(importer: string, templatePath: string, target: string): Promise<boolean>;
     createAsset(options: CreateAssetOptions_2): Promise<string>;
     destroyAsset(asset: IAsset): Promise<void>;
-    saveAsset(asset: IAsset, content: string | Buffer, options?: AssetSaveOptions_2): Promise<boolean>;
+    saveAsset(asset: IAsset, content: string | Buffer): Promise<boolean>;
     generateExportData(asset: IAsset, options?: IExportOptions): Promise<IExportData | null>;
     outputExportData(handler: string, src: IExportData, dest: IExportData): Promise<boolean>;
     queryRawAssetConfigMap(): Promise<Record<string, IAssetConfig_2>>;
@@ -846,12 +845,11 @@ declare class AssetManager extends EventEmitter {
     queryAssetProperty: (asset: IAsset, property: (keyof IAssetInfo_2 | "depends" | "dependScripts" | "dependedScripts")) => any;
     queryAssetMeta: (uuidOrURLOrPath: string) => IAssetMeta_2 | null;
     querySubAssetName: (mainUuid: string, subId: string) => string | null;
-    hasAssetSource(uuid: string): boolean;
     queryAssetMtime: (uuid: string) => number | null;
     importAsset: (source: string, target: string, options?: AssetOperationOption_2) => Promise<IAssetInfo_2[]>;
     copyAsset: (source: string, target: string, options?: AssetOperationOption_2) => Promise<IAssetInfo_2>;
     saveAssetMeta: (uuid: string, meta: IAssetMeta_2, asset?: IAsset) => Promise<void>;
-    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer, options?: AssetSaveOptions_2) => Promise<IAssetInfo_2>;
+    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer) => Promise<IAssetInfo_2>;
     createAsset: (options: CreateAssetOptions_2) => Promise<IAssetInfo_2>;
     refreshAsset: (pathOrUrlOrUUID: string) => Promise<number>;
     refreshAssetOnly: (pathOrUrlOrUUID: string) => Promise<number>;
@@ -953,7 +951,7 @@ declare class AssetOperation extends EventEmitter {
     saveAssetMeta(uuid: string, meta: IAssetMeta_2, asset?: IAsset): Promise<void>;
     updateUserData<T extends keyof AssetUserDataMap_2 = 'unknown'>(uuidOrURLOrPath: string, userData: AssetUserDataMap_2[T]): Promise<AssetUserDataMap_2[T] | undefined>;
     updateUserDataByPath<T extends keyof AssetUserDataMap_2 = 'unknown'>(uuidOrURLOrPath: string, path: string, value: any): Promise<AssetUserDataMap_2[T] | undefined>;
-    saveAsset(uuidOrURLOrPath: string, content: string | Buffer, options?: AssetSaveOptions_2): Promise<IAssetInfo_2>;
+    saveAsset(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo_2>;
     saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo_2>;
     private _saveAssetContent;
     private _validateAssetContentBeforeSave;
@@ -1030,9 +1028,6 @@ declare class AssetQueryManager {
     queryUrl(uuidOrPath: string): string;
     queryPath(urlOrUuid: string): string;
     generateAvailableURL(url: string): string;
-}
-export declare interface AssetSaveOptions {
-    requireExisting?: boolean;
 }
 export declare interface AssetUserDataMap {
     'animation-clip': AnimationClipAssetUserData;
@@ -2154,7 +2149,6 @@ declare interface TypedAssetManager extends EventEmitter {
     queryAssetProperty: typeof assetQuery_2.queryAssetProperty;
     queryAssetMeta: typeof assetQuery_2.queryAssetMeta;
     querySubAssetName: typeof assetQuery_2.querySubAssetName;
-    hasAssetSource(uuid: string): boolean;
     queryAssetMtime: typeof assetQuery_2.queryAssetMtime;
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;
@@ -12350,7 +12344,6 @@ export declare namespace Assets {
         AssetPropertySchemaMap,
         IAssetInfo,
         AssetOperationOption,
-        AssetSaveOptions,
         AssetMoveOptions,
         IAssetMoveConflict,
         IAssetMovePreflightResult,
@@ -12370,9 +12363,6 @@ export declare namespace Assets {
         AssetHandlerType,
         AssetUserDataMap
     }
-}
-export declare interface AssetSaveOptions {
-    requireExisting?: boolean;
 }
 export declare interface AssetUserDataMap {
     'animation-clip': AnimationClipAssetUserData;
@@ -14307,7 +14297,6 @@ import { AssetDBStartOptions } from './builder';
 import { AssetMoveOptions } from './assets';
 import { AssetOperationOption } from './assets';
 import { AssetPropertySchemaMap } from './assets';
-import { AssetSaveOptions } from './assets';
 import { AssetUserDataMap } from './assets';
 import { BeginCreateDragResult } from './cli';
 import { BUILTIN_NODE_CREATE_TARGETS as BUILTIN_NODE_CREATE_TARGETS_2 } from './scene';
@@ -14743,7 +14732,7 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     applyOperations(options: IAnimationOperationOptions): Promise<IAnimationOperationResult>;
     save(options?: IAnimationSaveOptions): Promise<boolean>;
     preserveCurrentClipAssetForChange(uuid: string): boolean;
-    private _checkClipSource;
+    private _refreshMissingClip;
     private _markMissingClipSource;
     deferClipDeletion(uuid: string, release: () => void): boolean;
     onAssetDeleted(uuid: string): void;
@@ -14911,7 +14900,7 @@ declare class AssetHandlerManager {
     createAssetTemplate(importer: string, templatePath: string, target: string): Promise<boolean>;
     createAsset(options: CreateAssetOptions): Promise<string>;
     destroyAsset(asset: IAsset): Promise<void>;
-    saveAsset(asset: IAsset, content: string | Buffer, options?: AssetSaveOptions): Promise<boolean>;
+    saveAsset(asset: IAsset, content: string | Buffer): Promise<boolean>;
     generateExportData(asset: IAsset, options?: IExportOptions): Promise<IExportData | null>;
     outputExportData(handler: string, src: IExportData, dest: IExportData): Promise<boolean>;
     queryRawAssetConfigMap(): Promise<Record<string, IAssetConfig>>;
@@ -14947,12 +14936,11 @@ declare class AssetManager extends EventEmitter {
     queryAssetProperty: (asset: IAsset, property: (keyof IAssetInfo | "depends" | "dependScripts" | "dependedScripts")) => any;
     queryAssetMeta: (uuidOrURLOrPath: string) => IAssetMeta | null;
     querySubAssetName: (mainUuid: string, subId: string) => string | null;
-    hasAssetSource(uuid: string): boolean;
     queryAssetMtime: (uuid: string) => number | null;
     importAsset: (source: string, target: string, options?: AssetOperationOption) => Promise<IAssetInfo[]>;
     copyAsset: (source: string, target: string, options?: AssetOperationOption) => Promise<IAssetInfo>;
     saveAssetMeta: (uuid: string, meta: IAssetMeta, asset?: IAsset) => Promise<void>;
-    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer, options?: AssetSaveOptions) => Promise<IAssetInfo>;
+    saveAsset: (uuidOrURLOrPath: string, content: string | Buffer) => Promise<IAssetInfo>;
     createAsset: (options: CreateAssetOptions) => Promise<IAssetInfo>;
     refreshAsset: (pathOrUrlOrUUID: string) => Promise<number>;
     refreshAssetOnly: (pathOrUrlOrUUID: string) => Promise<number>;
@@ -15051,7 +15039,7 @@ declare class AssetOperation extends EventEmitter {
     saveAssetMeta(uuid: string, meta: IAssetMeta, asset?: IAsset): Promise<void>;
     updateUserData<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, userData: AssetUserDataMap[T]): Promise<AssetUserDataMap[T] | undefined>;
     updateUserDataByPath<T extends keyof AssetUserDataMap = 'unknown'>(uuidOrURLOrPath: string, path: string, value: any): Promise<AssetUserDataMap[T] | undefined>;
-    saveAsset(uuidOrURLOrPath: string, content: string | Buffer, options?: AssetSaveOptions): Promise<IAssetInfo>;
+    saveAsset(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo>;
     saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer): Promise<IAssetInfo>;
     private _saveAssetContent;
     private _validateAssetContentBeforeSave;
@@ -19036,7 +19024,6 @@ declare interface TypedAssetManager extends EventEmitter {
     queryAssetProperty: typeof assetQuery_2.queryAssetProperty;
     queryAssetMeta: typeof assetQuery_2.queryAssetMeta;
     querySubAssetName: typeof assetQuery_2.querySubAssetName;
-    hasAssetSource(uuid: string): boolean;
     queryAssetMtime: typeof assetQuery_2.queryAssetMtime;
     importAsset: typeof assetOperation.importAsset;
     copyAsset: typeof assetOperation.copyAsset;

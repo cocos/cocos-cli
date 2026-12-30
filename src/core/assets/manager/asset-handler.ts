@@ -15,7 +15,7 @@ import { copyPath, createDirectoryPath, writePath } from './filesystem';
 import eol from 'eol';
 import { translateCreateMenuInfo, userTemplateMenu } from '../create-menu';
 import { createAssetPropertySchemaMap } from '../property-schema';
-import type { AssetPropertySchemaMap, AssetSaveOptions } from '../@types/public';
+import type { AssetPropertySchemaMap } from '../@types/public';
 
 interface HandlerInfo extends AssetHandlerInfo {
     pkgName: string;
@@ -448,12 +448,9 @@ class AssetHandlerManager {
         }
     }
 
-    async saveAsset(asset: IAsset, content: string | Buffer, options?: AssetSaveOptions) {
+    async saveAsset(asset: IAsset, content: string | Buffer) {
         const assetHandler = this.name2handler[asset.meta.importer];
         if (assetHandler && assetHandler.createInfo && assetHandler.createInfo.save) {
-            if (options?.requireExisting) {
-                throw new Error(`Custom save handler for ${asset.meta.importer} does not support requireExisting.`);
-            }
             // 优先使用自定义的保存方法
             return await assetHandler.createInfo.save(asset, content);
         }
@@ -461,7 +458,7 @@ class AssetHandlerManager {
         if (typeof content === 'string' && asset.meta.importer === 'text') {
             content = eol.auto(content);
         }
-        await writePath(asset.source, content, options?.requireExisting ? { create: false, overwrite: true } : undefined);
+        await writePath(asset.source, content);
         return true;
     }
 
