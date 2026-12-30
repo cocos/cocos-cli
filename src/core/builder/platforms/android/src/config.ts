@@ -130,6 +130,8 @@ const config: IPlatformBuildPluginConfig = {
             default: true,
         },
         keystorePath: {
+            editPresentation: 'filepath',
+            editPresentationOptions: { protocols: ['project', 'file'] },
             label: 'i18n:android.KEYSTORE.keystore_path',
             type: 'string',
             default: '',

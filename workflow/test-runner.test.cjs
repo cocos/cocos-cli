@@ -80,17 +80,27 @@ test('rejects options that could replace the partition', () => {
 
 function e2eArgs(args) {
     const calls = [];
+    const children = [];
+    const exits = [];
     const env = {};
     const entry = path.resolve(__dirname, '../e2e/scripts/prepare-test.js');
     vm.runInNewContext(fs.readFileSync(entry, 'utf8'), {
         require: name => name === 'child_process' ? {
-            spawn: (_exe, forwarded) => { calls.push(forwarded); return { on() {} }; },
+            spawn: (exe, forwarded, options) => {
+                calls.push(forwarded);
+                const child = new (require('node:events').EventEmitter)();
+                child.kill = signal => { child.signal = signal; };
+                children.push(Object.assign(child, { exe, options }));
+                return child;
+            },
         } : name === 'fs' ? { existsSync: () => true } : require(name),
         __dirname: path.dirname(entry),
-        process: { argv: ['node', entry, ...args], env, platform: process.platform, cwd: () => process.cwd() },
+        setTimeout, clearTimeout,
+        process: { argv: ['node', entry, ...args], env, platform: process.platform, cwd: () => process.cwd(),
+            execPath: process.execPath, exit: code => exits.push(code) },
         console: { log() {}, error() {} },
     });
-    return { args: calls[0], env };
+    return { args: calls[0], env, calls, children, exits };
 }
 
 test('E2E preserves the first Jest flag without --cli', () => {
@@ -108,4 +118,38 @@ test('E2E consumes wrapper-only options and keeps the requested test pattern', (
     assert.ok(!result.args.includes('--preserve'));
     assert.ok(!result.args.includes('--cli'));
     assert.ok(result.args.includes('scene'));
+});
+
+test('E2E waits for a timed-out generator to close before retrying and starts Jest exactly once', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { calls, children, exits } = e2eArgs([]);
+    t.mock.timers.tick(120000);
+    assert.equal(children[0].signal, 'SIGKILL');
+    t.mock.timers.tick(3000);
+    assert.equal(children.length, 1, 'the previous generator is still closing');
+    children[0].emit('close', null, 'SIGKILL');
+    t.mock.timers.tick(3000);
+    assert.equal(children.length, 2);
+    assert.equal(children[1].exe, process.execPath);
+    assert.ok(!children[1].options.shell);
+    children[1].emit('close', 0);
+    t.mock.timers.tick(120000);
+    assert.equal(children.length, 3);
+    assert.equal(calls.filter(args => args[0] === 'jest').length, 1);
+    assert.deepEqual(exits, []);
+});
+
+test('E2E stops after three failed generation attempts, including a late success after timeout', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { children, calls, exits } = e2eArgs([]);
+    t.mock.timers.tick(120000);
+    children[0].emit('close', 0);
+    t.mock.timers.tick(3000);
+    children[1].emit('close', 1);
+    t.mock.timers.tick(3000);
+    children[2].emit('close', 1);
+    t.mock.timers.tick(120000);
+    assert.equal(children.length, 3);
+    assert.ok(!calls.some(args => args[0] === 'jest'));
+    assert.deepEqual(exits, [1]);
 });

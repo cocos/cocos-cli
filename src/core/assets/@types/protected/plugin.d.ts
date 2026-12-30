@@ -37,7 +37,9 @@ export namespace GlobalHook {
     export function afterPreStart(assetDBInfoMap: Record<string, IAssetDBInfo>): void | Promise<void>;
 
     /**
-     * 所有数据库 ready 的前后钩子，每次启动后仅调用一次
+     * beforeReady 在各库启动与核心收尾完成后、就绪状态设置之前执行。
+     * afterReady 在 ready 状态设置和就绪事件发布之后执行；失败仅记录诊断，不撤销就绪。
+     * 钩子异常记录后继续，与 Creator 的安全执行行为一致；每次启动仅调用一次。
      */
     export function beforeReady(): void | Promise<void>;
     export function afterReady(): void | Promise<void>;

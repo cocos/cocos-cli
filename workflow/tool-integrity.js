@@ -4,7 +4,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 // Preserve sorted traversal order while hashing a bounded number of files at once.
-async function inventory(root) {
+async function inventory(root, include) {
     const files = [];
     async function walk(directory) {
         const entries = await fs.promises.readdir(directory, { withFileTypes: true });
@@ -12,6 +12,7 @@ async function inventory(root) {
         for (const entry of entries) {
             const file = path.join(directory, entry.name);
             const relative = path.relative(root, file).split(path.sep).join('/');
+            if (include && !entry.isDirectory() && !include(relative)) continue;
             if (entry.isSymbolicLink()) {
                 const target = await fs.promises.readlink(file);
                 const resolved = path.resolve(directory, target);
@@ -62,14 +63,30 @@ function assertToolDirectory(projectRoot, directory) {
     }
 }
 
-async function installedDigest(directory) {
-    return crypto.createHash('sha256').update(JSON.stringify(await inventory(directory))).digest('hex');
+function inventoryDigest(files) {
+    return crypto.createHash('sha256').update(JSON.stringify(files)).digest('hex');
+}
+
+async function installedDigest(directory, include) {
+    return inventoryDigest(await inventory(directory, include));
+}
+
+// Verify every source file, even those omitted from the package. Reuse its
+// hashes and traversal order to describe the shipped subset without more I/O.
+async function verifiedInstalledDigest(directory, tool, record, include) {
+    if (record?.url !== tool.url || record.sha256 !== tool.sha256 || !record.installedSha256) return;
+    let files;
+    try { files = await inventory(directory); }
+    catch { return; }
+    if (inventoryDigest(files) !== record.installedSha256) return;
+    if (!include) return record.installedSha256;
+    const shipped = files.filter(file => include(file.path));
+    if (shipped.length === files.length) return record.installedSha256;
+    if (shipped.some(file => file.size > 0)) return inventoryDigest(shipped);
 }
 
 async function matchesInstallation(directory, tool, record) {
-    if (record?.url !== tool.url || record.sha256 !== tool.sha256 || !record.installedSha256) return false;
-    try { return record.installedSha256 === await installedDigest(directory); }
-    catch { return false; }
+    return Boolean(await verifiedInstalledDigest(directory, tool, record));
 }
 
 function writeManifest(file, contents) {
@@ -82,4 +99,4 @@ function writeManifest(file, contents) {
     }
 }
 
-module.exports = { assertToolDirectory, inventory, installedDigest, matchesInstallation, writeManifest };
+module.exports = { assertToolDirectory, inventory, installedDigest, verifiedInstalledDigest, matchesInstallation, writeManifest };

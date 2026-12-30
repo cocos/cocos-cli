@@ -14,6 +14,7 @@ import { AssetActionEnum } from './builder';
 import { AssetDBOptions as AssetDBOptions_3 } from './builder';
 import { AssetDBRefreshOptions } from './builder';
 import { AssetDBStartOptions } from './builder';
+import { AssetInitializationOptions as AssetInitializationOptions_2 } from './assets';
 import { AssetMoveOptions as AssetMoveOptions_2 } from './assets';
 import { AssetOperationOption as AssetOperationOption_2 } from './assets';
 import { AssetPropertySchemaMap as AssetPropertySchemaMap_2 } from './assets';
@@ -666,7 +667,6 @@ declare class AssetDBManager extends EventEmitter {
     init(): Promise<void>;
     start(): Promise<void>;
     stop(): Promise<void>;
-    private _start;
     private _prepareStartupDatabases;
     private _rollbackStartupDatabases;
     private _retryStartupCleanup;
@@ -677,9 +677,8 @@ declare class AssetDBManager extends EventEmitter {
     private startDB;
     path2url(path: string, dbName?: string): string;
     private _createDB;
-    private _preStartDB;
-    private _startupDB;
-    _startDB(name: string): Promise<void>;
+    _startDB(name: string, useCache?: boolean, notifyHooks?: boolean): Promise<void>;
+    private _startDBDirectly;
     addDB(info: AssetDBRegisterInfo): Promise<void>;
     removeDB(name: string): Promise<unknown>;
     private _operate;
@@ -764,6 +763,7 @@ declare interface AssetHandlerInfo {
     name: string;
     extensions: string[];
     load: () => AssetHandler | Promise<AssetHandler>;
+    strict?: boolean;
 }
 declare class AssetHandlerManager {
     static createTemplateRoot: string;
@@ -821,6 +821,18 @@ declare const assetHandlerManager: AssetHandlerManager;
 export declare type AssetHandlerType =
 | typeof ASSET_HANDLER_TYPES[number]
 | (string & {});
+export declare interface AssetHookContext {
+    readonly projectPath: string;
+    readonly extensionId: string;
+    readonly root: string;
+    readonly phase: AssetHookName;
+    readonly database?: Readonly<{
+        name: string;
+        target: string;
+    }>;
+}
+export declare type AssetHookName = typeof assetHookNames[number];
+export declare const assetHookNames: readonly ["beforeInit", "afterInit", "beforePreStart", "afterPreStart", "beforeReady", "afterReady", "beforeStartDB", "afterStartDB", "beforeStopDB", "afterStopDB", "beforeRefresh", "afterRefresh"];
 export declare interface AssetImportApplyOptions {
     refresh?: boolean;
 }
@@ -909,6 +921,10 @@ export declare interface AssetInfo extends IAssetInfo {
     extends?: string[];
     imported: boolean;
     invalid: boolean;
+}
+export declare interface AssetInitializationOptions {
+    discovery: 'external';
+    restoreAssetDBFromCache?: boolean;
 }
 declare class AssetManager extends EventEmitter {
     queryAssets: (options?: QueryAssetsOption_2) => IAsset[];
@@ -1034,6 +1050,10 @@ declare interface AssetManagerEvents {
     'db-ready': (dbInfo: IAssetDBInfo_2) => void;
     'ready': () => void;
 }
+export declare interface AssetModuleReference {
+    entry: string;
+    export: string;
+}
 export declare interface AssetMoveOptions extends AssetOperationOption {
     preflightToken?: string;
 }
@@ -1076,6 +1096,7 @@ declare class AssetOperation extends EventEmitter {
     generateExportData(asset: Asset, options?: IExportOptions): Promise<IExportData | null>;
     outputExportData(handler: string, src: IExportData, dest: IExportData): Promise<void>;
     refreshAsset(pathOrUrlOrUUID: string): Promise<number>;
+    private _refreshAssetWithHooks;
     refreshAssetOnly(pathOrUrlOrUUID: string): Promise<number>;
     private _refreshAsset;
     private _pathToDbUrlIfInsideAssetDB;
@@ -1139,6 +1160,27 @@ declare class AssetQueryManager {
         availableUrl: string;
     };
     generateAvailableURL(url: string): string;
+}
+export declare interface AssetRegistration {
+    extensionId: string;
+    name: string;
+    version: string;
+    root: string;
+    dependsOn?: string[];
+    handlers?: {
+        name: string;
+        extensions: string[];
+        entry: string;
+        factory: string;
+    }[];
+    mount?: {
+        path: string;
+        name?: string;
+        readonly?: boolean;
+        visible?: boolean;
+    };
+    hooks?: Partial<Record<AssetHookName, AssetModuleReference>>;
+    legacyManifest?: true;
 }
 export declare interface AssetUserDataMap {
     'animation-clip': AnimationClipAssetUserData;
@@ -1571,6 +1613,8 @@ export declare interface IAssetWriteFileOptions extends IAssetOperationOptionsBa
     overwrite?: boolean;
 }
 export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -1620,6 +1664,12 @@ export declare interface IFbxSetting {
     preferLocalTimeSpan?: boolean;
     smartMaterialEnabled?: boolean;
     matchMeshNames?: boolean;
+}
+export declare interface IFilePresentation {
+    editPresentation?: 'filepath';
+    editPresentationOptions?: {
+        protocols: ('project' | 'file')[];
+    };
 }
 declare interface IImagePixelExtractionOptions {
     rect: {
@@ -1682,8 +1732,8 @@ declare interface ImporterHook {
     before?: (asset: IAsset) => Promise<boolean>;
     after?: (asset: IAsset) => Promise<boolean>;
 }
-export declare function init(): Promise<void>;
-declare function initAssetDB(): Promise<void>;
+export declare function init(options?: AssetInitializationOptions): Promise<void>;
+declare function initAssetDB(options?: AssetInitializationOptions_2): Promise<void>;
 export declare interface IPluginScriptInfo extends PluginScriptInfo {
     url: string;
 }
@@ -2063,6 +2113,8 @@ declare function queryUUID_2(url_path: string): string;
 export declare function reconcileLocalizationRuntimeMount(): Promise<void>;
 export declare function refresh(dir: string): Promise<number>;
 declare function refresh_2(uuid_url_path: string, options?: AssetDBRefreshOptions): Promise<number | undefined>;
+export declare function register(input: AssetRegistration): Promise<void>;
+export declare const registrationVersion = 1;
 declare function reimport(uuid_url_path: string): Promise<VirtualAsset_2 | null | undefined>;
 export declare function reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo>;
 declare interface ReimportAssetOptions {
@@ -4717,6 +4769,8 @@ export declare interface IBuilder {
     break(reason: string): void;
 }
 export declare type IBuilderConfigItem = IConfigItem & {
+    editPresentation?: ICocosConfigurationPropertySchema['editPresentation'];
+    editPresentationOptions?: ICocosConfigurationPropertySchema['editPresentationOptions'];
     experiment?: boolean;
     hidden?: boolean;
     verifyRules?: string[];
@@ -5133,6 +5187,8 @@ export declare interface ICMakeConfig {
     USE_SERVER_MODE: string;
 }
 export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -5382,6 +5438,12 @@ export declare interface IFbxSetting {
     preferLocalTimeSpan?: boolean;
     smartMaterialEnabled?: boolean;
     matchMeshNames?: boolean;
+}
+export declare interface IFilePresentation {
+    editPresentation?: 'filepath';
+    editPresentationOptions?: {
+        protocols: ('project' | 'file')[];
+    };
 }
 export declare type IFlags = Record<string, boolean | number>;
 export declare interface IGroup {
@@ -11078,6 +11140,8 @@ export declare interface ICocosConfigurationNode {
     properties: Record<string, ICocosConfigurationPropertySchema>;
 }
 export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -11126,6 +11190,12 @@ declare interface IConfigurationRegistry {
     register<T extends IBaseConfiguration_2>(moduleName: string, instance: T, registration: IConfigurationRegistration): Promise<T>;
     unregister(moduleName: string): Promise<void>;
     getMetadata(): Promise<ICocosConfigurationNode_2[]>;
+}
+export declare interface IFilePresentation {
+    editPresentation?: 'filepath';
+    editPresentationOptions?: {
+        protocols: ('project' | 'file')[];
+    };
 }
 declare interface IMigrationTarget {
     sourceScope: CocosCreatorConfigScope;
@@ -12426,6 +12496,18 @@ export declare interface AssetDBOptions_2 {
 export declare type AssetHandlerType =
 | typeof ASSET_HANDLER_TYPES[number]
 | (string & {});
+export declare interface AssetHookContext {
+    readonly projectPath: string;
+    readonly extensionId: string;
+    readonly root: string;
+    readonly phase: AssetHookName;
+    readonly database?: Readonly<{
+        name: string;
+        target: string;
+    }>;
+}
+export declare type AssetHookName = typeof assetHookNames[number];
+export declare const assetHookNames: readonly ["beforeInit", "afterInit", "beforePreStart", "afterPreStart", "beforeReady", "afterReady", "beforeStartDB", "afterStartDB", "beforeStopDB", "afterStopDB", "beforeRefresh", "afterRefresh"];
 export declare interface AssetImportApplyOptions {
     refresh?: boolean;
 }
@@ -12515,6 +12597,14 @@ export declare interface AssetInfo extends IAssetInfo {
     imported: boolean;
     invalid: boolean;
 }
+export declare interface AssetInitializationOptions {
+    discovery: 'external';
+    restoreAssetDBFromCache?: boolean;
+}
+export declare interface AssetModuleReference {
+    entry: string;
+    export: string;
+}
 export declare interface AssetMoveOptions extends AssetOperationOption {
     preflightToken?: string;
 }
@@ -12527,9 +12617,31 @@ export declare interface AssetOperationOption {
     rename?: boolean;
 }
 export declare type AssetPropertySchemaMap = Record<string, ICocosConfigurationPropertySchema>;
+export declare interface AssetRegistration {
+    extensionId: string;
+    name: string;
+    version: string;
+    root: string;
+    dependsOn?: string[];
+    handlers?: {
+        name: string;
+        extensions: string[];
+        entry: string;
+        factory: string;
+    }[];
+    mount?: {
+        path: string;
+        name?: string;
+        readonly?: boolean;
+        visible?: boolean;
+    };
+    hooks?: Partial<Record<AssetHookName, AssetModuleReference>>;
+    legacyManifest?: true;
+}
 export declare namespace Assets {
     export {
         init,
+        register,
         setFileSystemProvider,
         start,
         reconcileLocalizationRuntimeMount,
@@ -12580,6 +12692,12 @@ export declare namespace Assets {
         onAssetChanged,
         onAssetRemoved,
         onAssetDeleted,
+        AssetInitializationOptions,
+        AssetRegistration,
+        AssetHookName,
+        AssetHookContext,
+        AssetModuleReference,
+        registrationVersion,
         CreateAssetOptions,
         IAssetConfig,
         IAssetDBInfo,
@@ -13440,6 +13558,8 @@ export declare interface ICocosConfigurationNode {
     properties: Record<string, ICocosConfigurationPropertySchema>;
 }
 export declare interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -13571,6 +13691,12 @@ export declare interface IFeatureItem extends BaseItem {
     isNativeModule?: boolean;
     cmakeConfig?: string;
 }
+export declare interface IFilePresentation {
+    editPresentation?: 'filepath';
+    editPresentationOptions?: {
+        protocols: ('project' | 'file')[];
+    };
+}
 export declare type IFlags = Record<string, boolean | number>;
 export declare type IFlags_2 = Record<string, boolean | number>;
 export declare interface IGetPostConfig {
@@ -13652,7 +13778,7 @@ export declare interface ImportMap {
     imports?: Record<string, string>;
     scopes?: Record<string, Record<string, string>>;
 }
-export declare function init(): Promise<void>;
+export declare function init(options?: AssetInitializationOptions): Promise<void>;
 export declare function init_2(projectPath: string): Promise<void>;
 export declare function init_3(projectPath: string): Promise<void>;
 export declare function init_4(projectPath: string, options?: {
@@ -13974,7 +14100,7 @@ export declare interface MaterialTechniqueDump {
 }
 export declare namespace Mcp {
     export {
-        register,
+        register_2 as register,
         unregister,
         getStatus,
         McpToolCallContext,
@@ -14380,9 +14506,11 @@ export declare function readExplicitProjectFormatMode(projectPath: string): Proj
 export declare function readSaveAsReopenFailure(error: unknown): ISaveAsReopenFailure | null;
 export declare function reconcileLocalizationRuntimeMount(): Promise<void>;
 export declare function refresh(dir: string): Promise<number>;
-export declare function register(): Promise<string>;
-export declare function register_2(name: string, module: IMiddlewareContribution): Promise<void>;
+export declare function register(input: AssetRegistration): Promise<void>;
+export declare function register_2(): Promise<string>;
+export declare function register_3(name: string, module: IMiddlewareContribution): Promise<void>;
 export declare function registerToolCallFinalizer(key: string | symbol, callback: () => void | Promise<void>): void;
+export declare const registrationVersion = 1;
 export declare function reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo>;
 export declare function reload(): Promise<void>;
 export declare interface ReloadAnimationGraphOptions {
@@ -14611,7 +14739,7 @@ export declare namespace Server {
         start_2 as start,
         stop_2 as stop,
         getUrl,
-        register_2 as register,
+        register_3 as register,
         getStatus_2 as getStatus
     }
 }
@@ -15621,6 +15749,7 @@ declare interface AssetHandlerInfo {
     name: string;
     extensions: string[];
     load: () => AssetHandler | Promise<AssetHandler>;
+    strict?: boolean;
 }
 declare class AssetHandlerManager {
     static createTemplateRoot: string;
@@ -15838,6 +15967,7 @@ declare class AssetOperation extends EventEmitter {
     generateExportData(asset: Asset, options?: IExportOptions): Promise<IExportData | null>;
     outputExportData(handler: string, src: IExportData, dest: IExportData): Promise<void>;
     refreshAsset(pathOrUrlOrUUID: string): Promise<number>;
+    private _refreshAssetWithHooks;
     refreshAssetOnly(pathOrUrlOrUUID: string): Promise<number>;
     private _refreshAsset;
     private _pathToDbUrlIfInsideAssetDB;
