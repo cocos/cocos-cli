@@ -174,6 +174,32 @@ test('a CLI with a registry and no engine yet says the engine is downloaded on f
     assert.equal(report.enginePending, false);
     assert.deepEqual(report.warnings, ['No engine is installed yet. It is downloaded from https://example.invalid/engines when a project is first opened.']);
 });
+test('only an unconfigured missing engine is pending, including after clearing both pins', t => {
+    const { root, project } = fixture(t);
+    fs.unlinkSync(path.join(root, 'config.local.json'));
+    const inspect = () => diagnose(root, { projectRoot: project, defaultRegistry: 'https://example.invalid/engines' });
+    const engineSdk = { type: 'official', version: '4.0.0' };
+    write(root, 'config.json', { engineSdk });
+    const global = inspect();
+    assert.equal(global.enginePending, false);
+    assert.match(global.errors[0], /4\.0\.0/);
+
+    write(project, 'package.json', { engineSdk: { type: 'custom', version: '4.0.0', dirName: 'missing-team' } });
+    const pinned = inspect();
+    assert.equal(pinned.enginePending, false);
+    assert.match(pinned.errors[0], /missing-team/);
+    assert.deepEqual(pinned.warnings, []);
+
+    write(root, 'config.json', {});
+    write(project, 'package.json', { engineSdk: { type: 'official', version: '' } });
+    const invalid = inspect();
+    assert.equal(invalid.enginePending, false);
+    assert.match(invalid.errors[0], /engineSdk.version/);
+
+    write(project, 'package.json', { fallbackCli: { version: '0.2.0' } });
+    assert.equal(inspect().enginePending, true);
+});
+
 test('engine list treats a CLI with no default engine yet as pending, and still fails a named missing path', t => {
     const { root, engine } = fixture(t);
     const previousStore = process.env.COCOS_ENGINE_STORE;
