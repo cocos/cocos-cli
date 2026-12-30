@@ -149,6 +149,40 @@ test('CLI project edits and external engine binding writes preserve both sets of
     assert.deepEqual(fs.readdirSync(root).sort(), ['package.json', 'writer.cjs']);
 });
 
+test('a suspended writer keeps its lock until it exits, even past the old stale timeout', t => {
+    const root = fixture(t);
+    const file = write(root, 'package.json', { name: 'game' });
+    const lock = file + '.cocos-lock';
+    const { updateProjectPackage } = require('../engine-path');
+    updateProjectPackage(root, pkg => {
+        fs.utimesSync(lock, 1, 1);
+        execFileSync(process.execPath, ['-e', `
+            const { writeProjectEngineConfig } = require('./workflow/engine-path');
+            require('node:assert/strict').throws(() => writeProjectEngineConfig(process.argv[1],
+                { fallbackCli: { version: '0.2.0' } }), { code: 'ELOCKED' });
+        `, root], { cwd: cli, stdio: 'pipe' });
+        pkg.name = 'edited';
+    });
+    writeProjectEngineConfig(root, { fallbackCli: { version: '0.2.1' } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'edited', fallbackCli: { version: '0.2.1' } });
+    assert.deepEqual(fs.readdirSync(root), ['package.json']);
+});
+
+test('an interrupted write leaves the previous package intact and the next writer can recover', t => {
+    const root = fixture(t);
+    const file = write(root, 'package.json', { name: 'game' });
+    execFileSync(process.execPath, ['-e', `
+        require('./workflow/engine-path').updateProjectPackage(process.argv[1], pkg => {
+            pkg.name = 'uncommitted';
+            process.exit(0);
+        });
+    `, root], { cwd: cli });
+    assert.equal(fs.readdirSync(file + '.cocos-lock').length, 1);
+    writeProjectEngineConfig(root, { fallbackCli: { version: '0.2.1' } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'game', fallbackCli: { version: '0.2.1' } });
+    assert.deepEqual(fs.readdirSync(root), ['package.json']);
+});
+
 test('project writes reclaim an abandoned lock and retain file permissions', t => {
     const root = fixture(t);
     const file = write(root, 'package.json', { name: 'game' });
@@ -180,6 +214,26 @@ test('malformed legacy bindings cannot silently select the machine default', t =
     write(projectRoot, 'settings/cocos.config.json', { engineSdk: null });
     writeProjectEngineConfig(projectRoot, { engineSdk: { type: 'official', version: '4.0.0' } });
     assert.equal(resolveEngineSelection(root, { projectRoot }).source, 'project');
+});
+
+test('normal startup cannot overwrite unreadable settings and fall back to the global engine', t => {
+    const root = fixture(t);
+    const project = path.join(root, 'game');
+    write(project, 'package.json', { name: 'game', version: '1.0.0' });
+    writeGlobalEngineConfig({ type: 'official', version: '4.0.0' });
+    engine(root, 'store/4.0.0');
+    const broken = '{"engineSdk":{"path":"../custom"},"keep":true,}';
+    const settings = write(project, 'settings/cocos.config.json', broken);
+    sourceProcess(`
+        const assert = require('node:assert/strict');
+        const { selectProjectEngine } = require('./src/core/engine/selection');
+        (async () => {
+            for (const readOnly of [true, false]) {
+                await assert.rejects(selectProjectEngine(process.argv[1], undefined, { readOnly }), /cocos.config.json/);
+            }
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+    `, [project]);
+    assert.equal(fs.readFileSync(settings, 'utf8'), broken);
 });
 
 test('legacy relocation keeps the old pin until package.json contains a valid replacement', t => {

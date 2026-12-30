@@ -221,6 +221,71 @@ function ownerIsGone(owner) {
     return owner.pid === process.pid && owner.thread === threadId && !heldLocks.has(owner.token);
 }
 
+function lockOwner(token) {
+    return JSON.stringify({ pid: process.pid, thread: threadId, host: os.hostname(), since: Date.now(), token });
+}
+
+function removeEmptyLockSync(lock) {
+    try { fs.rmdirSync(lock); } catch (error) {
+        if (error.code !== 'ENOENT' && !LOCK_TAKEN.has(error.code)) throw error;
+    }
+}
+
+function recoverDirectoryLockSync(lock) {
+    try {
+        const names = fs.readdirSync(lock);
+        if (names.length === 1 && names[0].endsWith('.json')) {
+            const file = path.join(lock, names[0]);
+            const owner = readJson(file);
+            if (!Number.isInteger(owner?.pid) || names[0] !== `${owner.token}.json` || !ownerIsGone(owner)) return;
+            fs.unlinkSync(file);
+        }
+        removeEmptyLockSync(lock);
+    } catch (error) {
+        // Another waiter may have removed the old owner or taken the lock.
+        if (error.code !== 'ENOENT' && !LOCK_LEAVING.has(error.code)) throw error;
+    }
+}
+
+// Editor configuration writes are synchronous. A timer cannot renew their lease,
+// so use the same owner files as withDirectoryLock, even during a long pause.
+function withDirectoryLockSync(lock, action) {
+    const token = crypto.randomUUID();
+    const name = `${token}.json`;
+    const candidate = `${lock}.${token}`;
+    const deadline = Date.now() + 5000;
+    let waitBuffer;
+    let acquired = false;
+    fs.mkdirSync(candidate);
+    heldLocks.add(token);
+    try {
+        fs.writeFileSync(path.join(candidate, name), lockOwner(token));
+        while (!acquired) {
+            try {
+                fs.renameSync(candidate, lock);
+                acquired = true;
+            } catch (error) {
+                if (!LOCK_TAKEN.has(error.code)) throw error;
+                if (Date.now() >= deadline) {
+                    throw Object.assign(new Error(`Configuration locked: ${lock}`, { cause: error }), { code: 'ELOCKED' });
+                }
+                recoverDirectoryLockSync(lock);
+                waitBuffer ??= new Int32Array(new SharedArrayBuffer(4));
+                Atomics.wait(waitBuffer, 0, 0, 10);
+            }
+        }
+        return action();
+    } finally {
+        heldLocks.delete(token);
+        if (acquired) {
+            fs.rmSync(path.join(lock, name), { force: true, recursive: true, maxRetries: 5, retryDelay: 20 });
+            removeEmptyLockSync(lock);
+        } else {
+            fs.rmSync(candidate, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+        }
+    }
+}
+
 const removeCandidate = candidate => fsp.rm(candidate, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
 
 /**
@@ -239,7 +304,7 @@ async function takeLock(lock, token, leftovers, preserveEmpty) {
         throw error;
     }
     try {
-        await fsp.writeFile(path.join(candidate, `${token}.json`), JSON.stringify({ pid: process.pid, thread: threadId, host: os.hostname(), since: Date.now(), token }));
+        await fsp.writeFile(path.join(candidate, `${token}.json`), lockOwner(token));
         if (!preserveEmpty) await fsp.rename(candidate, lock);
         return true;
     } catch (error) {
@@ -425,5 +490,5 @@ async function runLocked(lock, token, leftovers, action, {
 module.exports = {
     STATE_DIR, readEngineParts, catalogDigest, partOf, resolvePartOrder, platformParts, hostKey, artifactKey,
     readManagedEngine, readInstalledPart, partIsInstalled, missingParts, readLocalConfig, engineStoreRoot, normalizeRegistry, engineRegistry, findManagedEngine,
-    readLockOwners, dropLockOwners, lockRecoveryHint, withDirectoryLock,
+    readLockOwners, dropLockOwners, lockRecoveryHint, withDirectoryLock, withDirectoryLockSync,
 };

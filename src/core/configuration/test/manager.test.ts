@@ -3,7 +3,6 @@ import { configurationRegistry } from '../script/registry';
 import { MessageType } from '../script/interface';
 import * as fse from 'fs-extra';
 import * as path from 'path';
-import { CocosMigrationManager } from '../migration';
 
 // Mock dependencies
 jest.mock('fs-extra');
@@ -314,7 +313,11 @@ describe('ConfigurationManager', () => {
             mockFse.readJSON.mockRejectedValue(new Error('Read error'));
             mockFse.ensureDir.mockResolvedValue(undefined);
             mockFse.writeJSON.mockResolvedValue(undefined);
-            await expect(manager.initialize(projectPath)).resolves.not.toThrow();
+            await expect(manager.initialize(projectPath)).rejects.toThrow('Read error');
+            expect(manager['initialized']).toBe(false);
+            expect(mockRegistry.on).not.toHaveBeenCalled();
+            expect(CocosMigrationManager.migrate).not.toHaveBeenCalled();
+            expect(mockFse.writeJSON).not.toHaveBeenCalled();
 
             // Not initialize twice
             mockFse.pathExists.mockResolvedValue(false);
@@ -507,7 +510,7 @@ describe('ConfigurationManager', () => {
 
             const onRegistryHandler = mockRegistry.on.mock.calls.find(
                 call => call[0] === MessageType.Registry
-            )?.[1] as Function;
+            )?.[1] as (instance: typeof mockInstance) => void;
 
             expect(onRegistryHandler).toBeDefined();
             await onRegistryHandler(mockInstance);
@@ -522,7 +525,7 @@ describe('ConfigurationManager', () => {
 
             const onUnRegistryHandler = mockRegistry.on.mock.calls.find(
                 call => call[0] === MessageType.UnRegistry
-            )?.[1] as Function;
+            )?.[1] as (instance: typeof mockUnregistryInstance) => void;
 
             expect(onUnRegistryHandler).toBeDefined();
             await onUnRegistryHandler(mockUnregistryInstance);
@@ -541,14 +544,14 @@ describe('ConfigurationManager', () => {
 
             const onRegistryHandler = mockRegistry.on.mock.calls.find(
                 call => call[0] === MessageType.Registry
-            )?.[1] as Function;
+            )?.[1] as (instance: typeof mockInstance) => void;
 
             expect(onRegistryHandler).toBeDefined();
             await onRegistryHandler(mockInstance);
 
             const saveHandler = mockInstance.on.mock.calls.find(
                 call => call[0] === MessageType.Save
-            )?.[1] as Function;
+            )?.[1] as (instance: typeof mockInstance, scope?: 'project' | 'local') => void;
 
             mockFse.writeJSON.mockClear();
 
@@ -795,7 +798,7 @@ describe('ConfigurationManager', () => {
 
             const errorManager = new ConfigurationManager();
             mockFse.pathExists.mockRejectedValue(new Error('File system error'));
-            await expect(errorManager.initialize(projectPath)).resolves.not.toThrow();
+            await expect(errorManager.initialize(projectPath)).rejects.toThrow('File system error');
 
             const writeErrorManager = new ConfigurationManager();
             mockFse.pathExists.mockResolvedValue(false);
@@ -843,7 +846,7 @@ describe('ConfigurationManager', () => {
             // 获取注册事件处理器
             const onRegistryHandler = mockRegistry.on.mock.calls.find(
                 call => call[0] === MessageType.Registry
-            )?.[1] as Function;
+            )?.[1] as (instance: typeof mockInstance) => void;
 
             expect(onRegistryHandler).toBeDefined();
 
@@ -862,7 +865,7 @@ describe('ConfigurationManager', () => {
             // 模拟 Save 事件触发（当配置被修改时）
             const saveHandler = mockInstance.on.mock.calls.find(
                 call => call[0] === MessageType.Save
-            )?.[1] as Function;
+            )?.[1] as (instance: typeof mockInstance, scope?: 'project' | 'local') => void;
 
             expect(saveHandler).toBeDefined();
 
@@ -909,14 +912,13 @@ describe('ConfigurationManager', () => {
             // 获取注册事件处理器
             const onRegistryHandler = mockRegistry.on.mock.calls.find(
                 call => call[0] === MessageType.Registry
-            )?.[1] as Function;
+            )?.[1] as (instance: typeof mockInstance) => void;
 
             expect(onRegistryHandler).toBeDefined();
 
             // 执行注册事件处理器应该抛出错误
             try {
                 await onRegistryHandler(mockInstance);
-                // eslint-disable-next-line no-undef
                 fail('Expected an error to be thrown');
             } catch (error) {
                 expect((error as Error).message).toContain('配置实例必须是 BaseConfiguration 类型');

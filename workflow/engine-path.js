@@ -1,7 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { engineStoreRoot, findManagedEngine, readLocalConfig, readManagedEngine } = require('./engine-parts');
+const { engineStoreRoot, findManagedEngine, readLocalConfig, readManagedEngine, withDirectoryLockSync } = require('./engine-parts');
 
 /** enginePath from config.local.json, relative to the CLI root. Undefined when it is not set. */
 function configuredEnginePath(cliRoot) {
@@ -114,29 +114,12 @@ function saveConfig(file, config) {
 // Keep the synchronous editor API. Hold the lock across the entire read/modify/rename,
 // including CLI Project.updateInfo. The critical section never waits for the event loop.
 function updateConfig(file, change, optional = false) {
-    const { lockSync } = require('proper-lockfile');
-    const deadline = Date.now() + 5000;
-    let waitBuffer;
-    let release;
-    while (!release) {
-        try {
-            release = lockSync(file, { realpath: false, lockfilePath: file + '.cocos-lock' });
-        } catch (error) {
-            // Windows may still be deleting the previous owner's lock directory.
-            const leaving = process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code);
-            if ((!leaving && error.code !== 'ELOCKED') || Date.now() >= deadline) throw error;
-            waitBuffer ??= new Int32Array(new SharedArrayBuffer(4));
-            Atomics.wait(waitBuffer, 0, 0, 10);
-        }
-    }
-    try {
+    return withDirectoryLockSync(file + '.cocos-lock', () => {
         const config = readObject(file, optional);
         change(config, file);
         saveConfig(file, config);
         return config;
-    } finally {
-        release();
-    }
+    });
 }
 
 function updateProjectPackage(projectRoot, change) {

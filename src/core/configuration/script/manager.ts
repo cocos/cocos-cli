@@ -75,6 +75,14 @@ export interface IConfigurationManager {
     getConfigPath(scope?: ConfigurationScope): Promise<string>;
 }
 
+async function readConfigurationFile(file: string): Promise<IConfiguration> {
+    const config = await fse.readJSON(file);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        throw new Error(`[Configuration] Expected a JSON object in ${file}`);
+    }
+    return config;
+}
+
 export class ConfigurationManager extends EventEmitter implements IConfigurationManager {
 
     static VERSION: string = '1.0.0';
@@ -170,14 +178,13 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
             return;
         }
 
-        configurationRegistry.on(MessageType.Registry, this.onRegistryConfigurationBind);
-        configurationRegistry.on(MessageType.UnRegistry, this.onUnRegistryConfigurationBind);
-
         this.projectPath = projectPath;
         this.configPath = path.join(projectPath, 'settings', ConfigurationManager.name);
         this.localConfigPath = path.join(projectPath, 'profiles', ConfigurationManager.name);
         const schemaPath = path.join(projectPath, ConfigurationManager.relativeSchemaPath);
         await this.load();
+        configurationRegistry.on(MessageType.Registry, this.onRegistryConfigurationBind);
+        configurationRegistry.on(MessageType.UnRegistry, this.onUnRegistryConfigurationBind);
         try {
             await fse.copy(ConfigurationManager.SchemaPathSource, schemaPath);
             // 迁移不能影响正常的配置初始化流程
@@ -442,48 +449,25 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
      * 加载项目配置（settings/ 提交层）与 local 配置（profiles/ 个人层）
      */
     private async load(): Promise<void> {
-        // project(committed): settings/cocos.config.json; legacy root config is relocated once and then removed.
-        let localConfigLoaded = false;
-        try {
-            if (await fse.pathExists(this.configPath)) {
-                this.projectConfig = await fse.readJSON(this.configPath);
-                if (this.projectConfig.version) this.version = this.projectConfig.version;
-                newConsole.debug(`[Configuration] 已加载项目配置: ${this.configPath}`);
-            } else {
-                newConsole.debug(`[Configuration] 项目配置文件不存在，将创建新文件: ${this.configPath}`);
-                await this.save();
-            }
+        // Never migrate or save defaults over an existing file that failed to load.
+        const project = await fse.pathExists(this.configPath) ? await readConfigurationFile(this.configPath) : {};
+        const local = await this.readLocalConfig();
+        this.projectConfig = project;
+        this.localConfig = local;
+        this.version = this.projectConfig.version || '0.0.0';
 
-            const legacyPath = path.join(this.projectPath, ConfigurationManager.name);
-            if (await fse.pathExists(legacyPath)) {
-                this.localConfig = await this.readLocalConfig();
-                localConfigLoaded = true;
-                await this.relocateLegacyRootConfig(legacyPath);
-            }
-        } catch (error) {
-            newConsole.error(`[Configuration] 加载项目配置失败: ${this.configPath} - ${error}`);
+        const legacyPath = path.join(this.projectPath, ConfigurationManager.name);
+        if (await fse.pathExists(legacyPath)) {
+            await this.relocateLegacyRootConfig(legacyPath);
         }
-
-        // local(personal): profiles/cocos.config.json
-        if (localConfigLoaded) {
-            return;
-        }
-        this.localConfig = await this.readLocalConfig();
     }
 
     private async readLocalConfig(): Promise<IConfiguration> {
-        try {
-            return await fse.pathExists(this.localConfigPath)
-                ? await fse.readJSON(this.localConfigPath)
-                : {};
-        } catch (error) {
-            newConsole.error(`[Configuration] 加载 local 配置失败: ${this.localConfigPath} - ${error}`);
-            return {};
-        }
+        return await fse.pathExists(this.localConfigPath) ? readConfigurationFile(this.localConfigPath) : {};
     }
 
     private async relocateLegacyRootConfig(legacyPath: string): Promise<void> {
-        const legacyConfig = await fse.readJSON(legacyPath);
+        const legacyConfig = await readConfigurationFile(legacyPath);
         const { project, local } = this.splitLegacyConfigScopes(legacyConfig);
         this.projectConfig = utils.deepMerge(project, this.projectConfig) as IConfiguration;
         this.localConfig = utils.deepMerge(local, this.localConfig) as IConfiguration;
