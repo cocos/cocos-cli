@@ -535,8 +535,9 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
                 if (!destination) {
                     continue;
                 }
-                // 被 bundle 过滤规则排除的场景不参与构建，导入失败也不拦
+                // 只检查会进入产物的场景：这次不输出的 bundle、被过滤规则排除的场景，导入失败也不拦
                 if ((assetInfo.invalid || assetInfo.imported === false)
+                    && destination.output
                     && checkAssetWithFilterConfig(assetInfo, (destination as Bundle).bundleFilterConfig)) {
                     throw new Error(i18n.t('builder.error.scene_import_failed', {
                         url: assetInfo.url,

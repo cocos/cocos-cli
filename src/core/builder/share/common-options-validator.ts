@@ -76,30 +76,29 @@ export function getSceneImportError(uuidOrUrl?: string): Error | null {
  * 配了过滤规则的 bundle 根目录。里面的场景是否参与构建要看过滤结果，
  * 交给构建时的 BundleManager 在应用过滤之后检查。
  */
-function queryFilteredBundleRoots(bundleConfigs?: IBundleOptions[]): string[] {
-    const hasFilter = (filters: unknown) => Array.isArray(filters) && filters.length > 0;
+function queryFilteredBundleRoots(): string[] {
     const roots: string[] = [];
     for (const dir of (assetManager.queryAssets({ isBundle: true }) || []) as SceneAssetLike[]) {
-        if (dir.url && hasFilter(dir.meta?.userData?.bundleFilterConfig)) {
+        const filters = dir.meta?.userData?.bundleFilterConfig;
+        if (dir.url && Array.isArray(filters) && filters.length > 0) {
             roots.push(dir.url);
-        }
-    }
-    for (const config of Array.isArray(bundleConfigs) ? bundleConfigs : []) {
-        if (config?.root && hasFilter(config.bundleFilterConfig)) {
-            roots.push(config.root);
         }
     }
     return roots;
 }
 
 function findBuildSceneImportError(scenes?: IBuildSceneItem[], bundleConfigs?: IBundleOptions[]): Error | null {
+    // bundleConfigs 决定哪些 bundle 输出、场景归到哪个 bundle，这里不重复推算，交给构建时的 BundleManager 检查
+    if (Array.isArray(bundleConfigs) && bundleConfigs.length) {
+        return null;
+    }
     let filteredRoots: string[] | undefined;
     const check = (asset: SceneAssetLike | null, fallback?: string): Error | null => {
         if (!asset || !isSceneImportFailed(asset)) {
             return null;
         }
         const url = asset.url || '';
-        filteredRoots = filteredRoots || queryFilteredBundleRoots(bundleConfigs);
+        filteredRoots = filteredRoots || queryFilteredBundleRoots();
         if (filteredRoots.some((root) => url.startsWith(root + '/'))) {
             return null;
         }

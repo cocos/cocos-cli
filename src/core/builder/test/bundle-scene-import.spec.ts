@@ -57,7 +57,7 @@ describe('bundle scene import', () => {
 
     it('ignores a broken scene that this bundle-only build does not include', async () => {
         const added: string[] = [];
-        const bundle = { root: 'db://assets/features', addRootAsset: (asset: { uuid: string }) => added.push(asset.uuid), addScript() {} };
+        const bundle = { root: 'db://assets/features', output: true, addRootAsset: (asset: { uuid: string }) => added.push(asset.uuid), addScript() {} };
         assets.push(
             scene('db://assets/features/ok.scene', 'ok'),
             scene('db://assets/unrelated.scene', 'bad', true),
@@ -75,7 +75,7 @@ describe('bundle scene import', () => {
     });
 
     it('still fails when the broken scene belongs to the bundle being built', async () => {
-        const bundle = { root: 'db://assets/features', addRootAsset() {}, addScript() {} };
+        const bundle = { root: 'db://assets/features', output: true, addRootAsset() {}, addScript() {} };
         assets.push(scene('db://assets/features/bad.scene', 'bad', true));
         const manager: any = Object.create(BundleManager.prototype);
         Object.assign(manager, {
@@ -92,7 +92,7 @@ describe('bundle scene import', () => {
         const setup = (bundleFilterConfig: unknown[]) => {
             const added: string[] = [];
             const bundle = {
-                root: 'db://assets/features', bundleFilterConfig,
+                root: 'db://assets/features', output: true, bundleFilterConfig,
                 addRootAsset: (asset: { uuid: string }) => added.push(asset.uuid), addScript() {},
             };
             assets.push(
@@ -125,6 +125,38 @@ describe('bundle scene import', () => {
         it('still fails when the filter keeps the broken scene', async () => {
             const { manager } = setup([{ range: 'exclude', type: 'asset', assets: ['ok'] }]);
             await expect(manager.initBundleRootAssets()).rejects.toThrow('db://assets/features/bad.scene');
+        });
+    });
+
+    describe('with a bundle that is not output', () => {
+        const setup = (legacyOutput: boolean) => {
+            const added: string[] = [];
+            const features = { root: 'db://assets/features', output: true, addRootAsset: (asset: { uuid: string }) => added.push(asset.uuid), addScript() {} };
+            const legacy = { root: 'db://assets/legacy', output: legacyOutput, addRootAsset() {}, addScript() {} };
+            assets.push(
+                scene('db://assets/features/ok.scene', 'ok'),
+                scene('db://assets/legacy/bad.scene', 'bad', true),
+            );
+            const manager: any = Object.create(BundleManager.prototype);
+            Object.assign(manager, {
+                options: {},
+                bundleMap: {},
+                bundles: [features, legacy],
+                cache: { addAsset() {}, scenes: [], scriptUuids: [], assetUuids: [] },
+                updateProcess() {},
+            });
+            return { manager, added };
+        };
+
+        it('ignores a broken scene in that bundle', async () => {
+            const { manager, added } = setup(false);
+            await manager.initBundleRootAssets();
+            expect(added).toEqual(['ok']);
+        });
+
+        it('still fails when that bundle is output', async () => {
+            const { manager } = setup(true);
+            await expect(manager.initBundleRootAssets()).rejects.toThrow('db://assets/legacy/bad.scene');
         });
     });
 });

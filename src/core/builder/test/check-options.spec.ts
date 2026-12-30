@@ -130,9 +130,18 @@ describe('check-options', () => {
                 await expect(checkBuildCommonOptionsByKey('scenes', listed, {} as any)).resolves.toMatchObject({ valid: true });
             });
 
-            it('leaves the check to the build when bundleConfigs has a filter', async () => {
+            it('fails validation when bundleConfigs is empty', async () => {
                 useBundle();
-                const options = { bundleConfigs: [{ root: 'db://assets/features', name: 'features', bundleFilterConfig: filter }] } as any;
+                await expect(checkBuildCommonOptionsByKey('scenes', listed, { bundleConfigs: [] } as any)).resolves.toMatchObject({ valid: false, fixedValue: null });
+            });
+
+            it.each([
+                ['has a filter', { root: 'db://assets/features', name: 'features', bundleFilterConfig: filter }],
+                ['disables output', { root: 'db://assets/features', name: 'features', output: false }],
+                ['selects another bundle', { root: 'db://assets/other', name: 'other' }],
+            ])('leaves the check to the build when bundleConfigs %s', async (_name, config) => {
+                useBundle();
+                const options = { bundleConfigs: [config] } as any;
                 await expect(checkBuildCommonOptionsByKey('scenes', listed, options)).resolves.toMatchObject({ valid: true });
                 const result = await checkBuildCommonOptionsByKey('scenes', [], options);
                 expect(result?.fixedValue).not.toBeNull();
