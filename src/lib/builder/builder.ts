@@ -28,7 +28,11 @@ export async function register(input: BuildRegistration): Promise<void> {
 
 export async function build<P extends Platform>(platform: P, options?: IBuildCommandOption): Promise<IBuildResultData> {
     const builder = await import('../../core/builder');
-    return builder.build(platform, options);
+    // API callers schedule subsequent stages separately; let plugins distinguish this entry from panel tasks.
+    return builder.build(platform, {
+        ...options,
+        isApiBuild: true,
+    });
 }
 
 export async function createBuildTask<P extends Platform>(platform: P, options?: IBuildCommandOption) {
