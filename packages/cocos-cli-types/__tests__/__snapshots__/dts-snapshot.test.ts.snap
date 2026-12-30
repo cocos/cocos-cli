@@ -54,6 +54,7 @@ import { MetaManager } from './builder';
 import { MissingAssetInfo } from './builder';
 import { ParallelQueue } from './builder';
 import { ProjectFormatMode } from './tscene';
+import { QueryAssetInfoOptions as QueryAssetInfoOptions_2 } from './assets';
 import { QueryAssetsOption as QueryAssetsOption_2 } from './assets';
 import { QueryAssetType as QueryAssetType_2 } from './assets';
 import { ReloadAnimationGraphOptions as ReloadAnimationGraphOptions_2 } from './assets';
@@ -931,8 +932,8 @@ declare class AssetManager extends EventEmitter {
     queryAssetDependencies: (uuidOrURL: string, type?: QueryAssetType_2) => Promise<string[]>;
     queryAssetUsers: (uuidOrURL: string, type?: QueryAssetType_2) => Promise<string[]>;
     queryAsset: (uuidOrURLOrPath: string) => IAsset | null;
-    queryAssetInfo: (urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo_2)[]) => IAssetInfo_2 | null;
-    queryAssetInfoByUUID: (uuid: string, dataKeys?: readonly (keyof IAssetInfo_2)[]) => IAssetInfo_2 | null;
+    queryAssetInfo: (urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo_2)[], options?: QueryAssetInfoOptions_2) => IAssetInfo_2 | null;
+    queryAssetInfoByUUID: (uuid: string, dataKeys?: readonly (keyof IAssetInfo_2)[], options?: QueryAssetInfoOptions_2) => IAssetInfo_2 | null;
     queryAssetInfos: (options?: QueryAssetsOption_2, dataKeys?: readonly (keyof IAssetInfo_2)[]) => IAssetInfo_2[];
     querySortedPlugins: (filterOptions?: FilterPluginOptions_2) => IPluginScriptInfo_2[];
     queryUUID: (urlOrPath: string) => string | null;
@@ -1137,8 +1138,8 @@ declare class AssetQueryManager {
     queryAssetDependencies(uuidOrURL: string, type?: QueryAssetType_2): Promise<string[]>;
     queryAssetUsers(uuidOrURL: string, type?: QueryAssetType_2): Promise<string[]>;
     queryAsset(uuidOrURLOrPath: string): IAsset | null;
-    queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo_2)[]): IAssetInfo_2 | null;
-    queryAssetInfoByUUID(uuid: string, dataKeys?: readonly (keyof IAssetInfo_2)[]): IAssetInfo_2 | null;
+    queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo_2)[], options?: QueryAssetInfoOptions_2): IAssetInfo_2 | null;
+    queryAssetInfoByUUID(uuid: string, dataKeys?: readonly (keyof IAssetInfo_2)[], options?: QueryAssetInfoOptions_2): IAssetInfo_2 | null;
     queryAssetInfos(options?: QueryAssetsOption_2, dataKeys?: readonly (keyof IAssetInfo_2)[]): IAssetInfo_2[];
     queryAssets(options?: QueryAssetsOption_2): IAsset[];
     querySortedPlugins(filterOptions?: FilterPluginOptions_2): IPluginScriptInfo_2[];
@@ -2075,7 +2076,10 @@ declare function queryAsset(uuid_url_path: string): Asset | VirtualAsset_2 | nul
 export declare function queryAssetConfigMap(): Promise<Record<string, IAssetConfig>>;
 export declare function queryAssetDBInfos(): Promise<Record<string, IAssetDBInfo>>;
 export declare function queryAssetDependencies(uuidOrUrl: string, type?: QueryAssetType): Promise<string[]>;
-export declare function queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: string[] | undefined): Promise<IAssetInfo | null>;
+export declare function queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: string[], options?: QueryAssetInfoOptions): Promise<IAssetInfo | null>;
+export declare interface QueryAssetInfoOptions {
+    compatibleFormat?: boolean;
+}
 export declare function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (keyof IAssetInfo)[]): Promise<IAssetInfo[]>;
 export declare function queryAssetMeta(urlOrUUIDOrPath: string): Promise<IAssetMeta<'unknown'> | null>;
 export declare interface QueryAssetsOption {
@@ -12796,6 +12800,7 @@ export declare namespace Assets {
         AnimationMaskChange,
         AssetInfo,
         IRedirectInfo,
+        QueryAssetInfoOptions,
         QueryAssetsOption,
         CreateAssetByTypeOptions,
         AssetDBOptions_2 as AssetDBOptions,
@@ -14467,7 +14472,10 @@ export declare interface QuantizeReport {
 export declare function queryAssetConfigMap(): Promise<Record<string, IAssetConfig>>;
 export declare function queryAssetDBInfos(): Promise<Record<string, IAssetDBInfo>>;
 export declare function queryAssetDependencies(uuidOrUrl: string, type?: QueryAssetType): Promise<string[]>;
-export declare function queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: string[] | undefined): Promise<IAssetInfo | null>;
+export declare function queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: string[], options?: QueryAssetInfoOptions): Promise<IAssetInfo | null>;
+export declare interface QueryAssetInfoOptions {
+    compatibleFormat?: boolean;
+}
 export declare function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (keyof IAssetInfo)[]): Promise<IAssetInfo[]>;
 export declare function queryAssetMeta(urlOrUUIDOrPath: string): Promise<IAssetMeta<'unknown'> | null>;
 export declare interface QueryAssetsOption {
@@ -15437,6 +15445,7 @@ import { PrefabCanvasHandling } from './cli';
 import { PrefabState } from './cli';
 import { PreviewPlayState } from './cli';
 import { ProjectFormatMode } from './tscene';
+import { QueryAssetInfoOptions } from './assets';
 import { QueryAssetsOption } from './assets';
 import { QueryAssetType } from './assets';
 import { readSaveAsReopenFailure as readSaveAsReopenFailure_2 } from './scene';
@@ -15811,8 +15820,8 @@ declare class AssetManager extends EventEmitter {
     queryAssetDependencies: (uuidOrURL: string, type?: QueryAssetType) => Promise<string[]>;
     queryAssetUsers: (uuidOrURL: string, type?: QueryAssetType) => Promise<string[]>;
     queryAsset: (uuidOrURLOrPath: string) => IAsset | null;
-    queryAssetInfo: (urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo)[]) => IAssetInfo | null;
-    queryAssetInfoByUUID: (uuid: string, dataKeys?: readonly (keyof IAssetInfo)[]) => IAssetInfo | null;
+    queryAssetInfo: (urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo)[], options?: QueryAssetInfoOptions) => IAssetInfo | null;
+    queryAssetInfoByUUID: (uuid: string, dataKeys?: readonly (keyof IAssetInfo)[], options?: QueryAssetInfoOptions) => IAssetInfo | null;
     queryAssetInfos: (options?: QueryAssetsOption, dataKeys?: readonly (keyof IAssetInfo)[]) => IAssetInfo[];
     querySortedPlugins: (filterOptions?: FilterPluginOptions) => IPluginScriptInfo[];
     queryUUID: (urlOrPath: string) => string | null;
@@ -16001,8 +16010,8 @@ declare class AssetQueryManager {
     queryAssetDependencies(uuidOrURL: string, type?: QueryAssetType): Promise<string[]>;
     queryAssetUsers(uuidOrURL: string, type?: QueryAssetType): Promise<string[]>;
     queryAsset(uuidOrURLOrPath: string): IAsset | null;
-    queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo)[]): IAssetInfo | null;
-    queryAssetInfoByUUID(uuid: string, dataKeys?: readonly (keyof IAssetInfo)[]): IAssetInfo | null;
+    queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo)[], options?: QueryAssetInfoOptions): IAssetInfo | null;
+    queryAssetInfoByUUID(uuid: string, dataKeys?: readonly (keyof IAssetInfo)[], options?: QueryAssetInfoOptions): IAssetInfo | null;
     queryAssetInfos(options?: QueryAssetsOption, dataKeys?: readonly (keyof IAssetInfo)[]): IAssetInfo[];
     queryAssets(options?: QueryAssetsOption): IAsset[];
     querySortedPlugins(filterOptions?: FilterPluginOptions): IPluginScriptInfo[];

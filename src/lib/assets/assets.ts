@@ -5,7 +5,7 @@ import {
     assetDBManager, assetManager, planAssetImportRemap as planImport, applyAssetImportRemap as applyImport,
 } from '../../core/assets';
 import type {
-    AssetImportRemapOptions, AssetImportPlanResult, AssetImportApplyOptions, AssetImportApplyResult,
+    AssetImportRemapOptions, AssetImportPlanResult, AssetImportApplyOptions, AssetImportApplyResult, QueryAssetInfoOptions,
 } from '../../core/assets/@types/public';
 import { isPathAllowedByProjectFormat, isTextSceneFile, resolveFreshProjectFormatMode } from '../../core/tscene/format-registry';
 import type { AnimGraphVariantDump } from '../../core/assets/animation-graph-variant';
@@ -149,13 +149,15 @@ export async function refresh(dir: string): Promise<number> {
 }
 
 /**
- * Query Asset Info // 查询资源信息
+ * Query an asset by UUID, database URL or absolute path. Set compatibleFormat
+ * to match project tree visibility while retaining the requested sub-asset.
  */
 export async function queryAssetInfo(
     urlOrUUIDOrPath: string,
-    dataKeys?: string[] | undefined
+    dataKeys?: string[],
+    options?: QueryAssetInfoOptions,
 ): Promise<IAssetInfo | null> {
-    const info = await assetManager.queryAssetInfo(urlOrUUIDOrPath, dataKeys as (keyof IAssetInfo)[] | undefined);
+    const info = await assetManager.queryAssetInfo(urlOrUUIDOrPath, dataKeys as (keyof IAssetInfo)[] | undefined, options);
     // This module is exposed through the Electron MessagePort RPC bridge. Some
     // asset-db implementations attach helper functions to otherwise plain asset
     // data; those functions cannot be structured-cloned and made Asset Preview's

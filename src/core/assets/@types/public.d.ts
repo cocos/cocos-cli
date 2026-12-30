@@ -659,6 +659,11 @@ export interface IRedirectInfo {
     uuid: string;
 }
 
+export interface QueryAssetInfoOptions {
+    /** Return null for sources excluded by the project scene format. Defaults to false for raw lookups. */
+    compatibleFormat?: boolean;
+}
+
 export interface QueryAssetsOption {
     /** Public queryAssetInfos defaults to the active sceneFormat. Pass false to include all project scenes and prefabs. */
     compatibleFormat?: boolean;
