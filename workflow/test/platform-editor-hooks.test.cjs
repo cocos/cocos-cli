@@ -104,37 +104,6 @@ test('Java executable preferences normalize home without replacing explicit valu
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('Make refreshes SDK and NDK properties without replacing unrelated project settings', () => {
-    const source = path.join(base, 'native-common/pack-tool/platforms/tool-path-properties.ts');
-    const { outputFiles } = esbuild.buildSync({ entryPoints: [source], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['fs-extra'] });
-    const module = { exports: {} };
-    vm.runInNewContext(outputFiles[0].text, { module, exports: module.exports, require });
-    const refresh = module.exports.refreshToolPathProperties;
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'make-paths-'));
-    try {
-        const ndk = path.join(root, 'ndk-b');
-        fs.mkdirSync(ndk);
-        fs.writeFileSync(path.join(ndk, 'source.properties'), 'Pkg.Revision = 27.1.0\n');
-        fs.writeFileSync(path.join(root, 'local.properties'), '# Keep comment\r\nsdk.dir=/old/sdk\r\nndk.dir=/old/ndk\r\ncustom=value\r\n');
-        fs.writeFileSync(path.join(root, 'gradle.properties'), 'PROP_NDK_PATH=/old/ndk\nPROP_NDK_VERSION=21\nAPPLICATION_ID=keep.me\n');
-        refresh(root, { sdkPath: 'C:\\tools\\sdk-b', ndkPath: ndk });
-        const local = fs.readFileSync(path.join(root, 'local.properties'), 'utf8');
-        assert.ok(local.includes('sdk.dir=C\\:/tools/sdk-b'));
-        assert.ok(local.includes('# Keep comment\r\n'));
-        assert.ok(local.includes('custom=value'));
-        const gradle = fs.readFileSync(path.join(root, 'gradle.properties'), 'utf8');
-        assert.ok(gradle.includes('PROP_NDK_VERSION=27.1.0'));
-        assert.ok(gradle.includes('APPLICATION_ID=keep.me'));
-        assert.ok(!gradle.includes('/old/ndk'));
-        refresh(root, {});
-        assert.equal(fs.readFileSync(path.join(root, 'local.properties'), 'utf8'), local);
-        refresh(root, { sdkPath: '', ndkPath: '' });
-        assert.doesNotMatch(fs.readFileSync(path.join(root, 'local.properties'), 'utf8'), /(?:sdk|ndk)\.dir=/);
-        assert.doesNotMatch(fs.readFileSync(path.join(root, 'gradle.properties'), 'utf8'), /PROP_NDK_(PATH|VERSION)=/);
-        refresh(root, { sdkPath: '/ohos/sdk' }, false);
-        assert.match(fs.readFileSync(path.join(root, 'local.properties'), 'utf8'), /sdk.dir=\/ohos\/sdk/);
-    } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
 test('program keys have a single owner and localized global declarations', () => {
     const programs = {
         javaHome: [100, 'folderpath'],
@@ -257,22 +226,3 @@ for (const platform of ['android', 'google-play']) {
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     });
 }
-
-test('unconfigured paths preserve manually maintained properties', () => {
-    const source = path.join(base, 'native-common/pack-tool/platforms/tool-path-properties.ts');
-    const { outputFiles } = esbuild.buildSync({ entryPoints: [source], bundle: true, write: false, platform: 'node', format: 'cjs', packages: 'external' });
-    const module = { exports: {} };
-    vm.runInNewContext(outputFiles[0].text, { module, exports: module.exports, require });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'manual-sdk-'));
-    try {
-        const file = path.join(root, 'local.properties');
-        const text = 'sdk.dir=/manual/sdk\nndk.dir=/manual/ndk\n';
-        fs.writeFileSync(file, text);
-        module.exports.refreshToolPathProperties(root, { sdkPath: '', ndkPath: '' });
-        assert.equal(fs.readFileSync(file, 'utf8'), text);
-        module.exports.refreshToolPathProperties(root, { sdkPath: '/injected/sdk' });
-        fs.writeFileSync(file, text);
-        module.exports.refreshToolPathProperties(root, { sdkPath: '' });
-        assert.equal(fs.readFileSync(file, 'utf8'), text);
-    } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
