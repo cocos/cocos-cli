@@ -88,7 +88,7 @@ import {
 @register('Animation')
 export class AnimationService extends BaseService<Record<string, any>> implements IAnimationService {
     private _session: IAnimationSession | null = null;
-    private readonly _animationStates = new AnimationStateRegistry(() => this._getSessionRootNode());
+    private readonly _animationStates: AnimationStateRegistry;
     private _curEditTime = 0;
     private _playState: AnimationPlayState = 'stop';
     private readonly _playback = new AnimationServicePlayback({
@@ -106,6 +106,11 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             this._broadcastStateChanged(reason, currentState);
         },
     });
+
+    constructor() {
+        super();
+        this._animationStates = new AnimationStateRegistry(() => this._getSessionRootNode());
+    }
 
     async enter(options: IAnimationEnterOptions): Promise<IAnimationStateInfo> {
         assertAnimationEditorOpened(Service.Editor.getRootNode());
@@ -695,6 +700,13 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         }
     }
 
+    /** Whether a source refresh should keep the current working clip. Engine caches refresh independently. */
+    preserveCurrentClipAssetForChange(uuid: string): boolean {
+        const session = this._session;
+        return !!session && session.clipUuid === uuid
+            && (session.missingClipSource || session.saving || this._isAnimationSessionDirty(session));
+    }
+
     onAssetAdded(uuid: string): void {
         if (this._session?.clipUuid === uuid && this._session.missingClipSource) {
             this.onAssetChanged(uuid);
@@ -818,13 +830,13 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             await this._refreshMissingClip(session);
             return;
         }
-        if (session.saving || this._isAnimationSessionDirty(session)) {
+        if (this.preserveCurrentClipAssetForChange(uuid)) {
             return;
         }
 
         const source = await loadAnimationClip(uuid);
         if (!source || this._session !== session || session.clipUuid !== uuid || session.sourceRevision !== revision
-            || session.saving || this._isAnimationSessionDirty(session)) {
+            || this.preserveCurrentClipAssetForChange(uuid)) {
             return;
         }
         const workingClip = createWorkingClip(source);

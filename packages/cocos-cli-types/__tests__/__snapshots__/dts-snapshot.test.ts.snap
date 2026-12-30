@@ -14713,6 +14713,7 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     private _curEditTime;
     private _playState;
     private readonly _playback;
+    constructor();
     enter(options: IAnimationEnterOptions): Promise<IAnimationStateInfo>;
     exit(options: IAnimationExitOptions): Promise<IAnimationStateInfo>;
     queryState(): Promise<IAnimationStateInfo>;
@@ -14730,6 +14731,7 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     changeEditClip(options: IAnimationEditClipOptions): Promise<boolean>;
     applyOperations(options: IAnimationOperationOptions): Promise<IAnimationOperationResult>;
     save(options?: IAnimationSaveOptions): Promise<boolean>;
+    preserveCurrentClipAssetForChange(uuid: string): boolean;
     onAssetAdded(uuid: string): void;
     onAssetChanged(uuid: string): void;
     private _refreshMissingClip;

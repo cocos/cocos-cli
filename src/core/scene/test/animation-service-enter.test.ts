@@ -136,6 +136,8 @@ describe('AnimationService enter', () => {
         service._broadcastClipChanged = jest.fn();
         assetManager.assets.get.mockReturnValue(importedClip);
 
+        expect(service.preserveCurrentClipAssetForChange('unrelated')).toBe(false);
+        expect(service.preserveCurrentClipAssetForChange('clip-uuid')).toBe(dirty);
         const refresh = service._refreshCurrentClipAsset('clip-uuid');
         if (mode === 'editing-during-load') {
             service._isAnimationSessionDirty.mockReturnValue(true);
@@ -915,12 +917,14 @@ describe('AnimationService enter', () => {
         service._isAnimationSessionDirty.mockReturnValue(false);
         saveAnimationServiceClipMock.mockImplementationOnce(async () => {
             component.clips[0] = component.defaultClip = imported;
+            expect(service.preserveCurrentClipAssetForChange('old')).toBe(true);
             await service._refreshCurrentClipAsset('old');
             expect(service._animationStates.get('old').clip).toBe(clip);
             return true;
         });
         await service.save();
         expect(component.defaultClip).toBe(imported);
+        expect(service.preserveCurrentClipAssetForChange('old')).toBe(false);
         assetManager.assets.get.mockReturnValue(imported);
         await service._refreshCurrentClipAsset('old');
         expect(service._animationStates.get('old').clip).not.toBe(imported);
