@@ -3,6 +3,7 @@
  */
 
 import { refresh, reimport, queryUrl, Asset, type AssetDBRefreshOptions } from '@cocos/asset-db';
+import { assertAssetOperationAllowed, runAssetHook } from '../extension-runtime';
 import { copy as fsCopy, move, remove, existsSync } from 'fs-extra';
 import { isAbsolute, basename, dirname, join, relative, extname, resolve } from 'path';
 import { lstatSync, realpathSync, statSync } from 'fs';
@@ -760,10 +761,18 @@ class AssetOperation extends EventEmitter {
      * @returns boolean
      */
     async refreshAsset(pathOrUrlOrUUID: string): Promise<number> {
+        assertAssetOperationAllowed('refresh');
         return this._runAnimationGraphExternalWrites(this._queryAnimationGraphAssetsAt(pathOrUrlOrUUID), async () => {
             // 将实际的刷新任务塞到 db 管理器的队列内等待执行
-            return await assetDBManager.addTask(this._refreshAsset.bind(this), [pathOrUrlOrUUID]);
+            return await assetDBManager.addTask(this._refreshAssetWithHooks.bind(this), [pathOrUrlOrUUID]);
         });
+    }
+
+    private async _refreshAssetWithHooks(pathOrUrlOrUUID: string): Promise<number> {
+        await runAssetHook('beforeRefresh');
+        const result = await this._refreshAsset(pathOrUrlOrUUID);
+        await runAssetHook('afterRefresh');
+        return result;
     }
 
     /**
@@ -772,6 +781,7 @@ class AssetOperation extends EventEmitter {
      * follow-up parent-directory refresh would recursively observe that work.
      */
     async refreshAssetOnly(pathOrUrlOrUUID: string): Promise<number> {
+        assertAssetOperationAllowed('refresh');
         return await assetDBManager.addTask(this._refreshAsset.bind(this), [pathOrUrlOrUUID, false]);
     }
 
