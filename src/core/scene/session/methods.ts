@@ -47,9 +47,11 @@ export const sceneSessionMethods: Record<string, readonly string[]> = {
     ],
     "Prefab": [
         "applyPrefabChanges",
+        "applyRemovedComponent",
         "createPrefabFromNode",
         "getPrefabInfo",
         "isPrefabInstance",
+        "revertRemovedComponent",
         "revertToPrefab",
         "unlinkPrefab",
         "unpackPrefabInstance"

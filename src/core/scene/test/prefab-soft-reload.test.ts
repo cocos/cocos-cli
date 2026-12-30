@@ -119,7 +119,7 @@ describe('PrefabSoftReloadScheduler', () => {
         jest.advanceTimersByTime(500);
         await flushPromises();
 
-        expect(onReload).toHaveBeenCalledTimes(1);
+        expect(onReload).toHaveBeenCalledWith('reloaded');
         expect(emitAssetReload).toHaveBeenCalledWith('prefab-a');
     });
 
@@ -271,7 +271,7 @@ describe('PrefabSoftReloadScheduler', () => {
 
         jest.advanceTimersByTime(1);
         await flushPromises();
-        expect(onReload).toHaveBeenCalledTimes(1);
+        expect(onReload).toHaveBeenCalledWith('timeout');
     });
 });
 

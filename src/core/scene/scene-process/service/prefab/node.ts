@@ -1854,7 +1854,6 @@ class NodeOperation {
         prefabInstance.mountedComponents = [];
         componentOperation.isRemovingMountedComponents = false;
 
-        componentOperation.isRevertingRemovedComponents = true;
         for (let i = 0; i < prefabInstance.removedComponents.length; i++) {
             const targetInfo = prefabInstance.removedComponents[i];
             const targetCompInAsset = Prefab._utils.getTarget(targetInfo.localID, assetTargetMap) as Component;
@@ -1870,7 +1869,6 @@ class NodeOperation {
             await componentOperation.cloneComponentToNode(compNode, targetCompInAsset);
         }
         prefabInstance.removedComponents = [];
-        componentOperation.isRevertingRemovedComponents = false;
         prefabUtils.fireChangeMsg(node);
 
         // 因为现在恢复的是私有变量，没有触发 setter，所以暂时只能 softReload 来保证效果正确

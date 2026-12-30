@@ -407,7 +407,8 @@ dirty 规则：
 | 还原到 Prefab | `PrefabService.revertToPrefab` | `prefab:revert` | `src/core/scene/scene-process/service/undo/commands/prefab-node-structure-command.ts` |
 | 解包 Prefab 实例 | `PrefabService.unpackPrefabInstance` | `prefab:unpack` | `src/core/scene/scene-process/service/undo/commands/prefab-unwrap-command.ts` |
 | 解绑 Prefab | `PrefabService.unlinkPrefab` | `prefab:unlink` | `src/core/scene/scene-process/service/undo/commands/prefab-unwrap-command.ts` |
-| 应用/还原移除组件 override | `PrefabService.applyRemovedComponent` / `PrefabService.revertRemovedComponent` | `prefab:apply-removed-component` / `prefab:revert-removed-component` | `src/core/scene/scene-process/service/undo/commands/prefab-node-structure-command.ts` |
+| 应用移除组件 override | `PrefabService.applyRemovedComponent` | `prefab:apply-removed-component` | `src/core/scene/scene-process/service/undo/commands/prefab-apply-command.ts` |
+| 还原移除组件 override | `PrefabService.revertRemovedComponent` | `prefab:revert-removed-component` | `src/core/scene/scene-process/service/undo/commands/prefab-node-structure-command.ts` |
 | UI 对齐/分布 | `UIService.alignSelection` / `UIService.distributeSelection` | `recording:snapshot` | `src/core/scene/scene-process/service/ui.ts` |
 | gizmo 拖拽 | `GizmoBase` begin/end recording | `recording:snapshot` | `src/core/scene/scene-process/service/gizmo/base/gizmo-base.ts` |
 | 多操作合并 | `Undo.beginGroup/endGroup` | `group:composite` | `src/core/scene/scene-process/service/undo/commands/composite-command.ts` |

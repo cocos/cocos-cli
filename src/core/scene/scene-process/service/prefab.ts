@@ -1,10 +1,11 @@
 import { BaseService, queryRegisteredService, register, Service, ServiceEvents } from './core';
-import { Component, instantiate, Node, Scene } from 'cc';
+import { Component, instantiate, Node, type Prefab, Scene } from 'cc';
 import { componentOperation } from './prefab/component';
-import { nodeOperation } from './prefab/node';
+import { nodeOperation, type IApplyPrefabInfo } from './prefab/node';
 import { prefabUtils } from './prefab/utils';
 import type {
     IApplyPrefabChangesParams,
+    IRemovedComponentParams,
     IChangeNodeOptions,
     ICreatePrefabFromNodeParams,
     IGetPrefabInfoParams,
@@ -17,7 +18,7 @@ import type {
     IUnlinkPrefabParams,
     IUnpackPrefabInstanceParams,
 } from '../../common';
-import { validateCreatePrefabParams, validateNodePathParams } from './prefab/validate-params';
+import { validateCreatePrefabParams, validateNodePathParams, validateRemovedComponentParams } from './prefab/validate-params';
 import { sceneUtils } from './scene/utils';
 import { Rpc } from '../rpc';
 import { PrefabUndoHelper } from './prefab/prefab-undo';
@@ -43,6 +44,10 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         getCurrentEditorSession,
     );
     private _undo = new PrefabUndoHelper();
+    // Scene soft-reloads replace the whole tree, so keep prefab apply/revert mutations exclusive.
+    private _mutating = false;
+    // A new load of the same UUID gets a fresh Prefab object. Never write from a superseded copy.
+    private readonly _staleAssets = new WeakSet<Prefab>();
     private _utils = prefabUtils;
 
     public init() { }
@@ -86,57 +91,16 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      */
     async applyPrefabChanges(params: IApplyPrefabChangesParams): Promise<boolean> {
         try {
-            await this._softReload.waitForIdle();
             validateNodePathParams(params);
-
-            const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
-            const prefabInfo = prefabUtils.getPrefab(node);
-            if (!prefabInfo) {
-                throw new Error(`该节点 '${params.nodePath}' 不是预制体`);
-            }
-
-            const before = this._undo.captureSnapshot(node);
-            const prefabAssetUuid = prefabInfo.asset?._uuid;
-            const shouldWaitForReload = !!prefabAssetUuid
-                && nodeOperation.assetToNodesMap.has(prefabAssetUuid)
-                && await Service.Editor.hasOpen();
-            const reloadWaiter = prefabAssetUuid && shouldWaitForReload
-                ? this._softReload.waitForAssetReload(prefabAssetUuid)
-                : null;
-            if (prefabAssetUuid) {
-                this._undo.preserveUndoHistoryForPrefabReload(prefabAssetUuid, getCurrentEditorSession());
-            }
-            try {
-                const applyInfo = await nodeOperation.applyPrefab(node.uuid);
-                if (!applyInfo) {
-                    reloadWaiter?.cancel();
-                    if (prefabAssetUuid) {
-                        this._undo.cancelPreserveUndoHistoryForPrefabReload(prefabAssetUuid);
-                    }
-                    return false;
+            return await this._runPrefabMutation(async () => {
+                const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
+                const prefabInfo = prefabUtils.getPrefab(node);
+                if (!prefabInfo) {
+                    throw new Error(`该节点 '${params.nodePath}' 不是预制体`);
                 }
-
-                await reloadWaiter?.promise;
-                const afterNode = this._undo.findNode(params.nodePath, node.uuid);
-                const after = this._undo.captureSnapshot(afterNode);
-                this._undo.pushApplyCommand(
-                    'prefab:apply',
-                    'Apply Prefab Changes',
-                    before,
-                    after,
-                    applyInfo.assetUuid,
-                    applyInfo.assetSource,
-                    applyInfo.oldPrefabContent,
-                    applyInfo.newPrefabContent,
-                );
-                return true;
-            } catch (error) {
-                reloadWaiter?.cancel();
-                if (prefabAssetUuid) {
-                    this._undo.cancelPreserveUndoHistoryForPrefabReload(prefabAssetUuid);
-                }
-                throw error;
-            }
+                return this._applyWithUndo(node, prefabInfo.asset, 'prefab:apply', 'Apply Prefab Changes',
+                    () => nodeOperation.applyPrefab(node.uuid));
+            });
         } catch (e) {
             console.error(`应用回预制体资源失败: 节点路径: ${params.nodePath} 错误信息:`, e);
             throw e;
@@ -148,15 +112,16 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      */
     async revertToPrefab(params: IRevertToPrefabParams): Promise<boolean> {
         try {
-            await this._softReload.waitForIdle();
             validateNodePathParams(params);
-            const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
-            const before = this._undo.captureSnapshot(node);
-            const result = await this.revertPrefab(node);
-            const afterNode = this._undo.findNode(params.nodePath, node.uuid);
-            const after = this._undo.captureSnapshot(afterNode);
-            this._undo.pushNodeStructureCommand('prefab:revert', 'Revert Prefab', before, after);
-            return result;
+            return await this._runPrefabMutation(async () => {
+                const node = EditorExtends.Node.getNodeByPathOrThrow(params.nodePath);
+                const before = this._undo.captureSnapshot(node);
+                const result = await nodeOperation.revertPrefab(node);
+                const afterNode = this._undo.findNode(params.nodePath, node.uuid);
+                const after = this._undo.captureSnapshot(afterNode);
+                this._undo.pushNodeStructureCommand('prefab:revert', 'Revert Prefab', before, after);
+                return result;
+            });
         } catch (e) {
             console.error(`重置节点到预制体原始状态失败：节点路径 ${params.nodePath} 错误信息:`, e);
             throw e;
@@ -314,7 +279,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * @param nodeUUID node
      */
     public async revertPrefab(nodeUUID: Node | string) {
-        return nodeOperation.revertPrefab(nodeUUID);
+        return this._runPrefabMutation(() => nodeOperation.revertPrefab(nodeUUID));
     }
 
     // 获取unlinkPrefab会影响到的uuid
@@ -365,7 +330,7 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
      * @param nodeUUID uuid
      */
     public async applyPrefab(nodeUUID: string) {
-        return !!(await nodeOperation.applyPrefab(nodeUUID));
+        return this._runPrefabMutation(async () => !!(await nodeOperation.applyPrefab(nodeUUID)));
     }
 
     public preserveUndoHistoryForPrefabReload(assetUuid: string, editorUuid: string | null = null): void {
@@ -401,20 +366,119 @@ export class PrefabService extends BaseService<IPrefabEvents> implements IPrefab
         componentOperation.onComponentRemovedInGeneralMode(comp, rootNode);
     }
 
-    public async revertRemovedComponent(nodeUUID: string, fileID: string) {
-        const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
-        const before = this._undo.captureSnapshot(node);
-        await componentOperation.revertRemovedComponent(nodeUUID, fileID);
-        const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
-        this._undo.pushNodeStructureCommand('prefab:revert-removed-component', 'Revert Removed Component', before, after);
+    public async revertRemovedComponent(params: IRemovedComponentParams): Promise<boolean> {
+        validateRemovedComponentParams(params);
+        return this._runPrefabMutation(async () => {
+            const target = componentOperation.resolveRemovedComponent(params);
+            if (!target) {
+                return false;
+            }
+
+            // The outer root owns the removal record even when a child owns the component.
+            const before = this._undo.captureSnapshot(target.root);
+            if (!await componentOperation.revertRemovedComponent(target)) {
+                return false;
+            }
+            const after = this._undo.captureSnapshot(target.root);
+            this._undo.pushNodeStructureCommand('prefab:revert-removed-component', 'Revert Removed Component', before, after);
+            return true;
+        });
     }
 
-    public async applyRemovedComponent(nodeUUID: string, fileID: string) {
-        const node = EditorExtends.Node.getNode(nodeUUID) as Node | null;
+    public async applyRemovedComponent(params: IRemovedComponentParams): Promise<boolean> {
+        validateRemovedComponentParams(params);
+        return this._runPrefabMutation(async () => {
+            const target = componentOperation.resolveRemovedComponent(params);
+            if (!target) {
+                return false;
+            }
+            return this._applyWithUndo(target.root, target.asset, 'prefab:apply-removed-component', 'Apply Removed Component',
+                () => componentOperation.applyRemovedComponent(target));
+        });
+    }
+
+    private async _runPrefabMutation(operation: () => Promise<boolean>): Promise<boolean> {
+        if (this._mutating) {
+            return false;
+        }
+
+        // Claim the operation before yielding, and resolve its targets only after any pending reload.
+        this._mutating = true;
+        try {
+            await this._softReload.waitForIdle();
+            return await operation();
+        } finally {
+            this._mutating = false;
+        }
+    }
+
+    private async _applyWithUndo(
+        node: Node,
+        asset: Prefab | null | undefined,
+        type: string,
+        label: string,
+        apply: () => Promise<IApplyPrefabInfo | null>,
+    ): Promise<boolean> {
+        if (!asset?._uuid || this._staleAssets.has(asset)) {
+            return false;
+        }
+        const assetUuid = asset._uuid;
+        const session = getCurrentEditorSession();
+        const uuid = node.uuid;
+        const path = EditorExtends.Node.getNodePath(node);
         const before = this._undo.captureSnapshot(node);
-        await componentOperation.applyRemovedComponent(nodeUUID, fileID);
-        const after = this._undo.captureSnapshot(EditorExtends.Node.getNode(nodeUUID) as Node | null);
-        this._undo.pushNodeStructureCommand('prefab:apply-removed-component', 'Apply Removed Component', before, after);
+        if (!before) {
+            return false;
+        }
+
+        let waiter: ReturnType<PrefabSoftReloadScheduler['waitForAssetReload']> | undefined;
+        try {
+            if (nodeOperation.assetToNodesMap.has(assetUuid) && await Service.Editor.hasOpen()) {
+                waiter = this._softReload.waitForAssetReload(assetUuid);
+            }
+            // A session switch can reject the waiter while saveAsset is still pending.
+            const reload = waiter?.promise.catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
+            this._undo.preserveUndoHistoryForPrefabReload(assetUuid, session);
+            const applyInfo = await apply();
+            if (!applyInfo) {
+                this._undo.cancelPreserveUndoHistoryForPrefabReload(assetUuid);
+                return false;
+            }
+
+            // The write has committed. Keep a snapshot even if reload disposes the old tree and fails.
+            const committed = this._undo.captureSnapshot(node);
+            const outcome = await reload;
+            if (outcome !== 'reloaded') {
+                this._staleAssets.add(asset);
+            }
+            const current = getCurrentEditorSession();
+            if (session.uuid !== current.uuid || session.generation !== current.generation) {
+                throw new Error('Prefab saved, but the editor session changed before reload completed.');
+            }
+            const after = outcome === 'reloaded'
+                ? this._undo.captureSnapshot(this._undo.findNode(path, uuid)) ?? committed
+                : committed;
+            this._undo.pushApplyCommand(
+                type,
+                label,
+                before,
+                after,
+                applyInfo.assetUuid,
+                applyInfo.assetSource,
+                applyInfo.oldPrefabContent,
+                applyInfo.newPrefabContent,
+            );
+            if (outcome instanceof Error || outcome === 'timeout') {
+                const reason = outcome === 'timeout' ? 'timed out' : outcome.message;
+                throw new Error(`Prefab saved, but reload failed (${reason}). Reload the scene before applying more changes.`);
+            }
+            return true;
+        } catch (error) {
+            this._undo.cancelPreserveUndoHistoryForPrefabReload(assetUuid);
+            throw error;
+        } finally {
+            waiter?.cancel();
+        }
     }
 
     public async onAssetChanged(uuid: string) {
