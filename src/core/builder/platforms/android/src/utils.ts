@@ -163,8 +163,8 @@ function resolveJavaPath(javaHome: string): { javaHome: string, javaPath: string
 export async function generateAndroidOptions(options: IAndroidInternalBuildOptions) {
     const android = options.packages.android;
     // Track only automatic values so later editor stages can apply current preferences.
-    const toolPaths = android as typeof android & { __resolvedProgramPaths?: Record<string, string> };
-    const automatic = { ...toolPaths.__resolvedProgramPaths };
+    const toolPaths = android as typeof android & { __detectedProgramPaths?: Record<string, string> };
+    const automatic = { ...toolPaths.__detectedProgramPaths };
     const submitted = { sdkPath: android.sdkPath, ndkPath: android.ndkPath,
         javaHome: android.javaHome, javaPath: android.javaPath };
     android.orientation = android.orientation || {
@@ -202,6 +202,6 @@ export async function generateAndroidOptions(options: IAndroidInternalBuildOptio
             delete automatic[key];
         }
     }
-    toolPaths.__resolvedProgramPaths = automatic;
+    toolPaths.__detectedProgramPaths = automatic;
     return android;
 }

@@ -12,8 +12,10 @@ export interface ProgramPaths {
 
 export interface StageOptions {
     packages?: Record<string, ProgramPaths & {
-        /** Last automatic values, persisted with build options to distinguish them from overrides. */
+        /** Last editor-injected values, distinct from CLI detection and explicit input. */
         __resolvedProgramPaths?: ProgramPaths;
+        /** CLI fallback values retained when no editor preference is selected. */
+        __detectedProgramPaths?: ProgramPaths;
     }>;
 }
 
@@ -23,8 +25,9 @@ export function createPreStageHook(platform: string) {
         const pkg = options.packages?.[platform] || {};
         const patch: ProgramPaths = {};
         const previous = pkg.__resolvedProgramPaths || {};
+        const detected = pkg.__detectedProgramPaths || {};
         const resolved: ProgramPaths = {};
-        const isExplicit = (name: keyof ProgramPaths) => !!pkg[name] && pkg[name] !== previous[name];
+        const isExplicit = (name: keyof ProgramPaths) => !!pkg[name] && pkg[name] !== previous[name] && pkg[name] !== detected[name];
         const defaults: Partial<Record<keyof ProgramPaths, string>> = {
             cmakePath: 'programManager.cMake',
         };
@@ -60,14 +63,14 @@ export function createPreStageHook(platform: string) {
                 }
                 resolved[name] = patch[name] = value;
             } else if (previous[name] !== undefined) {
-                // Clearing a preference must not revive its saved value on Make.
-                resolved[name] = patch[name] = '';
+                // Restore the CLI fallback when a previously selected preference is cleared.
+                resolved[name] = patch[name] = detected[name] ?? '';
             }
         }
 
         const javaHome = patch.javaHome ?? pkg.javaHome;
         if (!isExplicit('javaPath') && previous.javaPath !== undefined) {
-            resolved.javaPath = patch.javaPath = '';
+            resolved.javaPath = patch.javaPath = detected.javaPath ?? '';
         }
         if (javaHome && !isExplicit('javaPath')) {
             try {

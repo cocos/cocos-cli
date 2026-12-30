@@ -146,8 +146,8 @@ function resolveJavaPath(javaHome: string): { javaHome: string; javaPath: string
 export async function generateAndroidOptions(options: IGooglePlayInternalBuildOptions) {
     const googlePlay = options.packages['google-play'];
     // Track only automatic values so later editor stages can apply current preferences.
-    const toolPaths = googlePlay as typeof googlePlay & { __resolvedProgramPaths?: Record<string, string> };
-    const automatic = { ...toolPaths.__resolvedProgramPaths };
+    const toolPaths = googlePlay as typeof googlePlay & { __detectedProgramPaths?: Record<string, string> };
+    const automatic = { ...toolPaths.__detectedProgramPaths };
     const submitted = { sdkPath: googlePlay.sdkPath, ndkPath: googlePlay.ndkPath,
         javaHome: googlePlay.javaHome, javaPath: googlePlay.javaPath };
     googlePlay.orientation = googlePlay.orientation || {
@@ -189,6 +189,6 @@ export async function generateAndroidOptions(options: IGooglePlayInternalBuildOp
             delete automatic[key];
         }
     }
-    toolPaths.__resolvedProgramPaths = automatic;
+    toolPaths.__detectedProgramPaths = automatic;
     return googlePlay;
 }

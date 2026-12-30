@@ -206,22 +206,62 @@ test('CMake folder preference resolves installation and bin folders, preserving 
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-for (const platform of ['android', 'google-play']) {
-    test(`${platform}: Build detection remains overridable at Make while explicit SDK wins`, async () => {
+
+for (const platform of ['android', 'google-play', 'harmonyos-next']) {
+    test(`${platform}: Build -> Make -> Run respects explicit > preference > detection`, async () => {
         const ts = require('typescript');
-        const source = fs.readFileSync(path.join(base, platform, 'src/utils.ts'), 'utf8');
-        const exports = {};
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'detected-sdk-'));
+        const transpile = file => ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+        }).outputText;
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-precedence-'));
         try {
-            vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
-                { exports, require, process: { platform: process.platform, env: { ANDROID_HOME: dir } }, console });
+            const sdk = path.join(dir, 'sdk');
+            const ndk = path.join(dir, 'ndk');
+            fs.mkdirSync(sdk); fs.mkdirSync(ndk);
+            const generator = {};
+            vm.runInNewContext(transpile(path.join(base, platform, 'src/utils.ts')), {
+                exports: generator, require, console,
+                process: { platform: process.platform, env: {
+                    ANDROID_HOME: sdk, ANDROID_NDK_HOME: ndk,
+                    HARMONYOS_NEXT_HOME: sdk, HARMONYOS_NEXT_NDK_ROOT: ndk,
+                } },
+            });
+            let received;
+            const hooks = {};
+            vm.runInNewContext(transpile(path.join(base, 'native-common/hooks.ts')), {
+                exports: hooks, require: name => name === './pack-tool/manager' ? {
+                    make: async params => { received = params; return { paths: { nativePrjDir: '/project' }, getExecutableFile: async () => '/app' }; },
+                    run: async params => { received = params; },
+                } : name === './native-utils' ? { getCmakePath: async () => '/builtin/cmake' } : {},
+            });
             for (const explicit of [false, true]) {
-                const options = { packages: { [platform]: explicit ? { sdkPath: dir } : {} } };
-                await exports.generateAndroidOptions(options);
-                const saved = JSON.parse(JSON.stringify(options));
-                const patch = await load(platform, async key => key === 'programManager.androidSDK' ? '/preferred/sdk' : undefined)(saved);
-                assert.equal(patch?.packages[platform].sdkPath, explicit ? undefined : '/preferred/sdk');
-                assert.equal(saved.packages[platform].sdkPath, dir);
+                for (const preference of [false, true]) {
+                    const options = { platform, packages: { [platform]: explicit ? { sdkPath: sdk, ndkPath: ndk } : {} } };
+                    await (generator.generateAndroidOptions || generator.generateOptions)(options);
+                    options.cocosParams = { platformParams: { ...options.packages[platform] } };
+                    let state = JSON.parse(JSON.stringify(options));
+                    const originalParams = JSON.stringify(state.cocosParams);
+                    let selected = preference;
+                    const stage = load(platform, async key => selected && /SDK$|NDK$/.test(key)
+                        ? (key.endsWith('SDK') ? '/preferred/sdk' : '/preferred/ndk') : undefined);
+                    for (const operation of ['make', 'run', 'clear', 'run']) {
+                        if (operation === 'clear') selected = false;
+                        const patch = await stage(state);
+                        // Apply the returned per-platform patch as the host does; preserve cached Build parameters.
+                        if (patch) state.packages[platform] = { ...state.packages[platform], ...patch.packages[platform] };
+                        const expectedSdk = !explicit && selected ? '/preferred/sdk' : sdk;
+                        const expectedNdk = !explicit && selected ? '/preferred/ndk' : ndk;
+                        if (operation === 'make') {
+                            await hooks.make.call({ buildExitRes: { custom: {} } }, dir, state);
+                        } else {
+                            await hooks.run(dir, state);
+                        }
+                        assert.equal(received.platformParams.sdkPath, expectedSdk);
+                        assert.equal(received.platformParams.ndkPath, expectedNdk);
+                        assert.equal(JSON.stringify(state.cocosParams), originalParams);
+                        state = JSON.parse(JSON.stringify(state));
+                    }
+                }
             }
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     });
