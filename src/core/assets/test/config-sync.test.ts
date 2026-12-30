@@ -75,6 +75,19 @@ async function loadFreshRuntime(): Promise<IAssetConfigRuntime> {
 }
 
 describe('asset import config sync', () => {
+    it.each([false, true])('uses the host cache preference %s without writing the project config', async (restoreAssetDBFromCache) => {
+        writeProjectImportConfig({ ...createImportConfig('.creator/asset-template'), restoreAssetDBFromCache: !restoreAssetDBFromCache });
+        const saved = readJSONSync(configPath);
+        const runtime = await loadFreshRuntime();
+        await runtime.configurationManager.initialize(TestGlobalEnv.projectRoot);
+        await runtime.project.open(TestGlobalEnv.projectRoot);
+        await runtime.Engine.init(TestGlobalEnv.engineRoot);
+        await runtime.assetConfig.init({ discovery: 'external', restoreAssetDBFromCache });
+        expect(runtime.assetConfig.data.restoreAssetDBFromCache).toBe(restoreAssetDBFromCache);
+        await expect(runtime.assetConfig.getProject<boolean>('restoreAssetDBFromCache')).resolves.toBe(!restoreAssetDBFromCache);
+        expect(readJSONSync(configPath)).toEqual(saved);
+    });
+
     afterEach(async () => {
         writeJSONSync(configPath, JSON.parse(JSON.stringify(originalConfig)), { spaces: 4 });
         await remove(legacyTemplateRoot);

@@ -19,6 +19,46 @@ const env = { ORG_UPLOAD_URL: 'ftp.example.test', ORG_FTP_USER: 'user', ORG_FTP_
     COCOS_NPM_URL: 'https://cdn.example.test/platform-fixtures' };
 const digest = contents => createHash('sha256').update(contents).digest('hex');
 
+test('bounded release work preserves input order and drains outstanding writes on failure', async () => {
+    const { mapReleaseItems } = require('../utils');
+    const gate = Promise.withResolvers();
+    const started = [];
+    const output = await mapReleaseItems([0, 1, 2], 2, async index => {
+        started.push(index);
+        if (index === 0) await gate.promise;
+        if (index === 2) gate.resolve();
+        return 'file-' + index;
+    });
+    assert.deepEqual(started, [0, 1, 2]);
+    assert.deepEqual(output, ['file-0', 'file-1', 'file-2']);
+    const failure = new Error('copy failed');
+    const events = [];
+    await assert.rejects(mapReleaseItems([0, 1, 2], 2, async index => {
+        events.push(index);
+        if (index === 0) throw failure;
+        await new Promise(resolve => setImmediate(resolve));
+        events.push('closed');
+    }), error => error === failure);
+    assert.deepEqual(events, [0, 1, 'closed']);
+});
+
+test('concurrent platform failures report the first error in lock order, not the fastest response', async () => {
+    const { mapReleaseItems } = require('../utils');
+    const { StalePlatformNpmError } = require('../release-platform-npm.cjs');
+    const unavailable = new Error('HTTP 503');
+    const stale = new StalePlatformNpmError('Missing PinK entry');
+    stale.forceRebuild = true;
+    for (const slow of ['sud', 'wechat']) {
+        const finished = [];
+        await assert.rejects(mapReleaseItems(['sud', 'wechat', 'pending'], 2, async platform => {
+            if (platform === slow) await new Promise(resolve => setImmediate(resolve));
+            finished.push(platform);
+            throw platform === 'sud' ? unavailable : stale;
+        }), error => error === unavailable);
+        assert.deepEqual(finished, slow === 'sud' ? ['wechat', 'sud'] : ['sud', 'wechat']);
+    }
+});
+
 test('the CLI npm platform release verifies its exact lock and accepts a published build if the branch moves', async () => {
     const npmReleaseId = 'cli-123-2';
     const sha = 'a'.repeat(40);
@@ -125,6 +165,58 @@ test('a CDN npm platform package must carry the matching server-managed key iden
     assert.ok((await unpack(keyIdentity, keyIdentity)).files.some(file => file.path.endsWith('/loader/pink-1.cjs')));
     manifest.contributes.pinkBuilder.customView = './dist/view/build-config.js';
     await assert.rejects(unpack(keyIdentity, keyIdentity), /missing.*build-config\.js/i);
+    delete manifest.contributes.pinkBuilder.customView;
+    // Legacy packages may have dropped the runtime dependency with devDependencies.
+    manifest.contributes.builder.platform = 'oppo-mini-game';
+    const oppoIdentity = { ...keyIdentity, platformCode: 'oppo-mini-game' };
+    await assert.rejects(unpack(undefined, undefined, false), error =>
+        error instanceof require('../release-platform-npm.cjs').StalePlatformNpmError && error.forceRebuild && /v-unzip/.test(error.message));
+    await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Missing v-unzip runtime dependency/);
+    manifest.dependencies = { 'v-unzip': '^1.1.0' };
+    await assert.rejects(unpack(undefined, undefined, false), error =>
+        error instanceof require('../release-platform-npm.cjs').StalePlatformNpmError && error.forceRebuild && /Missing platform tool ZIP/.test(error.message));
+    await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Missing platform tool ZIP: .*quickgame-toolkit\.zip/);
+
+    // Signing can rewrite the ZIP and collapse duplicate entries. Check the original download.
+    const toolPath = 'tools/quickgame-toolkit.zip';
+    const JSZip = require('jszip');
+    const tool = new JSZip().file('lib/bin/index.js', 'run()', { createFolders: false });
+    const original = await tool.generateAsync({ type: 'nodebuffer' });
+    payload[toolPath] = original;
+    await fs.mkdir(join(root, 'tools'));
+    await fs.writeFile(join(root, toolPath), await tool.file('./lib/bin/index.js', 'other()').generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Duplicate ZIP entry lib\/bin\/index.js/);
+    const badHeader = Buffer.from(original);
+    badHeader[14] ^= 1; // Local CRC only. The central directory and file data still agree.
+    await fs.writeFile(join(root, toolPath), badHeader);
+    await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Local header CRC mismatch/);
+    await fs.writeFile(join(root, toolPath), original);
+
+    // Old archives may still contain a previous game's assets. Don't stage those for signing.
+    const cached = 'tools/quickgame-toolkit/old-game.zip';
+    const staged = 'dist/builder/oppo-mini-game/remote/scene.bin';
+    const siblingTool = 'tools/huawei-rpk-tools/keep.txt';
+    for (const name of [cached, staged, siblingTool]) {
+        payload[name] = 'fixture';
+        await fs.mkdir(dirname(join(root, name)), { recursive: true });
+        await fs.writeFile(join(root, name), payload[name]);
+    }
+    const partner = await unpack(oppoIdentity, oppoIdentity);
+    assert.deepEqual(partner.metadata.installPlatformDependencies, ['packages/platforms/sudv2/']);
+    assert.deepEqual(partner.files.find(file => file.path === 'packages/platforms/sudv2/' + toolPath).content, original);
+    const stagedPaths = partner.files.map(file => file.path);
+    assert.ok(!stagedPaths.includes('packages/platforms/sudv2/' + cached));
+    assert.ok(!stagedPaths.includes('packages/platforms/sudv2/' + staged));
+    assert.ok(stagedPaths.includes('packages/platforms/sudv2/' + siblingTool));
+
+    const oldGame = 'dist/builder/oppo-mini-game/remote/bundle';
+    payload[oldGame + '.ccc'] = 'old game';
+    await fs.mkdir(dirname(join(root, oldGame)), { recursive: true });
+    await fs.writeFile(join(root, oldGame + '.ccc'), 'old game');
+    await fs.writeFile(join(root, 'loader/modules.json'), JSON.stringify(['dist/config.js', oldGame + '.js']));
+    await assert.rejects(unpack(undefined, undefined, false), error =>
+        error instanceof require('../release-platform-npm.cjs').StalePlatformNpmError && error.forceRebuild && /game cache/.test(error.message));
+    await assert.rejects(unpack(oppoIdentity, oppoIdentity), /Unexpected game cache/);
 });
 
 test('the FTP origin reuses the verified archive for the same platform commit after re-encryption', async t => {
@@ -261,6 +353,27 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
     record.artifactName = record.filename;
     const fresh = await preparePlatformNpmFiles({ ...request, files: [{ path: 'dist/index.js' }], releaseLockSha256 });
     assert.deepEqual(fresh.metadata.installPlatformDependencies, [prefix]);
+
+    // Let the second platform start first on the mirror, but keep lock order in the result.
+    const parallelLock = Buffer.from(JSON.stringify({ sud: commit, wechat: commit }));
+    const parallelDigest = digest(parallelLock);
+    const second = Promise.withResolvers();
+    const parallel = await preparePlatformNpmFiles({
+        ...request, releaseLockSha256: parallelDigest, sourceFetcher: async () => Response.json([{ sha: commit }]),
+        fetcher: async url => {
+            if (url.href === platformReleaseLockUrl(env.COCOS_NPM_URL, parallelDigest).href) return new Response(parallelLock);
+            const platform = url.href.includes('/wechat/') ? 'wechat' : 'sud';
+            if (url.pathname.endsWith('/release.json')) {
+                if (platform === 'sud') await second.promise;
+                return Response.json({ ...record, platform });
+            }
+            if (platform === 'wechat') second.resolve();
+            return new Response(await fs.readFile(archive));
+        },
+    });
+    assert.deepEqual(parallel.metadata.installPlatformDependencies, [prefix, 'packages/platforms/wechat/']);
+    assert.deepEqual(parallel.files.filter(file => file.path.endsWith('/package.json')).map(file => file.path),
+        [prefix + 'package.json', 'packages/platforms/wechat/package.json']);
     assert.ok(fresh.files.some(file => file.path === prefix + 'dist/config.ccc'));
     const stale = await preparePlatformNpmFiles({ ...request, files: [...original, { path: 'packages/platforms/stale/package.json' }],
         releaseLockSha256 });

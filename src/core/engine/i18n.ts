@@ -95,7 +95,7 @@ export function localizePropertyDisplay(
         const text = dump[field];
         if (typeof text !== 'string' || !text.startsWith(referencePrefix)) continue;
         const result = resolveMixedReference(i18n, text);
-        if (result === null && field === 'tooltip') {
+        if (result == null && field === 'tooltip') {
             delete dump.tooltip;
         } else {
             dump[field] = result ?? text;

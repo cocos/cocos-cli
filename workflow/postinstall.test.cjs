@@ -163,11 +163,28 @@ test('only PR checks opt in to compiled engine reuse and supersede obsolete chec
         assert.ok(workflow.concurrency.group.startsWith(file + '-'));
         assert.match(workflow.concurrency.group, /github.event.pull_request.number/);
         assert.match(workflow.concurrency.group, /github.run_id/);
-        const gate = workflow.jobs['check-changes'] ?? workflow.jobs['check-dts'];
-        for (const condition of [gate.if, workflow.concurrency.group]) {
-            assert.ok(condition.includes("github.event.action != 'edited' || github.event.changes.title || github.event.changes.base"));
-        }
+        assert.deepEqual(workflow.on.pull_request.types, ['opened', 'synchronize', 'reopened']);
+        assert.ok(Object.hasOwn(workflow.on, 'workflow_call'));
+        for (const job of Object.values(workflow.jobs)) assert.equal(job.name, undefined);
     }
+});
+
+test('description edits leave code checks alone and title or base changes reuse both workflows', () => {
+    const read = file => yaml.load(fs.readFileSync(path.join(__dirname, '../.github/workflows', file + '.yml'), 'utf8'));
+    const edits = read('pr-edited');
+    assert.deepEqual(edits.on, { pull_request: { types: ['edited'] } });
+    assert.equal(edits.concurrency, undefined);
+    const condition = 'github.event.changes.title || github.event.changes.base';
+    assert.ok(edits['run-name'].includes(`(${condition}) && 'Recheck PR title or base change' || 'Ignore PR description edit'`));
+    const jobs = Object.values(edits.jobs);
+    assert.deepEqual(jobs.map(job => job.uses).sort(), ['check-dts', 'pr-test'].map(file => `./.github/workflows/${file}.yml`));
+    for (const job of jobs) {
+        assert.equal(job.if, condition);
+        assert.match(job.name, /^(PR Test|Check DTS) \(title or base change only\)$/);
+    }
+    const tests = read('pr-test');
+    assert.deepEqual(tests.on.issue_comment.types, ['created']);
+    assert.match(tests.jobs['check-changes'].if, /rerun pr test/);
 });
 
 test('quick compilation cache is exact, validated and never skips the CLI build', () => {

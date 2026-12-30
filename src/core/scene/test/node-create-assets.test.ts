@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const mockAsset = { name: 'Dragged asset', _uuid: 'asset-uuid' };
+const mockLoadAny = jest.fn<void, [string, (error: Error | null, asset?: object) => void]>();
 
 class MockMeshRenderer {
     mesh: object | null = null;
@@ -49,8 +50,7 @@ jest.mock('cc', () => ({
     Layers: { Enum: { UI_2D: 1 << 25 } },
     assetManager: {
         assets: { remove: jest.fn(), get: jest.fn(() => mockAsset) },
-        loadAny: (_uuid: string, callback: (error: Error | null, asset: object) => void) =>
-            callback(null, mockAsset),
+        loadAny: mockLoadAny,
     },
 }));
 jest.mock('../scene-process/service/core/decorator', () => ({ Service: {} }));
@@ -89,6 +89,11 @@ describe('asset node creation with the engine module exports', () => {
         }
     });
 
+    beforeEach(() => {
+        mockLoadAny.mockReset().mockImplementation((_, done) => done(null, mockAsset));
+        jest.mocked(instantiate).mockClear();
+    });
+
     describe('prefab format guard over host RPC', () => {
         const root = mkdtempSync(join(tmpdir(), 'node-prefab-'));
         beforeAll(() => {
@@ -102,6 +107,8 @@ describe('asset node creation with the engine module exports', () => {
             });
         });
         afterAll(() => {
+            mockRequest.mockReset();
+            assetConfig.data.root = '';
             clearProjectFormatModeCache(root);
             rmSync(root, { recursive: true, force: true });
         });
@@ -123,6 +130,43 @@ describe('asset node creation with the engine module exports', () => {
                 expect(instantiate).toHaveBeenCalledTimes(2);
             }
             expect(assetQuery.queryAsset).toHaveBeenCalledWith(info.uuid);
+        });
+    });
+
+    describe('prefab download failures', () => {
+        const info = { uuid: mockAsset._uuid, type: 'cc.Prefab', canvasRequired: true };
+        const url = 'http://127.0.0.1:9527/as/asset-uuid.json';
+        const interrupted = new Error(`download failed: ${url}, status: 0(error)`);
+
+        it('retries an interrupted local read once before instantiating the prefab', async () => {
+            mockLoadAny.mockImplementationOnce((_, done) => done(interrupted));
+            const result = await createNodeByAsset(info);
+            expect(result.node.name).toBe(mockAsset.name);
+            expect(mockLoadAny).toHaveBeenCalledTimes(2);
+            expect(instantiate).toHaveBeenCalledTimes(1);
+        });
+
+        it('propagates the second failure without creating a node', async () => {
+            const second = new Error(interrupted.message);
+            mockLoadAny.mockImplementationOnce((_, done) => done(interrupted))
+                .mockImplementationOnce((_, done) => done(second));
+            await expect(createNodeByAsset(info)).rejects.toBe(second);
+            expect(mockLoadAny).toHaveBeenCalledTimes(2);
+            expect(instantiate).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            `download failed: ${url}, status: 404(no response)`,
+            `download failed: ${url}, status: 0(abort)`,
+            `download failed: ${url}, status: 0(time out)`,
+            'download failed: https://example.com/asset.json, status: 0(error)',
+            'download failed: http://localhost.example.com/asset.json, status: 0(error)',
+            'Invalid prefab',
+        ])('does not retry %s', async message => {
+            const error = new Error(message);
+            mockLoadAny.mockImplementationOnce((_, done) => done(error));
+            await expect(createNodeByAsset(info)).rejects.toBe(error);
+            expect(mockLoadAny).toHaveBeenCalledTimes(1);
         });
     });
 

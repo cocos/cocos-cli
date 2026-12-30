@@ -5,22 +5,27 @@ const { execFileSync } = require('child_process');
 const { convertPathToPattern } = require('globby');
 const { Command } = require('commander');
 const gulp = require('gulp');
-const { runCommand, runTscCommand, zipArchive, publishArchive } = require('./utils');
+const { runCommand, runTscCommand, mapReleaseItems, npmPackConcurrency, npmUploadConcurrency,
+    resolveReleaseZipLevel, zipArchive, publishArchive } = require('./utils');
 const { materializeAssetDbWorkspace } = require('./materialize-asset-db-workspace');
-const { collectReleaseFiles, copyReleaseFile, removePrivateReleaseFiles, withTemporaryCcDeclaration, installPlatformDependencies, toolManifestPath } = require('./release-files');
+const { collectReleaseFiles, copyReleaseFile, refreshSignedToolDigests, removeForeignDependencyTools, removePrivateReleaseFiles,
+    withTemporaryCcDeclaration, installPlatformDependencies, pruneTypeScriptEditorFiles, toolManifestPath } = require('./release-files');
 const { sourceIdentity, prepareReleaseSource, verifyPinnedExternal, downloadEngineSdk, inspectReleaseEngine, verifyEnginePayload, validateReleaseEngine, prepareReleaseEngineArchive,
     publishEngineArchive, stageReleaseEngine, expectedEngineCommit, commitMismatch } = require('./release-engine-sdk');
 const { sdkArchiveUrl, enginePartsFilename } = require('./sdk-archive-url');
 const { resolveEnginePath } = require('./engine-path');
-const { hashReleaseZip, writeReleaseInfo } = require('./release-info');
+const { hashReleaseZip, writeReleaseInfo, publishNpmReceipt } = require('./release-info');
+const { mainReleaseVersion, stampReleaseVersion } = require('./release-version');
 const { prepareBuiltReleases, validateManagementEnvironment, sendRequests } = require('./upload-release-info');
 const { uploadReleaseArchives, validateFtpEnvironment, checkEngineRebuild } = require('./release-ftp');
+const { finishNpmLayout, npmLayoutName, npmRegistryUrls } = require('./npm-release-layout');
 const { buildEngineSimulator, portableCcDeclarations, validateEngineOutputs } = require('./pack-sdk');
 const { assertEnginePartsSource, planVerifiedSdkParts } = require('./pack-engine-parts');
 const { prepareReleaseFiles, usesPlatformReleaseLock } = require('./release-extension.cjs');
+const { assertQuickGameUnzip, requiredQuickGameTool } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { packReleaseCliComponents, packReleaseEngineParts, resolveNpmComponentsSource } = require('./release-cli-components');
-const { findNativeBinaries, signBinaryFile, notarizeNativeBinaries } = require('./release-macos-sign.cjs');
+const { findNativeBinaries, signBinaryFile, signArchivesAndNotarize } = require('./release-macos-sign.cjs');
 
 // Global context to share state between tasks
 const context = {
@@ -52,6 +57,7 @@ function parseArgs(cb) {
         .option('--nodejs', 'Create Node.js release package')
         .option('--electron', 'Create Electron release package')
         .option('--zip', 'Create ZIP archive')
+        .option('--zip-level <level>', 'Release ZIP compression level (0-9, defaults to 5 on Windows and 9 elsewhere)')
         .option('--npm-platforms', 'Publish platform packages for the CLI components ZIP even without --upload')
         .option('--no-npm-platforms', 'Skip the CLI components ZIP')
         .option('--engine-parts', 'Require the engine parts ZIP even for a local SDK build')
@@ -141,7 +147,8 @@ function parseArgs(cb) {
 async function getProjectVersion() {
     const packageJsonPath = path.join(context.rootDir, 'package.json');
     const packageJson = await fs.readJson(packageJsonPath);
-    context.version = packageJson.version;
+    context.mainVersion = mainReleaseVersion(context.rootDir);
+    context.version = context.mainVersion ?? packageJson.version;
     storeReleaseDirName.nodejs = '';
     storeReleaseDirName.electron = '';
     console.log(`Project Version: ${context.version}`);
@@ -204,10 +211,10 @@ function checkNpmOutput(zipFile, upload) {
     if (upload) checkReleaseOutput(zipFile.replace(/\.zip$/, '.json'));
 }
 
-async function recordNpmArchive(type, { releaseDir, zipFile }) {
+async function recordNpmArchive(type, { releaseDir, zipFile }, layoutSha256) {
     const { sha256: zipSha256 } = await hashReleaseZip(zipFile);
     await fs.writeJson(path.join(releaseDir, type + '.json'), {
-        zipFilename: path.basename(zipFile), zipSha256,
+        zipFilename: path.basename(zipFile), zipSha256, layoutSha256,
     }, { spaces: 2, flag: 'wx' });
     console.log(type === 'npm-components' ? 'CLI npm components ZIP:' : 'Engine npm parts ZIP:', zipFile);
     return { type, zipFile, zipSha256 };
@@ -434,8 +441,9 @@ async function signAndNotarizeNativeBinaries(extensionDir, config) {
         return;
     }
 
-    const binaryFiles = await findNativeBinaries(extensionDir);
-    if (binaryFiles.length === 0) {
+    const archives = [];
+    const binaryFiles = await findNativeBinaries(extensionDir, { archives });
+    if (!binaryFiles.length && !archives.length) {
         console.log('No native binaries found; skipping signing');
         return;
     }
@@ -462,10 +470,8 @@ async function signAndNotarizeNativeBinaries(extensionDir, config) {
         await signBinaryFile(binaryFile, identity, { rootDir: extensionDir });
     }
 
-    // Notarization
-    if (config.notarize) {
-        await notarizeNativeBinaries(extensionDir, binaryFiles);
-    }
+    await signArchivesAndNotarize(extensionDir, binaryFiles, archives, identity, { notarize: config.notarize });
+    await refreshSignedToolDigests(extensionDir, binaryFiles);
 }
 
 /**
@@ -500,6 +506,16 @@ async function prepareEngineArchive() {
     }
 }
 
+async function timeReleaseStep(target, label, run) {
+    const started = performance.now();
+    try {
+        return await run();
+    } finally {
+        const seconds = ((performance.now() - started) / 1000).toFixed(2);
+        console.log(`[release:${target}] ${label} ${seconds}s`);
+    }
+}
+
 async function buildRelease(config, outputs) {
     const releaseDirName = () => generateReleaseDirectoryName(config.type, context.version);
     const extensionDir = () => releaseDirectory(config.type);
@@ -523,8 +539,7 @@ async function buildRelease(config, outputs) {
     const copyFiles = async () => {
         console.log('Copying files into release directory...');
         const dir = extensionDir();
-        let copiedCount = 0;
-        for (const { path: file, content, mode } of context.allFiles) {
+        await mapReleaseItems(context.allFiles, 8, async ({ path: file, content, mode }) => {
             const srcPath = path.join(context.rootDir, file);
             const destPath = path.join(dir, file);
             await fs.ensureDir(path.dirname(destPath));
@@ -535,10 +550,10 @@ async function buildRelease(config, outputs) {
             } else {
                 await copyReleaseFile(srcPath, destPath, file);
             }
-            copiedCount++;
-        }
+        });
+        if (context.mainVersion) await stampReleaseVersion(dir, context.mainVersion);
         await fs.writeFile(path.join(dir, 'packages/cc-module/cc.d.ts'), portableCcDeclarations);
-        console.log(`Successfully copied ${copiedCount} files`);
+        console.log(`Successfully copied ${context.allFiles.length} files`);
     };
 
     const installProd = async () => {
@@ -558,6 +573,8 @@ async function buildRelease(config, outputs) {
         if (config.type === 'nodejs') {
             await runCommand('npm', ['run', 'rebuild:node-gyp'], { cwd: extensionDir() });
         }
+        await removeForeignDependencyTools(extensionDir());
+        await pruneTypeScriptEditorFiles(extensionDir());
     };
 
     const bundleEngine = async () => {
@@ -619,6 +636,9 @@ async function buildRelease(config, outputs) {
         for (const directory of context.platformManifests.keys()) {
             const root = path.join(extensionDir(), directory);
             const manifest = await fs.readJson(path.join(root, 'package.json'));
+            if (requiredQuickGameTool(manifest, path.basename(directory))) {
+                assertQuickGameUnzip(directory, file => fs.statSync(path.join(extensionDir(), file), { throwIfNoEntry: false })?.isFile());
+            }
             assertPinkBuildEntries(manifest, directory, file => fs.statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile());
         }
         if (config.zip) {
@@ -631,14 +651,14 @@ async function buildRelease(config, outputs) {
             const preserveSymlinks = process.platform !== 'win32';
             const staging = await fs.mkdtemp(path.join(context.publishDir, '.cli-zip-'));
             try {
-                const staged = await zipArchive(dir, path.join(staging, zipName), {
-                    compressionLevel: 9,
+                const staged = await timeReleaseStep(config.type, `zip (level ${context.zipLevel})`, () => zipArchive(dir, path.join(staging, zipName), {
+                    compressionLevel: context.zipLevel,
                     format: 'zip',
                     exclude: ['*.DS_Store', '*.Thumbs.db'],
                     preserveSymlinks,
                     timeout: 1800000
-                });
-                const { md5, sha256 } = await hashReleaseZip(staged);
+                }));
+                const { md5, sha256 } = await timeReleaseStep(config.type, 'hashReleaseZip', () => hashReleaseZip(staged));
                 const md5File = `${name}.txt`;
                 const stagedMd5 = path.join(staging, md5File);
                 await fs.writeFile(stagedMd5, md5, { flag: 'wx' });
@@ -666,7 +686,7 @@ async function buildRelease(config, outputs) {
 
     for (const step of [prepareDir, copyFiles, installProd, materializeWorkspaces, rebuild, bundleEngine,
         test, writeSelection, sign, setPerms, pack, writeInfo]) {
-        await step();
+        await timeReleaseStep(config.type, step.name, step);
     }
     return { type: config.type, releaseDir: extensionDir(), zipFile: zipFilePath, zipSha256, zipUrl: null };
 }
@@ -697,28 +717,16 @@ async function uploadArchives() {
     // Validate and freeze the registration payloads before the first remote write.
     context.requests = prepareBuiltReleases(targets, context.engineArchive.receipt);
     const npmArchives = [context.results.npmComponents, context.results.npmParts].filter(Boolean);
-    const receipts = [];
-    let complete = false;
-    try {
-        for (const { type, zipFile, zipSha256 } of npmArchives) {
-            const zipFilename = path.basename(zipFile);
-            const zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, type, zipFilename);
-            const file = zipFile.replace(/\.zip$/, '.json');
-            const handle = await fs.promises.open(file, 'wx', 0o600);
-            receipts.push({ file, handle, type, info: { zipFilename, zipUrl, zipSha256 } });
-        }
-        await uploadReleaseArchives(context.engineArchive, [...releases, ...npmArchives]);
-        for (const { handle, info } of receipts) {
-            await handle.writeFile(JSON.stringify(info, null, 2) + '\n');
-        }
-        complete = true;
-    } finally {
-        await Promise.all(receipts.map(async ({ handle, file }) => {
-            await handle.close();
-            if (!complete) await fs.remove(file);
-        }));
-    }
-    for (const { type, info } of receipts) {
+    const receipts = npmArchives.map(({ type, zipFile, zipSha256 }) => {
+        const zipFilename = path.basename(zipFile);
+        const zipUrl = sdkArchiveUrl(process.env.DOWNLOAD_BASE_URL, type, zipFilename);
+        const file = zipFile.replace(/\.zip$/, '.json');
+        checkReleaseOutput(file);
+        return { file, type, info: { zipFilename, zipUrl, zipSha256 } };
+    });
+    await uploadReleaseArchives(context.engineArchive, [...releases, ...npmArchives], undefined, undefined, context.results.npmLayout);
+    for (const { file, type, info } of receipts) {
+        await publishNpmReceipt(file, info);
         const label = type === 'npm-components' ? 'Uploaded npm components ZIP' : 'Uploaded engine npm parts ZIP';
         console.log(process.env.GITHUB_ACTIONS === 'true' ? label : `${label}: ${info.zipUrl}`);
     }
@@ -732,6 +740,12 @@ async function publishReleaseMetadata() {
 async function releaseTask() {
     // Both Gulp and the GitHub Action use this entry point.
     context.requests = [];
+    const hasZip = context.configs.some(config => config.zip || config.upload);
+    if (hasZip) {
+        context.zipLevel = resolveReleaseZipLevel(context.args.zipLevel ?? process.env.COCOS_RELEASE_ZIP_LEVEL);
+    } else if (context.args.zipLevel !== undefined) {
+        throw new Error('--zip-level requires a ZIP target. Pass --zip or --upload.');
+    }
     const upload = context.configs.some(config => config.upload);
     if (upload) {
         validateFtpEnvironment();
@@ -744,22 +758,27 @@ async function releaseTask() {
         const option = context.args.engineParts ? '--engine-parts' : '--npm-platforms';
         throw new Error(`${option} requires a ZIP target. Pass --zip or enable create-zip in Actions.`);
     }
+    // Keep local-only ZIPs out of every stage of an uploaded component release.
+    const eligible = context.configs.filter(config => config.zip && (!upload || config.upload));
+    const zipTarget = eligible.find(config => config.type === 'nodejs') ?? eligible.find(config => config.type === 'electron');
+    const platformSource = zipTarget
+        ? resolveNpmComponentsSource({ npmPlatforms: context.args.npmPlatforms, upload, notarize: zipTarget.notarize }) : undefined;
+    const packParts = Boolean(zipTarget) && context.args.engineParts !== false;
+    if (platformSource || packParts) {
+        npmPackConcurrency();
+        if (upload) npmUploadConcurrency();
+    }
+
     const outputs = [];
     let buildsComplete = false;
     let failure;
     try {
+        await selectPreparedEngine();
         await getProjectVersion();
-        // Keep local-only ZIPs out of every stage of an uploaded component release.
-        const eligible = context.configs.filter(config => config.zip && (!upload || config.upload));
-        const zipTarget = eligible.find(config => config.type === 'nodejs') ?? eligible.find(config => config.type === 'electron');
         const releaseDir = zipTarget && releaseDirectory(zipTarget.type);
-        const platformSource = zipTarget
-            ? resolveNpmComponentsSource({ npmPlatforms: context.args.npmPlatforms, upload, notarize: zipTarget.notarize }) : undefined;
         if (platformSource) checkNpmOutput(releaseDir + '-npm-components.zip', upload);
         else if (zipTarget) console.log('Skipping npm components ZIP; no separate platform package source was selected');
-        const packParts = Boolean(releaseDir) && context.args.engineParts !== false;
         if (packParts && context.args.publishName) checkNpmOutput(releaseDir + '-npm-parts.zip', upload);
-        await selectPreparedEngine();
         await clean();
         await updateRepos(packParts);
         // Only source-built parts consume native/external. Its checkout is ignored by the engine's Git status.
@@ -776,18 +795,30 @@ async function releaseTask() {
             validateEngineOutputs(context.partsSource, context.source.version, process.env.SKIP_SIMULATOR_BUILD === '1');
         }
         await readIgnorePatterns();
-        await prepareEngineArchive();
-        await scanProjectFiles(upload);
+        await timeReleaseStep('shared', 'prepareEngineArchive', prepareEngineArchive);
+        await timeReleaseStep('shared', 'scanProjectFiles', () => scanProjectFiles(upload));
         context.results = await buildReleaseTargets(outputs);
-        if (context.sdkParts || context.partsSource) {
-            const parts = await packReleaseEngineParts({ root: context.rootDir, source: context.partsSource, sdkParts: context.sdkParts, releaseDir, outputs });
-            context.results.npmParts = await recordNpmArchive('npm-parts', parts);
-        }
-        const components = await packReleaseCliComponents(zipTarget && context.results[zipTarget.type], {
-            platformSource, root: context.rootDir, outputs,
-        });
-        if (components) {
-            context.results.npmComponents = await recordNpmArchive('npm-components', components);
+        const hasParts = Boolean(context.sdkParts || context.partsSource);
+        if (hasParts || platformSource) {
+            const layout = await fs.promises.mkdtemp(path.join(releaseDir, '.npm-layout-'));
+            const name = npmLayoutName(path.basename(releaseDir), context.version);
+            const registryUrls = upload ? npmRegistryUrls(process.env.DOWNLOAD_BASE_URL, name, hasParts) : undefined;
+            const packs = await Promise.allSettled([
+                hasParts && timeReleaseStep('shared', 'packReleaseEngineParts', () => packReleaseEngineParts({
+                    root: context.rootDir, source: context.partsSource, sdkParts: context.sdkParts, releaseDir, outputs, layout,
+                })),
+                platformSource && timeReleaseStep('shared', 'packReleaseCliComponents', () =>
+                    packReleaseCliComponents(context.results[zipTarget.type], { platformSource, root: context.rootDir, outputs, layout, registryUrls })),
+            ]);
+            const failures = packs.filter(result => result.status === 'rejected').map(result => result.reason);
+            if (failures.length === 1) throw failures[0];
+            if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
+            const [parts, components] = packs.map(result => result.value);
+            context.results.npmLayout = await finishNpmLayout(releaseDir, layout, name);
+            const { layoutSha256 } = context.results.npmLayout;
+            if (parts) context.results.npmParts = await recordNpmArchive('npm-parts', parts, layoutSha256);
+            if (components) context.results.npmComponents = await recordNpmArchive('npm-components', components, layoutSha256);
+            console.log('Expanded npm component layout:', context.results.npmLayout.root);
         }
         if (context.engineArchive?.pendingPublish) {
             context.engineArchive.file = await publishEngineArchive(context.engineArchive, context.publishDir);

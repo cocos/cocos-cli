@@ -271,6 +271,47 @@ async function createMacZipArchive(sourceDir, outputPath, options = {}) {
     return resolvedOutputPath;
 }
 
+function npmConcurrency(variable, fallback, env = process.env) {
+    const value = env[variable]?.trim();
+    if (!value) return fallback;
+    if (!/^[1-8]$/.test(value)) throw new Error(variable + ' must be an integer from 1 to 8');
+    return Number(value);
+}
+
+const npmPackConcurrency = () => npmConcurrency('COCOS_NPM_PACK_CONCURRENCY', 4);
+const npmUploadConcurrency = (env = process.env) => npmConcurrency('COCOS_NPM_UPLOAD_CONCURRENCY', 3, env);
+
+// Preserve input order and drain in-flight writes before a failed release removes staging directories.
+async function mapReleaseItems(items, limit, action) {
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Invalid release concurrency');
+    const results = new Array(items.length);
+    let next = 0;
+    let failure;
+    async function worker() {
+        while (!failure && next < items.length) {
+            const index = next++;
+            try {
+                results[index] = await action(items[index]);
+            } catch (error) {
+                // A stale platform error can trigger a republish. Match the first failure in lock order.
+                if (!failure || index < failure.index) failure = { index, error };
+            }
+        }
+    }
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+    if (failure) throw failure.error;
+    return results;
+}
+
+// Only the final Node.js and Electron archives use this policy.
+function resolveReleaseZipLevel(value, platform = process.platform) {
+    if (value === undefined) return platform === 'win32' ? 5 : 9;
+    if (!/^[0-9]$/.test(value)) {
+        throw new Error('--zip-level or COCOS_RELEASE_ZIP_LEVEL must be an integer from 0 to 9');
+    }
+    return Number(value);
+}
+
 /**
  * Cross-platform zip helper that chooses the optimal backend
  * @param {string} sourceDir Source directory to archive
@@ -325,6 +366,8 @@ module.exports = {
     logTitle,
     hasDevelopmentEnvironment,
     readGitCommit, hasGitChanges,
+    npmPackConcurrency, npmUploadConcurrency, mapReleaseItems,
+    resolveReleaseZipLevel,
     create7ZipArchive,
     createMacZipArchive,
     zipArchive,

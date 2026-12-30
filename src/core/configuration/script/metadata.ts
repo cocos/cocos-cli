@@ -2,7 +2,14 @@ import lodash from 'lodash';
 import i18n from '../../base/i18n';
 import type { EnumItem } from '../../base/type';
 
+export interface IFilePresentation {
+    editPresentation?: 'filepath';
+    editPresentationOptions?: { protocols: ('project' | 'file')[] };
+}
+
 export interface ICocosConfigurationPropertySchema {
+    editPresentation?: IFilePresentation['editPresentation'];
+    editPresentationOptions?: IFilePresentation['editPresentationOptions'];
     type: 'string' | 'number' | 'boolean' | 'object' | 'array';
     default?: unknown;
     title?: string;
@@ -37,7 +44,7 @@ export type ICocosConfigurationMetadataValue = ICocosConfigurationNode[] | Promi
 export type ICocosConfigurationMetadataProvider = () => ICocosConfigurationMetadataValue;
 export type ICocosConfigurationMetadataRegistration = ICocosConfigurationNode[] | ICocosConfigurationMetadataProvider;
 
-export interface IConfigurationItemBase {
+export interface IConfigurationItemBase extends IFilePresentation {
     label?: string;
     description?: string;
     default?: unknown;
@@ -377,6 +384,10 @@ function convertConfigItemSchema(
     case 'string':
         return {
             type: 'string',
+            ...(item.editPresentation && {
+                editPresentation: item.editPresentation,
+                editPresentationOptions: item.editPresentationOptions,
+            }),
             default: item.default,
             title,
             description,

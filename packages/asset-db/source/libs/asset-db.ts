@@ -250,7 +250,20 @@ export class AssetDB extends EventEmitter {
 
         // 启动数据库内置的各个管理器管理器
         this.taskManager = new ParallelQueue(async (asset) => {
-            const importer = await this.importerManager.find(asset);
+            let importer: Awaited<ReturnType<ImporterManager['find']>>;
+            try {
+                importer = await this.importerManager.find(asset);
+            } catch (error) {
+                // Lazy factories can fail before the import task's own error handling.
+                // Complete the asset so waitInit callers do not wait indefinitely.
+                asset.importError = error;
+                asset.invalid = true;
+                asset.imported = false;
+                asset.action = AssetActionEnum.none;
+                asset.init = true;
+                this.console.error(error);
+                return false;
+            }
             if (
                 !importer ||
                 // 删除的时候很可能文件不存在，所以 importer 有一定概率是 *，这时候和原有的导入器肯定不匹配，所以不需要处理删除
@@ -603,35 +616,41 @@ export class AssetDB extends EventEmitter {
         }
         // 需要先锁定，因为如果开始导入，init 还是 false，但资源已经被锁定，所以等待资源锁定状态结束，再开始导入
         await this.lock();
-
-        // 强制重新触发查找 importer 的动作
-        if (asset instanceof Asset) {
-            this.metaManager.read(asset.source + '.meta');
-            const oldImporter = asset.meta.importer;
-            asset.meta.importer = '*';
-            const importer = await this.importerManager.find(asset);
-            if (!importer) {
-                throw new Error(`Unable to import data, no suitable importer was found.\n  path: ${asset.source}\n  uuid: ${asset.uuid}`);
-            } else if (oldImporter === importer.name) {
-                asset.meta.importer = importer.name;
-            }
-        }
         try {
-            if (!asset.init) {
-                this.unlock();
-                return null;
+            // 强制重新触发查找 importer 的动作
+            if (asset instanceof Asset) {
+                this.metaManager.read(asset.source + '.meta');
+                const oldImporter = asset.meta.importer;
+                asset.meta.importer = '*';
+                try {
+                    const importer = await this.importerManager.find(asset);
+                    if (!importer) {
+                        throw new Error(`Unable to import data, no suitable importer was found.\n  path: ${asset.source}\n  uuid: ${asset.uuid}`);
+                    } else if (oldImporter === importer.name) {
+                        asset.meta.importer = importer.name;
+                    }
+                } catch (error) {
+                    asset.meta.importer = oldImporter;
+                    throw error;
+                }
             }
-            asset.init = false;
-            asset.action = AssetActionEnum.change;
-            asset.task = this.taskManager.addTask(asset);
-        } catch (error: any) {
-            if (this.flag.starting) {
-                this.console.error(error);
-            } else {
-                throw new Error(error);
+            try {
+                if (!asset.init) {
+                    return null;
+                }
+                asset.init = false;
+                asset.action = AssetActionEnum.change;
+                asset.task = this.taskManager.addTask(asset);
+            } catch (error: any) {
+                if (this.flag.starting) {
+                    this.console.error(error);
+                } else {
+                    throw error;
+                }
             }
+        } finally {
+            this.unlock();
         }
-        this.unlock();
         await this.taskManager.waitQueue();
         return asset;
     }
