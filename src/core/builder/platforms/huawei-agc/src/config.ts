@@ -12,6 +12,8 @@ const config: IPlatformBuildPluginConfig = {
     options: {
         ...(androidConfig.options || {}),
         serviceConfigPath: {
+            editPresentation: 'filepath',
+            editPresentationOptions: { protocols: ['project', 'file'] },
             label: 'i18n:huawei-agc.options.service_config_path',
             type: 'string',
             default: '',

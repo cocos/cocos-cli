@@ -3,7 +3,8 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { execFileSync } = require('node:child_process');
+const childProcess = require('node:child_process');
+const { filterArchiveAdb, generateToolArchive } = require('./host-tools');
 
 const MACHO_BE_MAGICS = new Set([
     0xfeedface, // MH_MAGIC (32-bit big-endian)
@@ -163,7 +164,7 @@ function sortSigningTargets(targets) {
  * macOS bundles (.framework / .app) that require code signing, ordered
  * deepest-first as required by Apple codesign.
  */
-async function findNativeBinaries(extensionDir) {
+async function findNativeBinaries(extensionDir, { archives, platformsDir = path.join(extensionDir, 'packages/platforms') } = {}) {
     const resolvedRoot = path.resolve(extensionDir);
     try {
         const rootStat = await fs.stat(resolvedRoot);
@@ -201,6 +202,10 @@ async function findNativeBinaries(extensionDir) {
                     }
                 }
             } else if (entry.isFile()) {
+                if (archives && /\.zip$/i.test(entry.name)) {
+                    const relative = path.relative(platformsDir, fullPath).split(path.sep).join('/');
+                    if (/^(?!\.\.\/)[^/]+\/tools\//.test(relative)) archives.push(fullPath);
+                }
                 if (await isMachOBinary(fullPath)) {
                     targets.push(fullPath);
                     foundInside = true;
@@ -240,7 +245,7 @@ function defaultSleep(ms) {
 async function signBinaryFile(filePath, identity, options = {}) {
     const maxAttempts = options.maxAttempts ?? DEFAULT_SIGN_MAX_ATTEMPTS;
     const retryDelayMs = options.retryDelayMs ?? DEFAULT_SIGN_RETRY_DELAY_MS;
-    const execFile = options.execFileSync ?? execFileSync;
+    const execFile = options.execFileSync ?? childProcess.execFileSync;
     const sleep = options.sleep ?? defaultSleep;
     const label = options.rootDir ? path.relative(options.rootDir, filePath) : path.basename(filePath);
     const args = ['--force', '--timestamp', '--options', 'runtime', '--sign', identity, filePath];
@@ -262,6 +267,77 @@ async function signBinaryFile(filePath, identity, options = {}) {
             console.error(`Failed to sign ${label}:`, detail);
             throw error;
         }
+    }
+}
+
+function hasDeveloperSignature(file) {
+    const verification = childProcess.spawnSync('codesign', ['--verify', '--strict', file]);
+    if (verification.status !== 0) return false;
+    const details = childProcess.spawnSync('codesign', ['--display', '--verbose=4', file], { encoding: 'utf8' });
+    return details.status === 0 && /^Authority=Developer ID Application:/m.test(details.stderr);
+}
+
+async function signPlatformBinaries(plugin, binaries, identity) {
+    for (const file of binaries) {
+        // Keep a vendor's valid signature on bundled tools. Always sign the Node loaders here.
+        if (path.extname(file) !== '.node' && hasDeveloperSignature(file)) continue;
+        await signBinaryFile(file, identity, { rootDir: plugin });
+        if (!hasDeveloperSignature(file)) {
+            throw new Error('Expected a valid Developer ID Application signature on ' + path.relative(plugin, file));
+        }
+    }
+}
+
+// Only the staged tool ZIP is modified. Never extract a ZIP path to disk.
+// Give each binary its own directory so names cannot collide across partners.
+async function signToolArchive(file, workspace, signed, identity) {
+    const zip = await require('jszip').loadAsync(await fs.readFile(file));
+    // Raw npm plugins may still contain other hosts and AppleDouble metadata.
+    filterArchiveAdb(zip, file, 'darwin');
+    let modified = false;
+    for (const entry of Object.values(zip.files)) {
+        if (entry.dir || /\.class$/i.test(entry.name)) continue;
+        const bytes = await entry.async('nodebuffer');
+        const magic = bytes.length >= 4 && bytes.readUInt32BE(0);
+        const fat = [FAT_MAGIC, FAT_CIGAM, FAT_MAGIC_64, FAT_CIGAM_64].includes(magic);
+        const adb = /(?:^|\/)node_modules\/adb-driver\/bin\/mac\/adb$/.test(entry.name);
+        if (!adb && !fat && !isSignableSingleMachOHeader(bytes)) continue;
+
+        const directory = await fs.mkdtemp(path.join(workspace, 'tool-'));
+        const target = path.join(directory, path.posix.basename(entry.name).replace(/[^a-zA-Z0-9_.-]/g, '_'));
+        await fs.writeFile(target, bytes, { mode: 0o755, flag: 'wx' });
+        if (!await isMachOBinary(target)) {
+            if (adb) throw new Error('Invalid macOS adb in ' + file);
+            continue;
+        }
+        console.log('Checking archived binary: ' + path.basename(file) + ' / ' + entry.name);
+        await signPlatformBinaries(workspace, [target], identity);
+        zip.file(entry.name, await fs.readFile(target), {
+            date: entry.date, comment: entry.comment, unixPermissions: 0o100755, createFolders: false,
+        });
+        signed.push(target);
+        modified = true;
+    }
+    if (modified) await fs.writeFile(file, await generateToolArchive(zip, file));
+}
+
+// Submit the very same signed files with the loose binaries in one request.
+// The temporary copies must be gone before the release directory is packaged.
+async function signArchivesAndNotarize(root, binaries, archives, identity, { notarize, required = false }) {
+    const workspace = archives.length ? await fs.mkdtemp(path.join(root, 'platform-tools-')) : undefined;
+    const signed = [];
+    try {
+        for (const archive of archives) {
+            try {
+                await signToolArchive(archive, workspace, signed, identity);
+            } catch (error) {
+                throw new Error('Failed to sign ' + path.relative(root, archive) + ': ' + error.message, { cause: error });
+            }
+        }
+        const targets = [...binaries, ...signed];
+        if (notarize && targets.length) await notarizeNativeBinaries(root, targets, { required });
+    } finally {
+        if (workspace) await fs.rm(workspace, { recursive: true, force: true });
     }
 }
 
@@ -297,7 +373,6 @@ async function notarizeNativeBinaries(extensionDir, binaryFiles, { required = fa
         return;
     }
     const { APPLE_ID: appleId, APPLE_PASSWORD: appPassword, APPLE_TEAM_ID: teamId } = process.env;
-    const { spawnSync } = require('node:child_process');
     const { create7ZipArchive } = require('./utils');
     console.log('Starting notarization for native binaries...');
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'cocos-notarize-'));
@@ -323,7 +398,7 @@ async function notarizeNativeBinaries(extensionDir, binaryFiles, { required = fa
 
         console.log('Submitting notarization request...');
         // Never include the password-bearing command line in an exception or CI log.
-        const result = spawnSync('xcrun', ['notarytool', 'submit', tempZipPath, '--apple-id', appleId,
+        const result = childProcess.spawnSync('xcrun', ['notarytool', 'submit', tempZipPath, '--apple-id', appleId,
             '--password', appPassword, '--team-id', teamId, '--wait', '--output-format', 'json'],
         { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', timeout: 6000000 });
         if (result.status !== 0) throw new Error('notarytool failed: ' + (result.error?.code ?? result.signal ?? result.status));
@@ -345,6 +420,8 @@ module.exports = {
     isMachOBinary,
     findNativeBinaries,
     signBinaryFile,
+    signPlatformBinaries,
+    signArchivesAndNotarize,
     isRetryableCodesignError,
     selectNotarizationTargets,
     sortSigningTargets,

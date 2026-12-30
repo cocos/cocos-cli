@@ -163,7 +163,98 @@ test('a CLI with a registry and no engine yet says the engine is downloaded on f
     write(root, 'config.local.json', { enginePath: './custom engine', engineRegistry: 'https://example.invalid/engines' });
     report = diagnose(root);
     assert.equal(report.ok, false);
+    assert.equal(report.enginePending, false);
     assert.deepEqual(report.warnings, ['No engine is installed yet. It is downloaded from https://example.invalid/engines when a project is first opened.']);
+});
+test('engine list treats a CLI with no default engine yet as pending, and still fails a named missing path', t => {
+    const { root, engine } = fixture(t);
+    const previousStore = process.env.COCOS_ENGINE_STORE;
+    const previousRegistry = process.env.COCOS_ENGINE_REGISTRY;
+    t.after(() => {
+        if (previousStore === undefined) delete process.env.COCOS_ENGINE_STORE; else process.env.COCOS_ENGINE_STORE = previousStore;
+        if (previousRegistry === undefined) delete process.env.COCOS_ENGINE_REGISTRY; else process.env.COCOS_ENGINE_REGISTRY = previousRegistry;
+    });
+    delete process.env.COCOS_ENGINE_REGISTRY;
+    const store = fs.mkdtempSync(path.join(os.tmpdir(), 'engine store '));
+    process.env.COCOS_ENGINE_STORE = store;
+    t.after(() => fs.rmSync(store, { recursive: true, force: true }));
+    fs.rmSync(engine, { recursive: true });
+    fs.unlinkSync(path.join(root, 'config.local.json'));
+    fs.writeFileSync(path.join(root, 'engine-parts.json'), fs.readFileSync(path.join(cli, 'engine-parts.json')));
+    write(root, 'config.local.json', { engineRegistry: 'https://example.invalid/engines' });
+
+    const pending = diagnose(root);
+    assert.equal(pending.ok, false);
+    assert.equal(pending.engine, null);
+    assert.equal(pending.enginePending, true);
+    assert.match(pending.errors[0], /Cannot use Engine SDK/);
+    assert.deepEqual(pending.warnings, ['No engine is installed yet. It is downloaded from https://example.invalid/engines when a project is first opened.']);
+    assert.equal(fs.existsSync(process.env.COCOS_ENGINE_STORE) && fs.readdirSync(process.env.COCOS_ENGINE_STORE).length, 0);
+
+    const missing = diagnose(root, { explicitPath: path.join(root, 'missing-engine') });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.enginePending, false);
+    assert.match(missing.errors[0], /Cannot use Engine SDK/);
+
+    const project = path.join(root, 'game');
+    write(project, 'settings/cocos.config.json', { engineSdk: { version: '4.0.0-beta.5' } });
+    const pinned = diagnose(root, { projectRoot: project });
+    assert.equal(pinned.ok, false);
+    assert.equal(pinned.enginePending, false);
+    for (const version of ['', null, false, 0]) {
+        write(project, 'settings/cocos.config.json', { engineSdk: { version } });
+        const invalid = diagnose(root, { projectRoot: project });
+        assert.equal(invalid.enginePending, false, String(version));
+        assert.equal(invalid.ok, false, String(version));
+    }
+
+    const invoke = (cwd, args, env = process.env) => spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e',
+        "require('./src/core/base/sentry').initSentry = () => {}; process.argv = [process.execPath, 'cocos', ...process.argv.slice(1)]; require('./src/cli');", '--', ...args],
+    { cwd, encoding: 'utf8', timeout: 45000, env });
+    const named = invoke(cli, ['engine', 'list', '--json', '--engine-path', path.join(engine, 'missing')]);
+    assert.equal(named.status, 1, named.stderr);
+    const namedReport = JSON.parse(named.stdout);
+    assert.equal(namedReport.engine, null);
+    assert.equal(namedReport.enginePending, false);
+    assert.match(namedReport.errors[0], /Cannot use Engine SDK/);
+
+    // The checkout itself keeps a bundled engine, so the pending command is checked on a copy with no engine directory.
+    const isolated = fs.mkdtempSync(path.join(os.tmpdir(), 'engine list pending '));
+    t.after(() => fs.rmSync(isolated, { recursive: true, force: true }));
+    fs.cpSync(path.join(cli, 'src'), path.join(isolated, 'src'), { recursive: true });
+    fs.cpSync(path.join(cli, 'workflow'), path.join(isolated, 'workflow'), { recursive: true });
+    for (const file of ['package.json', 'tsconfig.json', 'engine-compatibility.json', 'engine-parts.json', 'repo.json']) {
+        fs.copyFileSync(path.join(cli, file), path.join(isolated, file));
+    }
+    fs.symlinkSync(path.join(cli, 'node_modules'), path.join(isolated, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    const pendingEnv = { ...process.env, COCOS_ENGINE_STORE: process.env.COCOS_ENGINE_STORE, COCOS_ENGINE_REGISTRY: 'https://example.invalid/engines' };
+    const pendingList = invoke(isolated, ['engine', 'list', '--json'], pendingEnv);
+    assert.equal(pendingList.status, 0, pendingList.stderr);
+    const pendingReport = JSON.parse(pendingList.stdout);
+    assert.equal(pendingReport.engine, null);
+    assert.equal(pendingReport.enginePending, true);
+    assert.deepEqual(pendingReport.errors, []);
+    const pendingDoctor = invoke(isolated, ['doctor', '--json'], pendingEnv);
+    assert.equal(pendingDoctor.status, 1, pendingDoctor.stderr);
+    assert.equal(JSON.parse(pendingDoctor.stdout).ok, false);
+    const noRegistryEnv = { ...process.env, COCOS_ENGINE_STORE: process.env.COCOS_ENGINE_STORE };
+    delete noRegistryEnv.COCOS_ENGINE_REGISTRY;
+    const noRegistryList = invoke(isolated, ['engine', 'list', '--json'], noRegistryEnv);
+    assert.equal(noRegistryList.status, 1, noRegistryList.stderr);
+    const noRegistryReport = JSON.parse(noRegistryList.stdout);
+    assert.equal(noRegistryReport.engine, null);
+    assert.equal(noRegistryReport.enginePending, true);
+    assert.match(noRegistryReport.errors[0], /Cannot use Engine SDK/);
+    const isolatedMissing = invoke(isolated, ['engine', 'list', '--json', '--engine-path', path.join(isolated, 'missing-engine')],
+        pendingEnv);
+    assert.equal(isolatedMissing.status, 1, isolatedMissing.stderr);
+    assert.equal(JSON.parse(isolatedMissing.stdout).enginePending, false);
+    const invalidProject = path.join(isolated, 'invalid-game');
+    write(invalidProject, 'settings/cocos.config.json', { engineSdk: { version: '' } });
+    const invalidList = invoke(isolated, ['engine', 'list', '--json', '--project', invalidProject], pendingEnv);
+    assert.equal(invalidList.status, 1, invalidList.stderr);
+    assert.equal(JSON.parse(invalidList.stdout).enginePending, false);
+    assert.equal(fs.readdirSync(process.env.COCOS_ENGINE_STORE).length, 0);
 });
 test('a failed inspection of the engine parts is reported, not taken for a complete engine', t => {
     const { root, engine } = fixture(t);
