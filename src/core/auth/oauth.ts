@@ -24,8 +24,9 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  * A labelled login host exchanges the token on the matching CLI host. COCOS_AUTH_URL may name the
  * login page, its /oauth prefix or the interface prefix. COCOS_TOKEN_URL overrides the token host.
  *
- * A service that publishes its metadata (RFC 8414) is taken at its word instead of the paths below: its
- * endpoints and its issuer, which the callback is then checked against (RFC 9207).
+ * Endpoint priority: an explicit setting wins, then the paths of a configured SUD login host, then
+ * the service metadata (RFC 8414), then the generic defaults. Metadata still names the issuer the
+ * callback is checked against (RFC 9207).
  */
 export const OAUTH_CLIENT_ID = 'cocos-cli';
 
@@ -165,8 +166,15 @@ export interface AuthEndpoints {
 }
 
 /**
- * The endpoints of the service the environment names: from its metadata when it publishes one, otherwise
- * the configured paths. COCOS_TOKEN_URL, when set, decides the token endpoint either way.
+ * The endpoints of the service the environment names.
+ *
+ * Priority, highest first:
+ * 1. Explicit settings: COCOS_AUTH_URL names the login host, COCOS_TOKEN_URL names the token host.
+ * 2. The documented paths of that configured SUD login host, including the browser page.
+ * 3. The service metadata, when the host is not a SUD login deployment.
+ * 4. The generic `/authorize` and `/token` paths.
+ *
+ * Metadata is still read when present: its issuer is the one the callback is checked against.
  */
 export async function resolveEndpoints(
     env: NodeJS.ProcessEnv = process.env,
@@ -177,24 +185,30 @@ export async function resolveEndpoints(
     const configured = resolveIssuer(env);
     const issuer = sudDeploymentIssuer(configured);
     const tokenBase = resolveTokenUrl(env);
-    const tokenEndpoint = `${tokenBase}${OAUTH_PATHS.token}`;
+    const configuredTokenEndpoint = `${tokenBase}${OAUTH_PATHS.token}`;
     const metadata = await discoverMetadata(issuer, fetchImpl, timeoutMs);
+    const sud = sudOauthBases(configured);
+    // A configured SUD login host already names the browser page. Metadata must not send the
+    // browser to the interface behind that page.
+    const authorizationEndpoint = sud
+        ? `${sud.authorizationBase}${OAUTH_PATHS.authorize}`
+        : (metadata?.authorizationEndpoint ?? `${trimSlash(issuer)}${OAUTH_PATHS.authorize}`);
+    let tokenEndpoint = configuredTokenEndpoint;
+    if (!env.COCOS_TOKEN_URL?.trim()) {
+        if (sud) {
+            tokenEndpoint = `${sud.tokenBase}${OAUTH_PATHS.token}`;
+        } else if (metadata) {
+            tokenEndpoint = metadata.tokenEndpoint;
+        }
+    }
     if (!metadata) {
         // No metadata, or none that could be read this time. The service is still the one configured,
         // so a callback that names another issuer is refused; one that names none is how such a service answers.
-        const sud = sudOauthBases(configured);
-        const authorizationEndpoint = sud
-            ? `${sud.authorizationBase}${OAUTH_PATHS.authorize}`
-            : `${trimSlash(issuer)}${OAUTH_PATHS.authorize}`;
-        // COCOS_TOKEN_URL is the user's word. Without it a SUD login host uses the documented token host.
-        const resolvedToken = (env.COCOS_TOKEN_URL?.trim() || !sud)
-            ? tokenEndpoint
-            : `${sud.tokenBase}${OAUTH_PATHS.token}`;
-        return { authorizationEndpoint, tokenEndpoint: resolvedToken, issuer, issuerRequired: false };
+        return { authorizationEndpoint, tokenEndpoint, issuer, issuerRequired: false };
     }
     return {
-        authorizationEndpoint: metadata.authorizationEndpoint,
-        tokenEndpoint: env.COCOS_TOKEN_URL?.trim() ? tokenEndpoint : metadata.tokenEndpoint,
+        authorizationEndpoint,
+        tokenEndpoint,
         issuer: metadata.issuer,
         issuerRequired: metadata.issOnAuthorizationResponse,
     };

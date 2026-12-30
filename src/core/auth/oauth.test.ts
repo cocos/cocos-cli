@@ -690,6 +690,29 @@ describe('oauth login with a service that publishes metadata', () => {
         expect(sudOauthBases('https://qa-auth.sud.tech/login')).toBeUndefined();
     });
 
+    it('keeps the configured SUD login page when metadata advertises the interface behind it', async () => {
+        const origin = 'https://qa-auth.sud.tech';
+        const published: typeof fetch = async () => metadataResponse(origin, {
+            authorization_endpoint: `${origin}/api/open/oauth2/authorize`,
+            token_endpoint: `${origin}/api/open/oauth2/token`,
+            authorization_response_iss_parameter_supported: true,
+        });
+        expect(await resolveEndpoints({ COCOS_AUTH_URL: origin } as NodeJS.ProcessEnv, published)).toEqual({
+            authorizationEndpoint: `${origin}/oauth/authorize`,
+            tokenEndpoint: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2/token',
+            issuer: origin,
+            issuerRequired: true,
+        });
+        expect(await resolveEndpoints({
+            COCOS_AUTH_URL: origin,
+            COCOS_TOKEN_URL: 'https://token.example.test/oauth',
+        } as NodeJS.ProcessEnv, published)).toMatchObject({
+            authorizationEndpoint: `${origin}/oauth/authorize`,
+            tokenEndpoint: 'https://token.example.test/oauth/token',
+            issuerRequired: true,
+        });
+    });
+
     it('discovers origin-scoped metadata for every SUD login-page spelling', async () => {
         const origin = 'https://qa-auth.sud.tech';
         const asked: string[] = [];
