@@ -141,22 +141,39 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
     }
 
     private _replace(paths: readonly string[]): void {
+        const previousByUuid = new Map<string, SelectionEntry>();
+        const previousByPath = new Map<string, SelectionEntry>();
+        for (const selected of this._selections) {
+            const currentPath = this._getPath(selected);
+            if (selected.uuid && !previousByUuid.has(selected.uuid)) {
+                previousByUuid.set(selected.uuid, selected);
+            }
+            if (!previousByPath.has(currentPath)) {
+                previousByPath.set(currentPath, selected);
+            }
+        }
+
         const next: SelectionEntry[] = [];
         const added: SelectionEntry[] = [];
         const retained = new Set<SelectionEntry>();
+        const seenUuids = new Set<string>();
+        const seenPaths = new Set<string>();
         for (const path of paths) {
             const entry = this._resolveEntry(path);
-            if (this._findSelection(entry, next) !== -1) continue;
+            if (entry.uuid ? seenUuids.has(entry.uuid) : seenPaths.has(entry.path)) continue;
 
             // A pending path can now point at an already focused node that moved there.
             const previous = entry.uuid
-                ? this._selections.find(selected => selected.uuid === entry.uuid)
-                : this._selections[this._findSelection(entry)];
+                ? previousByUuid.get(entry.uuid)
+                : previousByPath.get(entry.path);
             if (previous) {
-                this._getPath(previous);
+                if (previous.uuid) seenUuids.add(previous.uuid);
+                seenPaths.add(previous.path);
                 retained.add(previous);
                 next.push(previous);
             } else {
+                if (entry.uuid) seenUuids.add(entry.uuid);
+                seenPaths.add(entry.path);
                 next.push(entry);
                 added.push(entry);
             }
@@ -171,11 +188,12 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
 
         this._selections = next;
         const selectedPaths = this._recordSelection();
+        const selectedPathSet = new Set(selectedPaths);
         for (const entry of removed) {
             if (entry.uuid) this._callLostFocusInEditor(entry.uuid);
             const path = this._getPath(entry);
             // Path listeners resolve the current occupant, even when this UUID has left the index.
-            if (selectedPaths.includes(path)) continue;
+            if (selectedPathSet.has(path)) continue;
             if (next.length) {
                 this._attempt(() => this.broadcast('selection:unselect', path, selectedPaths));
             } else {
@@ -239,8 +257,8 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         return { path: normalized, uuid: pathToUuid(normalized) };
     }
 
-    private _findSelection(target: SelectionEntry, entries = this._selections): number {
-        return entries.findIndex(entry => {
+    private _findSelection(target: SelectionEntry): number {
+        return this._selections.findIndex(entry => {
             // UUID-only lookups must also retain the last address before a node leaves the index.
             const currentPath = this._getPath(entry);
             // Prefab-relative aliases can resolve to the same node as an absolute path.

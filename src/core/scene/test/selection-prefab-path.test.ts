@@ -763,6 +763,40 @@ describe('SelectionService current addresses', () => {
         ]);
     });
 
+    it('replaces large overlapping selections in linear index lookups while preserving order', () => {
+        const { selection, nodes, paths } = createSelection();
+        const count = 200;
+        const byPath = new Map<string, string>();
+        const initial: string[] = [];
+        const replacement: string[] = [];
+
+        for (let i = 0; i < count; i++) {
+            const uuid = `bulk-${i}`;
+            const path = `Bulk/Node_${i}`;
+            nodes.set(uuid, { uuid, components: [], _components: [] });
+            paths.set(uuid, path);
+            byPath.set(path, uuid);
+            if (i < 150) initial.push(path);
+            if (i >= 50) replacement.push(path);
+        }
+
+        const getNodePath = jest.fn((node: { uuid: string }) => paths.get(node.uuid) ?? '');
+        const getNodeUuidByPath = jest.fn((path: string) => byPath.get(path) ?? '');
+        (globalThis as any).EditorExtends.Node.getNodePath = getNodePath;
+        (globalThis as any).EditorExtends.Node.getNodeUuidByPath = getNodeUuidByPath;
+
+        selection.replace([...initial, 'UnresolvedA']);
+        getNodePath.mockClear();
+        getNodeUuidByPath.mockClear();
+
+        // Include duplicates and a retained unresolved path to exercise both UUID and path indices.
+        selection.replace([...replacement, 'UnresolvedA', replacement[0], 'UnresolvedB']);
+
+        expect(selection.query()).toEqual(['UnresolvedB', 'UnresolvedA', ...replacement.slice().reverse()]);
+        expect(getNodePath.mock.calls.length).toBeLessThan(count * 5);
+        expect(getNodeUuidByPath).toHaveBeenCalledTimes(replacement.length + 3);
+    });
+
     it('clears multiple selections in order using current event addresses', () => {
         const { selection, ServiceEvents, child, other, paths, broadcast, component } = createSelection();
         selection.select('Other');
