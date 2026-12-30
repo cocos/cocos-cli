@@ -108,6 +108,8 @@ export interface DecodeOptions {
     unresolved?: 'error' | 'keep';
     /** Downgrade dangling override/mount/ref errors to warnings so upstream prefabs can still expand for downstream diagnostics. */
     tolerantOverrides?: boolean;
+    /** True when the static script roster is open (e.g. indirect @ccclass decorators), preventing provisional $types CID rebinding. */
+    rosterOpen?: boolean;
 }
 
 export interface KeptEntry {
@@ -189,6 +191,67 @@ export type DecodeResult =
         raw: Range[];
     }
     | { ok: false; diagnostics: DecodeDiagnostic[] };
+
+const ASSET_MAPPING_ROLES: Record<string, 'path' | 'uuid' | 'type'> = {
+    __path__: 'path', url: 'path', path: 'path',
+    __uuid__: 'uuid', uuid: 'uuid',
+    __expectedType__: 'type', type: 'type',
+};
+
+export interface ParsedAssetMapping {
+    rawPath?: string;
+    path?: string;
+    fragment?: string;
+    validUuid?: string;
+    rawType?: string;
+    explicitUuid: boolean;
+}
+
+export function parseAssetMappingNode(node: YMap): ParsedAssetMapping | undefined {
+    if (
+        !node.entries.length
+        || node.entries.some(
+            entry => !Object.prototype.hasOwnProperty.call(ASSET_MAPPING_ROLES, entry.key)
+                || entry.value.kind !== 'scalar'
+                || typeof entry.value.value !== 'string',
+        )
+    ) {
+        return undefined;
+    }
+    const seen = new Set<string>();
+    for (const entry of node.entries) {
+        if (seen.has(ASSET_MAPPING_ROLES[entry.key])) return undefined;
+        seen.add(ASSET_MAPPING_ROLES[entry.key]);
+    }
+    const pick = (role: 'path' | 'uuid' | 'type') => node.entries.find(entry => ASSET_MAPPING_ROLES[entry.key] === role)?.value as { value: string } | undefined;
+    const rawPath = pick('path')?.value;
+    const rawUuid = pick('uuid')?.value;
+    const rawType = pick('type')?.value;
+    let validUuid: string | undefined;
+    if (rawUuid !== undefined) {
+        const at = rawUuid.indexOf('@');
+        const base = (at === -1 ? rawUuid : rawUuid.slice(0, at)).toLowerCase();
+        const suffix = at === -1 ? '' : rawUuid.slice(at);
+        if (
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(base)
+            && (!suffix || /^(@[^@#\s]+)+$/.test(suffix))
+        ) {
+            validUuid = base + suffix;
+        }
+    }
+    if (rawPath !== undefined && !rawPath.startsWith('db://') && !rawPath.startsWith('asset://')) return undefined;
+    const explicitUuid = node.entries.some(entry => entry.key === '__uuid__');
+    if (rawPath === undefined && !validUuid) return undefined;
+    const split = rawPath !== undefined ? splitAssetFragment(rawPath) : undefined;
+    return {
+        rawPath,
+        path: split?.path,
+        fragment: split?.fragment,
+        validUuid,
+        rawType,
+        explicitUuid,
+    };
+}
 
 export function tsceneToSceneJson(text: string, options: DecodeOptions): DecodeResult {
     return new Decoder(text, options).run();
@@ -559,7 +622,7 @@ class Decoder {
                 this.types.set(name, cid);
                 continue;
             }
-            const resolved = this.options.typeCid?.(name);
+            const resolved = !this.options.rosterOpen ? this.options.typeCid?.(name) : undefined;
             if (resolved && resolved !== 'ambiguous' && resolved !== cid && !this.defaults.classes.has(resolved)) {
                 this.types.set(name, resolved);
                 this.warn(DiagnosticCode.TYPE_UNKNOWN, `$types entry ${name} refers to unregistered class id ${cid}, using ${resolved}`, item.value.range.start);
@@ -2259,9 +2322,15 @@ class Decoder {
             const offset = this.unregisteredTypes.get(name);
             if (offset !== undefined) {
                 this.unregisteredTypes.delete(name);
-                const candidates = this.options.typeCidCandidates?.(name);
-                this.error(DiagnosticCode.TYPE_UNKNOWN, `$types entry ${name} refers to unregistered class id ${fromTable} and has no unique replacement`,
-                    offset, candidates?.length ? { candidates } : {});
+                const exact = this.options.typeCidCandidates?.(name);
+                const candidates = exact?.length ? exact : this.options.suggestTypes?.(name)?.slice(0, 3);
+                const message = `$types entry ${name} refers to unregistered class id ${fromTable} and has no unique replacement`;
+                if (this.options.rosterOpen && this.options.unresolved === 'keep') {
+                    this.unresolvedTypes.add(name);
+                    this.warn(DiagnosticCode.TYPE_UNKNOWN, message, offset, candidates?.length ? { candidates } : {});
+                } else {
+                    this.error(DiagnosticCode.TYPE_UNKNOWN, message, offset, candidates?.length ? { candidates } : {});
+                }
             }
             return { cid: fromTable };
         }
@@ -3182,54 +3251,28 @@ class Decoder {
     }
 
     private decodeAssetMapping(node: YMap, kind: FieldKind): Live | undefined {
-        const roles: Record<string, 'path' | 'uuid' | 'type'> = {
-            __path__: 'path', url: 'path', path: 'path',
-            __uuid__: 'uuid', uuid: 'uuid',
-            __expectedType__: 'type', type: 'type',
-        };
-        if (
-            !node.entries.length
-            || node.entries.some(
-                entry => !Object.prototype.hasOwnProperty.call(roles, entry.key) || entry.value.kind !== 'scalar' || typeof entry.value.value !== 'string',
-            )
-        ) {
-            return undefined;
-        }
-        const seen = new Set<string>();
-        for (const entry of node.entries) {
-            if (seen.has(roles[entry.key])) return undefined;
-            seen.add(roles[entry.key]);
-        }
-        const pick = (role: 'path' | 'uuid' | 'type') => node.entries.find(entry => roles[entry.key] === role)?.value as { value: string } | undefined;
-        const rawPath = pick('path')?.value;
-        const rawUuid = pick('uuid')?.value;
-        const rawType = pick('type')?.value;
-        const uuidText = rawUuid?.toLowerCase();
-        const validUuid = uuidText !== undefined && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(@[0-9a-z]+)*$/.test(uuidText)
-            ? uuidText
-            : undefined;
-        if (rawPath !== undefined && !rawPath.startsWith('db://')) return undefined;
-        if (rawPath === undefined) {
-            const explicit = node.entries.some(entry => entry.key === '__uuid__');
-            if (!validUuid || (!explicit && !(kind && 'object' in kind))) return undefined;
-        }
-        const split = rawPath !== undefined ? splitAssetFragment(rawPath) : undefined;
-        const path = split?.path;
-        const fromFragment = split?.fragment !== undefined ? fragmentUuid(split.path, split.fragment) : undefined;
-        const uuid = (path !== undefined ? this.assets.get(path) : undefined) ?? fromFragment ?? validUuid;
+        const parsed = parseAssetMappingNode(node);
+        if (!parsed) return undefined;
+        const { path, fragment: rawFragment, validUuid, rawType, explicitUuid } = parsed;
+        if (path === undefined && !explicitUuid && !(kind && 'object' in kind)) return undefined;
+        const isAliasPath = path !== undefined && path.startsWith('asset://');
+        const fromFragment = path !== undefined && rawFragment !== undefined ? fragmentUuid(path, rawFragment) : undefined;
+        const uuid = (path !== undefined && !isAliasPath ? this.assets.get(path) : undefined) ?? fromFragment ?? validUuid;
         const reference: Live = {};
         if (uuid !== undefined) reference.__uuid__ = uuid;
         if (path !== undefined) reference.__path__ = path;
         const expectedType = kind && 'object' in kind ? kind.object : rawType && looksLikeCid(rawType) ? rawType : undefined;
         if (expectedType) reference.__expectedType__ = expectedType;
-        const fragment = path !== undefined && uuid !== undefined ? assetFragment(path, uuid) : undefined;
+        const fragment = path !== undefined && !isAliasPath && uuid !== undefined ? assetFragment(path, uuid) : undefined;
         const scalar = path !== undefined ? (fragment !== undefined ? `${path}#${fragment}` : path) : `uuid://${uuid}`;
         const shown = path !== undefined ? path : `uuid://${uuid}`;
         this.warn(
             DiagnosticCode.ASSET_REF_NONCANONICAL,
-            `Asset reference written as a mapping; write the scalar ${shown}${path !== undefined ? '#<uuid>' : ''} (validate --fix rewrites it)`,
+            `Asset reference written as a mapping; write the scalar ${shown}${path !== undefined && !isAliasPath ? '#<uuid>' : ''} (validate --fix rewrites it)`,
             node.range.start,
-            this.isFlow(node) ? { fix: [{ start: node.range.start, end: node.range.end, text: scalarText(scalar, true) }] } : {},
+            this.isFlow(node) && (!isAliasPath || uuid === undefined)
+                ? { fix: [{ start: node.range.start, end: node.range.end, text: scalarText(scalar, true) }] }
+                : {},
         );
         return reference;
     }

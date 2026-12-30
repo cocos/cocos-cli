@@ -271,6 +271,43 @@ describe('MCP format-mode isolation and tscene-* tools', () => {
         }
     });
 
+    test('tools/call distinguishes disabled tscene tools and preserves validation status semantics', async () => {
+        const project = makeProject(dir => writeFileSync(join(dir, 'settings/cocos.config.json'), '{"sceneFormat":"text"}'));
+        tempDirs.push(project);
+        const middleware = new McpMiddleware(project);
+        const validate = middleware['customTools'].find(tool => tool.name === 'tscene-validate')!;
+        const handler = jest.spyOn(validate, 'handler');
+        const server = middleware['server'];
+        const client = new Client({ name: 'tscene-tool-results', version: '1.0.0' });
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const call = (name: string) => client.callTool({ name, arguments: {} });
+        const convertDisabled = {
+            isError: true,
+            structuredContent: { result: { reason: 'Tool "tscene-convert" is not available over MCP.' } },
+        };
+        try {
+            await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+            for (const status of ['valid', 'invalid', 'incomplete', 'error']) {
+                handler.mockResolvedValueOnce({ status });
+                await expect(call('tscene-validate')).resolves.toMatchObject({
+                    isError: status === 'error',
+                    structuredContent: { result: { status } },
+                });
+            }
+            await expect(call('tscene-convert')).resolves.toMatchObject(convertDisabled);
+
+            writeFileSync(join(project, 'settings/cocos.config.json'), '{"sceneFormat":"json"}');
+            await expect(call('tscene-convert')).resolves.toMatchObject(convertDisabled);
+            await expect(call('tscene-validate')).resolves.toMatchObject({
+                isError: true,
+                structuredContent: { result: { reason: 'Tool "tscene-validate" is only available in text scene format mode.' } },
+            });
+        } finally {
+            await client.close();
+            await server.close();
+        }
+    });
+
     test('tscene-validate and tscene-convert work end-to-end and switch middleware mode on whole-project text->json migration', async () => {
         const project = makeProject((dir) => {
             writeFileSync(join(dir, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }, null, 2), 'utf8');

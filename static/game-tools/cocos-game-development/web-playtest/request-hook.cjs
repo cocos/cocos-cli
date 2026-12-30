@@ -6,7 +6,7 @@ const path = require('node:path');
 const { emitHook, nodeToolCommand } = require('../hooks/hook-io.cjs');
 const { ROLE_RECEIPTS, commandTurn, requiresPlaytest, submissionBaseline, verdict } = require('../hooks/pink-command-preview.cjs');
 const { play, matchesCompilerCache } = require('../hooks/pink-project-preview.cjs');
-const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
+const { assertUnlinked, fileInfo, openState, playtestGuide, sha, sourceFingerprint } = require('./web-source.cjs');
 const { inputFingerprint } = require('../scripts/playtest-inputs.cjs');
 const { playtestBinding, splitEngineSelection, statIfPresent } = require('../scripts/engine-selection.cjs');
 const { fileHash } = require('../scripts/project-files.cjs');
@@ -26,7 +26,7 @@ function plan(root) {
     const file = path.join(root, 'settings/game-agent-playtest.json');
     const info = fs.statSync(file, { throwIfNoEntry: false });
     if (!info?.isFile() || info.size > 128000) {
-        throw new Error('请核对 settings/game-agent-playtest.json，格式见 .cocos-agent/web-playtest.md。');
+        throw new Error('请核对 settings/game-agent-playtest.json，' + playtestGuide(root).note);
     }
     const raw = fs.readFileSync(file);
     const data = JSON.parse(raw.toString('utf8'));
@@ -61,7 +61,7 @@ function bindHint(root, request) {
     return '有可玩内容后，由你按原需求生成或复用 settings/game-agent-playtest.json。' +
         `自行运行 cocos tools playtest bind ${request} "本轮原文中的步骤"（可列多项），再实际试玩。` +
         `若当前终端找不到 cocos，从游戏根使用安装时登记的 Node 入口：\n${fallback}\n` +
-        '方案格式见 .cocos-agent/web-playtest.md。';
+        '方案' + playtestGuide(root).note;
 }
 
 function transcriptTime(value) {

@@ -14,8 +14,9 @@ export const TEXT_MODE_INSTRUCTIONS = [
     'This project uses Cocos text scene/prefab format (.tscene / .tprefab).',
     '- Author and edit scenes (.tscene) and prefabs (.tprefab) directly as YAML files, or create template assets via `assets-create-asset-by-type`.',
     '- Reference project assets via `asset://<alias>[@sub]` (or authoring sugar `db://assets/...`, then run `tscene-validate` with `fix: true` to allocate `.meta` aliases and anchor refs).',
-    '- Validate scenes/prefabs with `tscene-validate` after edits.',
-    '- Baking, LOD and 2D polygon tools take the scene file as `scenePath` and load it themselves; no scene has to be opened. If one answers `SAVE_CONFLICT`, the file was edited while it ran and was not written: call it again.',
+    '- After external edits, run `assets-refresh` before validation or preview. Validate scenes/prefabs with `tscene-validate`.',
+    '- Put flattened `BuiltinPipelineSettings` groups on the Camera node, enable `engine.macroConfig.ENABLE_FLOAT_OUTPUT` for HDR/Bloom, and avoid legacy `cc.PostProcess`.',
+    '- Baking, LOD and 2D polygon tools take the scene file as `scenePath` and load it themselves; no scene has to be opened. If one answers `SAVE_CONFLICT`, the file was edited while it ran and was not written: re-read the file, confirm the path/index still identifies the intended target, then retry.',
 ].join('\n');
 
 export interface CustomMcpToolDefinition {
@@ -46,11 +47,30 @@ function displayPath(projectPath: string, file: string): string {
     return relative(projectPath, file).replace(/\\/g, '/');
 }
 
-async function refreshWrittenAssets(projectPath: string, written: ReadonlySet<string>) {
-    if (!written.size) return [];
-    // Publish aliases before importing the prefabs and scenes that reference them.
-    const sources = [...new Set([...written].map(file => file.replace(/\.meta$/i, '')))]
-        .sort((a, b) => refreshTier(a) - refreshTier(b));
+interface RefreshReceipt {
+    refreshStatus: 'refreshed' | 'not-needed' | 'skipped';
+    refreshReason?: string;
+    refreshFailures?: { file: string; message: string }[];
+}
+
+async function refreshWrittenAssets(projectPath: string, written: ReadonlySet<string>): Promise<RefreshReceipt> {
+    if (!written.size) return { refreshStatus: 'not-needed' };
+    // Publish aliases (including .meta-only alias writes) before importing prefabs and scenes that reference them.
+    const sourceWritten = new Set<string>();
+    const sourceSet = new Set<string>();
+    for (const file of written) {
+        if (/\.meta$/i.test(file)) {
+            sourceSet.add(file.replace(/\.meta$/i, ''));
+        } else {
+            sourceWritten.add(file);
+            sourceSet.add(file);
+        }
+    }
+    const sources = [...sourceSet].sort((a, b) => {
+        const tierA = sourceWritten.has(a) ? refreshTier(a) : 0;
+        const tierB = sourceWritten.has(b) ? refreshTier(b) : 0;
+        return tierA - tierB;
+    });
     const failure = (source: string, error: unknown) => ({
         file: displayPath(projectPath, source),
         message: error instanceof Error ? error.message : String(error),
@@ -59,14 +79,20 @@ async function refreshWrittenAssets(projectPath: string, written: ReadonlySet<st
     try {
         loaded = await loadAssets();
     } catch (error) {
-        return sources.map(source => failure(source, error));
+        return {
+            refreshStatus: 'skipped', refreshReason: 'Asset pipeline unavailable',
+            refreshFailures: sources.map(source => failure(source, error)),
+        };
     }
     const { assetDBManager, assetManager } = loaded;
-    if (assetDBManager !== undefined) {
-        const mount = assetDBManager.assetDBInfo?.assets?.target;
-        if (!assetDBManager.ready || !mount || !(await sameDirectoryPath(mount, join(projectPath, 'assets')))) return [];
+    if (!assetDBManager?.ready) return { refreshStatus: 'skipped', refreshReason: 'AssetDB is not ready' };
+    const mount = assetDBManager.assetDBInfo?.assets?.target;
+    if (!mount || !(await sameDirectoryPath(mount, join(projectPath, 'assets')))) {
+        return { refreshStatus: 'skipped', refreshReason: 'AssetDB is not mounted on this project' };
     }
-    if (!assetManager?.refreshAsset) return [];
+    if (typeof assetManager?.refreshAsset !== 'function') {
+        return { refreshStatus: 'skipped', refreshReason: 'refreshAsset is unavailable' };
+    }
     const failures = [];
     for (const source of sources) {
         try {
@@ -75,7 +101,9 @@ async function refreshWrittenAssets(projectPath: string, written: ReadonlySet<st
             failures.push(failure(source, error));
         }
     }
-    return failures;
+    return failures.length
+        ? { refreshStatus: 'skipped', refreshReason: 'Some assets failed to refresh', refreshFailures: failures }
+        : { refreshStatus: 'refreshed' };
 }
 
 async function refreshAssetBestEffort(filePath: string): Promise<void> {
@@ -109,7 +137,7 @@ export function createTsceneMcpTools(
             title: 'Validate Text Scenes and Prefabs',
             description: 'Validate .tscene/.tprefab (and JSON scene/prefab/material/anim) files against live metadata and asset references. Use fix: true to allocate .meta aliases and anchor authoring references.',
             inputSchema: {
-                files: z.array(z.string()).optional().describe('Relative or absolute file paths to validate. Defaults to the whole project.'),
+                files: z.array(z.string()).min(1).optional().describe('Relative or absolute file paths to validate. Defaults to the whole project.'),
                 fix: z.boolean().optional().describe('Automatically allocate missing .meta aliases and fix canonical asset references.'),
                 strict: z.boolean().optional().describe('Prepare built-in class manifest and escalate to runtime resolution when needed.'),
             },
@@ -117,6 +145,16 @@ export function createTsceneMcpTools(
             handler: async (args) => {
                 const projectPath = getProjectPath();
                 const files = Array.isArray(args.files) ? (args.files as string[]) : undefined;
+                if (files && files.length === 0) {
+                    return {
+                        status: 'error',
+                        message: 'files must not be empty; omit files to validate the whole project',
+                        files: [],
+                        diagnostics: [],
+                        fixes: [],
+                        refreshStatus: 'not-needed',
+                    };
+                }
                 const fix = Boolean(args.fix);
                 const strict = Boolean(args.strict);
                 const enginePath = await resolveEnginePath(projectPath);
@@ -137,14 +175,14 @@ export function createTsceneMcpTools(
                         files: [], diagnostics: [], fixes: [],
                     };
                 }
-                if (!fix) return result;
-                const refreshFailures = await refreshWrittenAssets(projectPath, written);
+                const refresh = await refreshWrittenAssets(projectPath, written);
+                if (!fix) return { ...result, ...refresh };
                 const writtenFiles = [...written].map(file => displayPath(projectPath, file));
                 return {
                     ...result,
                     writtenFiles,
                     touchedMetas: writtenFiles.filter(file => file.endsWith('.meta')),
-                    ...(refreshFailures.length ? { refreshFailures } : {}),
+                    ...refresh,
                 };
             },
         },
@@ -198,7 +236,8 @@ export function createTsceneMcpTools(
                         quantize: Boolean(args.quantize),
                     },
                 );
-                const mutated = inPlace && !dryRun && report.status !== 'error' && report.status !== 'not-found'
+                const mutated = inPlace && !dryRun && report.committed !== false
+                    && report.status !== 'error' && report.status !== 'not-found'
                     && (report.files.length > 0 || (report.migration?.updatedFiles.length ?? 0) > 0);
                 if (mutated) {
                     await refreshAssetBestEffort(resolve(projectPath, 'assets'));

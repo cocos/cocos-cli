@@ -82,6 +82,14 @@ export interface UuidScalarReplacement {
     offset: number;
 }
 
+function trimScalarTrailingNewline(text: string, range: Range): Range {
+    let end = range.end;
+    while (end > range.start && (text[end - 1] === '\n' || text[end - 1] === '\r')) {
+        end--;
+    }
+    return end === range.end ? range : { start: range.start, end };
+}
+
 /**
  * Replace `uuid://<uuid>` scalars with arbitrary replacement scalars (e.g. `asset://<alias>[@sub]` or `uuid://<new>`).
  * Returns undefined when the text does not parse.
@@ -104,9 +112,10 @@ export function replaceTsceneUuidScalars(
             const next = map(oldUuid);
             if (next !== undefined) {
                 const formatted = scalarText(next, flow);
-                if (workingText.slice(value.range.start, value.range.end) !== formatted) {
-                    changes.push({ range: value.range, text: formatted });
-                    replacements.push({ oldUuid, newScalar: next, offset: value.range.start });
+                const range = trimScalarTrailingNewline(workingText, value.range);
+                if (workingText.slice(range.start, range.end) !== formatted) {
+                    changes.push({ range, text: formatted });
+                    replacements.push({ oldUuid, newScalar: next, offset: range.start });
                 }
             }
             return;
@@ -262,8 +271,9 @@ export function editTsceneAssets(text: string, edit: (path: string, uuid: string
         placed.add(decision.path);
         const value = write ? `${decision.path}#${fragment}` : decision.path;
         const replacement = scalarText(value, occurrence.flow);
-        if (workingText.slice(occurrence.range.start, occurrence.range.end) === replacement) continue;
-        changes.push({ range: occurrence.range, text: replacement });
+        const range = trimScalarTrailingNewline(workingText, occurrence.range);
+        if (workingText.slice(range.start, range.end) === replacement) continue;
+        changes.push({ range, text: replacement });
         const key = `${occurrence.path}\n${decision.path}`;
         const known = edits.get(key);
         if (known) known.occurrences++;
@@ -356,12 +366,16 @@ export function spliceTextYamlScalars(
     if (replacements.length === 0) return { text, count: 0 };
     const candidates: { start: number; end: number; text: string }[] = [];
     for (const item of replacements) {
-        const { start, end } = item.range;
-        if (start < 0 || end < start || end > text.length) {
-            throw new RangeError(`Invalid scalar splice range [${start}, ${end}) for text of length ${text.length}`);
+        const { start: rawStart, end: rawEnd } = item.range;
+        if (rawStart < 0 || rawEnd < rawStart || rawEnd > text.length) {
+            throw new RangeError(`Invalid scalar splice range [${rawStart}, ${rawEnd}) for text of length ${text.length}`);
         }
-        const formatted = scalarText(item.newValue, Boolean(item.flow));
-        if (text.slice(start, end) === formatted) continue;
+        const { start, end } = trimScalarTrailingNewline(text, item.range);
+        const orig = text.slice(start, end);
+        const formatted = orig.length >= 2 && orig.startsWith('\'') && orig.endsWith('\'') && !/[\r\n\t]/.test(item.newValue)
+            ? `'${item.newValue.replace(/'/g, '\'\'')}'`
+            : scalarText(item.newValue, Boolean(item.flow));
+        if (orig === formatted) continue;
         candidates.push({ start, end, text: formatted });
     }
     if (candidates.length === 0) return { text, count: 0 };
@@ -398,8 +412,9 @@ export function editTextYamlAssetScalars(
         const next = edit(occ);
         if (next === undefined) continue;
         const formatted = scalarText(next, occ.flow);
-        if (text.slice(occ.range.start, occ.range.end) === formatted) continue;
-        targets.push({ range: occ.range, newValue: next, flow: occ.flow });
+        const range = trimScalarTrailingNewline(text, occ.range);
+        if (text.slice(range.start, range.end) === formatted) continue;
+        targets.push({ range, newValue: next, flow: occ.flow });
         edits.push({
             range: occ.range,
             oldValue: occ.value,

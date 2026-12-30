@@ -10,7 +10,7 @@ import { DEFAULT_FLOAT_TOLERANCE, stabilizeAgainstBaseline } from '../../../../t
 import { DiagnosticCode, DIAGNOSTICS } from '../../../../tscene/codes';
 import { TsceneSaveConflictError } from '../../../../tscene/errors';
 import { createUserFieldResolver } from '../../../../tscene/document-loader';
-import { DecodeDiagnostic, tsceneToSceneJson, UnknownFieldFact } from '../../../../tscene/decode';
+import { DecodeDiagnostic, DecodeOptions, tsceneToSceneJson, UnknownFieldFact } from '../../../../tscene/decode';
 import { SourceText } from '../../../../tscene/document/json';
 import { type EncodedNode, type EncodeOptions, sceneJsonToTscene } from '../../../../tscene/encode';
 import { semanticDifferences } from '../../../../tscene/equivalence';
@@ -33,6 +33,7 @@ import type { TextToolOptions, TextToolToken } from '../../../../tscene/tool-wri
 import { limitToScope, type TextToolScope } from '../../../../tscene/text-tool-scope';
 import { MAX_UNPACKED_FOLD_CHAIN_LENGTH } from '../../../../tscene/unpacked-id';
 import {
+    collectSubAssets,
     createAssetDBLookup,
     dependOnAsset,
     getLiveAliasVersion,
@@ -436,6 +437,49 @@ function foldAliasFacts(observed: Map<string, ObservedPrefabFact>, aliasToUuid: 
     }
 }
 
+function liveDecodeOptions(params: {
+    kind: SceneKind;
+    maxUnpackedFoldChainLength: number;
+    sceneUuid: string;
+    assetName: string;
+    metadata: MetadataView;
+    tracked: TrackedMetadataCallbacks;
+    assetClass: (url: string) => string | undefined;
+    resolveAlias: (ref: string) => string | undefined;
+    prefabLoader: PrefabLoader;
+}): DecodeOptions {
+    const {
+        kind,
+        maxUnpackedFoldChainLength,
+        sceneUuid,
+        assetName,
+        metadata,
+        tracked,
+        assetClass,
+        resolveAlias,
+        prefabLoader,
+    } = params;
+    return {
+        kind,
+        maxUnpackedFoldChainLength,
+        sceneUuid,
+        assetName,
+        typeCid: tracked.typeCid,
+        typeCidCandidates: tracked.typeCidCandidates,
+        typeName: tracked.typeName,
+        fieldClass: tracked.fieldClass,
+        fieldIsPrimitive: tracked.fieldIsPrimitive,
+        userField: tracked.userField,
+        assetClass,
+        resolveAlias,
+        layers: metadata.layers.symbols,
+        prefabLoader,
+        unresolved: 'keep',
+        tolerantOverrides: true,
+        rosterOpen: metadata.info.rosterOpen,
+    };
+}
+
 export function compileTsceneSource(asset: Asset, kind: SceneKind): CompiledTscene {
     const metadata = getLiveMetadata();
     const maxUnpackedFoldChainLength = liveFoldChainLimit();
@@ -444,24 +488,17 @@ export function compileTsceneSource(asset: Asset, kind: SceneKind): CompiledTsce
     const { lookup, assetClass, resolveAlias } = liveAssetClassLookup();
     const observedPrefabs = new Map<string, ObservedPrefabFact>();
     const { aliasToUuid, trackedResolveAlias } = trackAliasLookups(resolveAlias);
-    const compiled = tsceneToSceneJson(text, {
+    const compiled = tsceneToSceneJson(text, liveDecodeOptions({
         kind,
         maxUnpackedFoldChainLength,
         sceneUuid: asset.uuid,
         assetName: asset.basename,
-        typeCid: tracked.typeCid,
-        typeCidCandidates: tracked.typeCidCandidates,
-        typeName: tracked.typeName,
-        fieldClass: tracked.fieldClass,
-        fieldIsPrimitive: tracked.fieldIsPrimitive,
-        userField: tracked.userField,
+        metadata,
+        tracked,
         assetClass,
         resolveAlias: trackedResolveAlias,
-        layers: metadata.layers.symbols,
         prefabLoader: sourcePrefabs(asset, metadata, maxUnpackedFoldChainLength, asset, tracked, undefined, observedPrefabs),
-        unresolved: 'keep',
-        tolerantOverrides: true,
-    });
+    }));
     if (!compiled.ok) throw new Error(`${asset.url} does not compile: ${describeErrors(text, compiled.diagnostics)}`);
     for (const item of compiled.diagnostics) console.warn(`[tscene] ${asset.url}: ${item.code} ${item.message}`);
     backfillAssetUuids(compiled.objects, lookup, { mode: 'compile' });
@@ -512,17 +549,14 @@ function createLiveAliasResolver(baseLookup: ReferenceLookup): (uuid: string) =>
         const existingInfo = readLiveAssetAlias(liveMain);
         if (existingInfo.invalidAlias !== undefined || !existingInfo.alias) return undefined;
         const alias = existingInfo.alias;
+        const mainCheck = baseLookup.resolvePath(`asset://${alias}`);
+        if (mainCheck.status !== 'found' || mainCheck.target.uuid !== liveMain.uuid) return undefined;
 
         if (resolved.target.uuid === liveMain.uuid) {
             return `asset://${alias}`;
         }
         const subId = resolved.target.uuid.slice(liveMain.uuid.length + 1);
-        const subMetaMap = liveMain.meta?.subMetas ?? {};
-        const subs = Object.entries<any>(subMetaMap).map(([id, sub]) => ({
-            subId: id,
-            subName: typeof sub?.name === 'string' && sub.name ? sub.name : undefined,
-            importer: typeof sub?.importer === 'string' ? sub.importer : '',
-        }));
+        const subs = collectSubAssets(liveMain);
         const targetSub = subs.find(s => s.subId === subId) ?? {
             subId,
             subName: resolved.target.pathUrl.includes('@') ? resolved.target.pathUrl.slice(resolved.target.mainUrl.length + 1) : undefined,
@@ -854,24 +888,18 @@ export function tsceneTextToSave(
 
         // Full round-trip compile + semantic equivalence check before returning.
         const tracked = makeTrackedMetadataCallbacks(metadata);
-        const verified = tsceneToSceneJson(finalCandidateText, {
+        const verifyOptions = liveDecodeOptions({
             kind,
             maxUnpackedFoldChainLength,
             sceneUuid: asset.uuid,
             assetName: asset.basename,
-            typeCid: tracked.typeCid,
-            typeCidCandidates: tracked.typeCidCandidates,
-            typeName: tracked.typeName,
-            fieldClass: tracked.fieldClass,
-            fieldIsPrimitive: tracked.fieldIsPrimitive,
-            userField: tracked.userField,
+            metadata,
+            tracked,
             assetClass,
             resolveAlias,
-            layers: metadata.layers.symbols,
             prefabLoader,
-            unresolved: 'keep',
-            tolerantOverrides: true,
         });
+        const verified = tsceneToSceneJson(finalCandidateText, verifyOptions);
         if (!verified.ok) {
             throw new Error(`Encoded ${kind === 'scene' ? '.tscene' : '.tprefab'} failed verification: ${describeErrors(finalCandidateText, verified.diagnostics)}`);
         }
@@ -885,24 +913,7 @@ export function tsceneTextToSave(
         if (diffs.length > 0) {
             // If baseline stabilization caused an unexpected semantic difference, fall back to raw encoded text once.
             if (finalCandidateText !== encoded.text) {
-                const rawVerified = tsceneToSceneJson(encoded.text, {
-                    kind,
-                    maxUnpackedFoldChainLength,
-                    sceneUuid: asset.uuid,
-                    assetName: asset.basename,
-                    typeCid: tracked.typeCid,
-                    typeCidCandidates: tracked.typeCidCandidates,
-                    typeName: tracked.typeName,
-                    fieldClass: tracked.fieldClass,
-                    fieldIsPrimitive: tracked.fieldIsPrimitive,
-                    userField: tracked.userField,
-                    assetClass,
-                    resolveAlias,
-                    layers: metadata.layers.symbols,
-                    prefabLoader,
-                    unresolved: 'keep',
-                    tolerantOverrides: true,
-                });
+                const rawVerified = tsceneToSceneJson(encoded.text, verifyOptions);
                 if (rawVerified.ok) {
                     backfillAssetUuids(rawVerified.objects, lookup, { mode: 'compile' });
                     if (semanticDifferences(parsedObjects, rawVerified.objects, {
@@ -934,24 +945,17 @@ export function decodeSceneText(asset: SceneAssetIdentity, kind: SceneKind, text
     const { lookup, assetClass, resolveAlias } = liveAssetClassLookup();
 
     const tracked = makeTrackedMetadataCallbacks(metadata);
-    const compiled = tsceneToSceneJson(text, {
+    const compiled = tsceneToSceneJson(text, liveDecodeOptions({
         kind,
         maxUnpackedFoldChainLength,
         sceneUuid: asset.uuid,
         assetName: asset.basename,
-        typeCid: tracked.typeCid,
-        typeCidCandidates: tracked.typeCidCandidates,
-        typeName: tracked.typeName,
-        fieldClass: tracked.fieldClass,
-        fieldIsPrimitive: tracked.fieldIsPrimitive,
-        userField: tracked.userField,
+        metadata,
+        tracked,
         assetClass,
         resolveAlias,
-        layers: metadata.layers.symbols,
         prefabLoader: sourcePrefabs(asset, metadata, maxUnpackedFoldChainLength),
-        unresolved: 'keep',
-        tolerantOverrides: true,
-    });
+    }));
     if (!compiled.ok) {
         throw new Error(`Invalid ${kind === 'scene' ? '.tscene' : '.tprefab'} content: ${describeErrors(text, compiled.diagnostics)}`);
     }
@@ -1103,24 +1107,17 @@ function sourcePrefabs(
                                 onCycle?.();
                             },
                         );
-                        const compiled = tsceneToSceneJson(text, {
+                        const compiled = tsceneToSceneJson(text, liveDecodeOptions({
                             kind: 'prefab',
                             maxUnpackedFoldChainLength,
                             sceneUuid: source.uuid,
                             assetName: (source as Asset).basename,
-                            typeCid: childTracked.typeCid,
-                            typeCidCandidates: childTracked.typeCidCandidates,
-                            typeName: childTracked.typeName,
-                            fieldClass: childTracked.fieldClass,
-                            fieldIsPrimitive: childTracked.fieldIsPrimitive,
-                            userField: childTracked.userField,
+                            metadata,
+                            tracked: childTracked,
                             assetClass,
                             resolveAlias: trackedChildResolveAlias,
-                            layers: metadata.layers.symbols,
                             prefabLoader: nestedLoader,
-                            unresolved: 'keep',
-                            tolerantOverrides: true,
-                        });
+                        }));
                         foldAliasFacts(childObserved, childAliasToUuid);
                         if (compiled.ok) {
                             backfillAssetUuids(compiled.objects, lookup, { mode: 'compile' });

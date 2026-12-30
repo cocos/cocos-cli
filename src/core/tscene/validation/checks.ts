@@ -186,7 +186,7 @@ export function checkJsonAssetReferences(
         visitIdRefs(data);
     }
 
-    const resolved = resolveAssetReferences(data, createAssetIndexLookup(assets));
+    const resolved = resolveAssetReferences(data, createAssetIndexLookup(assets), { requirePinnedUuidForAlias: true });
     for (const refDiag of resolved.diagnostics) {
         const p = refDiag.path;
         diagnostics.push(

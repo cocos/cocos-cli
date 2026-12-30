@@ -59,6 +59,9 @@ test('direct installers resolve the CLI compiler and template selector for input
         const run = args => spawnSync(process.execPath, args, { cwd: root, env, encoding: 'utf8' });
         const installed = run([path.resolve(__dirname, entry), root, ...args]);
         assert.equal(installed.status, 0, installed.stderr);
+        const release = JSON.parse(fs.readFileSync(path.join(root, '.cocos-agent/agent-release.json'), 'utf8'));
+        assert.equal(release.sceneFormat, 'json');
+        assert.equal(release.web, entry === './install.cjs');
         const files = run(['-e', 'const { projectFiles } = require("./tools/cocos-game-development/scripts/project-files.cjs");'
             + 'console.log(JSON.stringify(projectFiles(process.cwd())))']);
         assert.equal(files.status, 0, files.stderr);
@@ -106,6 +109,28 @@ test('a direct Web install and a later SDK switch use the same portable client b
     assert.equal(receipt.sdk, b.root);
     assert.equal(receipt.engine, path.join(b.root, 'packages/engine'));
     assert(receipt.diagnostic.includes('build from ' + b.root), receipt.diagnostic);
+});
+
+test('the pinned client rejects mixed scene formats before loading an SDK', async t => {
+    const { root, put } = fixture(t);
+    installClient(root);
+    const launcher = path.join(root, installer.TOOLS_PATH, 'web-playtest/bench-preview.cjs');
+    for (const [sceneFormat, good, bad] of [['json', 'scene', 'tscene'], ['text', 'tscene', 'scene']]) {
+        put('settings/cocos.config.json', JSON.stringify({ sceneFormat }));
+        for (const plan of [
+            { scene: `assets/Main.${bad}` },
+            { scene: `assets/Main.${good}`, extraScenes: [`assets/Other.${good}`, `assets/Last.${bad}`] },
+        ]) {
+            put('settings/game-agent-playtest.json', JSON.stringify(plan));
+            const result = await collect(launch(root, launcher, ['--prepare-engine']));
+            const receipt = JSON.parse(result.output);
+            assert.equal(result.exitCode, 2);
+            assert.equal(receipt.status, 'UNVERIFIED');
+            assert.equal(receipt.stage, 'plan');
+            assert.match(receipt.diagnostic, new RegExp('sceneFormat=' + sceneFormat));
+            assert.equal(receipt.execution, 'NOT_STARTED');
+        }
+    }
 });
 
 test('an old embedded launcher without an ownership receipt blocks rebinding before any writes', t => {
@@ -555,6 +580,38 @@ function splitFixture(t, { nested = false } = {}) {
     }
     return { root, workspace, sdkFile, cli, driver, rules, engineA, engineB, explicit, client, run, withHost };
 }
+
+test('a text plan looks up its original file and checks extra scene metadata before building', async t => {
+    const { root, engineA, client } = splitFixture(t);
+    fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: engineA }, sceneFormat: 'text' }));
+    fs.writeFileSync(path.join(root, 'settings/game-agent-playtest.json'),
+        JSON.stringify({ scene: 'assets/Main.tscene', extraScenes: ['assets/Next.tscene'] }));
+    fs.writeFileSync(path.join(root, 'assets/Main.tscene'), 'format: tscene\n.: {}\n');
+    fs.writeFileSync(path.join(root, 'assets/Main.tscene.meta'), '{"uuid":"main-text"}');
+    const receipt = JSON.parse((await collect(client())).output);
+    assert.equal(receipt.stage, 'plan');
+    assert.match(receipt.diagnostic, /\.meta.*Next\.tscene/);
+});
+
+test('direct and hosted Web builds accept text scenes and reject a mismatched extra scene', async t => {
+    const { root, engineA, run, client, withHost } = splitFixture(t);
+    fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: engineA }, sceneFormat: 'text' }));
+    const plan = { scene: 'assets/Main.tscene', extraScenes: ['assets/Next.tscene'] };
+    const file = path.join(root, 'settings/game-agent-playtest.json');
+    for (const name of [plan.scene, ...plan.extraScenes]) {
+        fs.writeFileSync(path.join(root, name), 'format: tscene\n.: {}\n');
+        fs.writeFileSync(path.join(root, name + '.meta'), JSON.stringify({ uuid: path.basename(name) }));
+    }
+    fs.writeFileSync(file, JSON.stringify(plan));
+    await run(engineA);
+    await withHost({}, async () => {
+        assert.equal((await run(engineA)).transport, 'project-host');
+        fs.writeFileSync(file, JSON.stringify({ ...plan, extraScenes: ['assets/Main.scene'] }));
+        const receipt = JSON.parse((await collect(client())).output);
+        assert.equal(receipt.stage, 'plan');
+        assert.equal(receipt.status, 'UNVERIFIED');
+    });
+});
 
 test('managed replay checks the inherited compiler, its inputs and splash files separately from the importer', async t => {
     const { cli, engineA, engineB, root, client, run } = splitFixture(t);
@@ -1234,4 +1291,217 @@ test('Effect diagnostics distinguish project paths and Cocos importer names with
     assert.equal(effectImportError(log, 'assets/Door.effect', ''), '');
     assert.match(effectImportError(log, 'other.effect', "Bundle doesn't contain fx/Door"), /EFX2205/);
     assert.equal(effectImportError(log, 'other.effect', 'runtime warning for Door'), '');
+});
+
+test('readPlan detects unmigrated root cocos.config.json sceneFormat mismatch without altering global projectSceneFormat', t => {
+    const { projectSceneFormat } = require('../scripts/engine-selection.cjs');
+    const { root, put } = fixture(t);
+    put('package.json', '{"pink":{"from":"pink"}}');
+    put('cocos.config.json', '{"sceneFormat":"text"}');
+    // Global projectSceneFormat still ignores root cocos.config.json.
+    assert.equal(projectSceneFormat(root), 'json');
+    for (const scene of ['assets/Main.scene', 'assets/Main.tscene']) {
+        put('settings/game-agent-playtest.json', JSON.stringify({ scene }));
+        const driver = put('driver.cjs', `void require(${JSON.stringify(path.join(__dirname, 'client.cjs'))}).main([], ${JSON.stringify({
+            root, clientFile: path.join(root, 'driver.cjs'), tools: { sdk: root, node: process.execPath, playwright: 'pw', chrome: 'ch' }, browser: '',
+        })});`);
+        const res = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], { cwd: root, encoding: 'utf8' });
+        assert.equal(res.status, 2, res.stderr + res.stdout);
+        const receipt = JSON.parse(res.stdout);
+        assert.equal(receipt.status, 'UNVERIFIED');
+        assert.equal(receipt.stage, 'plan');
+        assert.match(receipt.diagnostic, /cocos\.config\.json.*settings\/cocos\.config\.json/);
+    }
+});
+
+test('unmigratedRootSceneFormat detects top-level root override of nested settings and corrupt root config', t => {
+    const { unmigratedRootSceneFormat } = require('./client.cjs');
+    const { root, put } = fixture(t);
+    // Root top-level sceneFormat: "json" overrides nested settings.project.sceneFormat: "text" after merge.
+    put('cocos.config.json', JSON.stringify({ sceneFormat: 'json' }));
+    put('settings/cocos.config.json', JSON.stringify({ project: { sceneFormat: 'text' } }));
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), 'json');
+    // Top-level settings.sceneFormat: "text" overrides root top-level "json" -> safe.
+    put('settings/cocos.config.json', JSON.stringify({ sceneFormat: 'text' }));
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), null);
+    // Corrupt root cocos.config.json is flagged.
+    put('cocos.config.json', '{not-json');
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), 'corrupt');
+    put('cocos.config.json', '[]');
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), 'corrupt');
+    // mergedCandidates[1] invalid value is flagged as corrupt.
+    put('cocos.config.json', JSON.stringify({ sceneFormat: 'json', project: { sceneFormat: 'tex' } }));
+    fs.rmSync(path.join(root, 'settings/cocos.config.json'), { force: true });
+    assert.equal(unmigratedRootSceneFormat(root, 'json'), 'corrupt');
+    put('cocos.config.json', JSON.stringify({ project: { sceneFormat: 'tex' } }));
+    put('settings/cocos.config.json', JSON.stringify({ sceneFormat: 'text' }));
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), 'corrupt');
+    // Symlinked settings/cocos.config.json is followed instead of dropped.
+    put('cocos.config.json', JSON.stringify({ sceneFormat: 'json' }));
+    const targetConfig = put('real-settings.json', JSON.stringify({ sceneFormat: 'text' }));
+    fs.unlinkSync(path.join(root, 'settings/cocos.config.json'));
+    fs.symlinkSync(targetConfig, path.join(root, 'settings/cocos.config.json'));
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), null);
+    // Directory at cocos.config.json is flagged as corrupt (EISDIR, not skipped).
+    fs.unlinkSync(path.join(root, 'cocos.config.json'));
+    fs.mkdirSync(path.join(root, 'cocos.config.json'));
+    assert.equal(unmigratedRootSceneFormat(root, 'text'), 'corrupt');
+});
+
+test('readPlan surfaces corrupt settings/cocos.config.json as UNVERIFIED instead of falling back to json', t => {
+    const { root, put } = fixture(t);
+    put('settings/cocos.config.json', '{bad-json');
+    put('settings/game-agent-playtest.json', JSON.stringify({ scene: 'assets/Main.tscene' }));
+    const driver = put('driver.cjs', `void require(${JSON.stringify(path.join(__dirname, 'client.cjs'))}).main([], ${JSON.stringify({
+        root, clientFile: path.join(root, 'driver.cjs'), tools: { sdk: root, node: process.execPath, playwright: 'pw', chrome: 'ch' }, browser: '',
+    })});`);
+    const res = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', driver], { cwd: root, encoding: 'utf8' });
+    assert.equal(res.status, 2, res.stderr + res.stdout);
+    const receipt = JSON.parse(res.stdout);
+    assert.equal(receipt.status, 'UNVERIFIED');
+    assert.equal(receipt.stage, 'plan');
+    assert.match(receipt.diagnostic, /无法读取场景格式配置.*cocos\.config\.json/);
+    assert.doesNotMatch(receipt.diagnostic, /sceneFormat=json/);
+});
+
+test('playtestGuide trusts only validated matching receipts and proven install layouts', t => {
+    const { playtestGuide } = require('./web-source.cjs');
+    // Case 1: .agents/skills/... install with leftover unmanaged docs/game-agent/.../web-playtest.md.
+    {
+        const { root, put } = fixture(t);
+        put('settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put('.cocos-agent/agent-release.json', JSON.stringify({
+            format: 1, version: '4.0.0', digest: 'a'.repeat(64), pinkDocs: false, web: true, sceneFormat: 'text',
+            formatConflicts: ['.cocos-agent/web-playtest.md'],
+        }));
+        put('.cocos-agent/web-playtest.md', '# stale json\n');
+        put('docs/game-agent/cocos-game-development/references/web-playtest.md', '# leftover unmanaged docs\n');
+        const info = playtestGuide(root);
+        assert.equal(info.guide, null);
+        assert.equal(info.conflicting, true);
+    }
+    // Case 2: standaloneWeb (web: false) in text mode with leftover .cocos-agent/web-playtest.md.
+    {
+        const { root, put } = fixture(t);
+        put('settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put('.cocos-agent/agent-release.json', JSON.stringify({
+            format: 1, version: '4.0.0', digest: 'a'.repeat(64), pinkDocs: true, web: false, sceneFormat: 'text',
+        }));
+        put('.cocos-agent/web-playtest.md', '# leftover json guide\n');
+        put('docs/game-agent/cocos-game-development/references/web-playtest.md', '# text guide\n');
+        const info = playtestGuide(root);
+        assert.equal(info.guide, 'docs/game-agent/cocos-game-development/references/web-playtest.md');
+        assert.equal(info.conflicting, true);
+    }
+    // Case 3: corrupt agent-release.json while skill-install.json says text.
+    {
+        const { root, put } = fixture(t);
+        put('settings/cocos.config.json', '{"sceneFormat":"text"}');
+        put('.cocos-agent/agent-release.json', '{corrupt');
+        put('.cocos-agent/skill-install.json', JSON.stringify({
+            format: 1, skill: 'cocos-game-development', layout: 'docs/game-agent/cocos-game-development',
+            sceneFormat: 'text', files: {},
+        }));
+        put('.cocos-agent/web-playtest.md', '# leftover json guide\n');
+        put('docs/game-agent/cocos-game-development/references/web-playtest.md', '# text guide\n');
+        const info = playtestGuide(root);
+        assert.equal(info.guide, null);
+        assert.equal(info.conflicting, true);
+    }
+});
+
+test('replay and HUD shared node resolver resolves lone literal Enemy~2 and returns UNVERIFIED for sticky ~N keys and ambiguous siblings', () => {
+    const vm = require('node:vm');
+    const { renderer, withNodeResolver } = require('./hud.cjs');
+    const { sceneField, meshBindings } = require('./replay.cjs');
+    function makeNode(name, { children = [], components = {}, activeInHierarchy = true } = {}) {
+        return {
+            name, children, activeInHierarchy,
+            getChildByName: n => children.find(c => c.name === n) ?? null,
+            getComponent: type => components[type] ?? null,
+        };
+    }
+    const matLiteral = { effectAsset: { uuid: 'eff-1' }, effectName: 'e', passes: [{}] };
+    const meshLiteral = { enabled: true, enabledInHierarchy: true, getRenderMaterial: () => matLiteral };
+    const labelLiteral = { enabled: true, enabledInHierarchy: true, string: 'literal-enemy' };
+    const loneLiteral = makeNode('Enemy~2', { components: { 'cc.Label': labelLiteral, 'cc.MeshRenderer': meshLiteral } });
+    // After deleting Box (1st sibling), runtime children only hold [Box (was Box~2), Box (was Box~3)].
+    const box2 = makeNode('Box', { components: { 'cc.Label': { enabled: true, enabledInHierarchy: true, string: 'was-box-2' } } });
+    const box3 = makeNode('Box', { components: { 'cc.Label': { enabled: true, enabledInHierarchy: true, string: 'was-box-3' } } });
+    const wave = makeNode('Wave', { children: [loneLiteral, box2, box3] });
+    const scene = makeNode('Main', { children: [wave] });
+    const cc = { director: { getScene: () => scene } };
+
+    // Evaluate each wrapped function in an isolated vm context (matching Playwright page.evaluate serialization).
+    const evalIsolated = (fn, arg) => vm.runInNewContext(`(${withNodeResolver(fn).toString()})(arg)`, { cc, arg });
+
+    // 1. Lone literal node named 'Enemy~2' resolves cleanly across field, mesh, and HUD.
+    assert.equal(evalIsolated(sceneField, { node: 'Wave/Enemy~2', component: 'cc.Label', field: 'string' }), 'literal-enemy');
+    const literalBindings = evalIsolated(meshBindings, { spec: { nodes: ['Wave/Enemy~2'] }, expected: 'eff-1' });
+    assert.equal(literalBindings.bound, true);
+    assert.equal(literalBindings.targets[0].unverified, undefined);
+    evalIsolated(renderer, { nodePath: 'Wave/Enemy~2', enabled: false, mesh: false });
+    assert.equal(labelLiteral.enabled, false);
+
+    // 2. Sticky .tscene keys (numeric ~N and semantic ~tag) produce UNVERIFIED, never guessing by index or returning missing.
+    for (const sticky of ['Wave/Box~1', 'Wave/Box~2', 'Wave/Box~3', 'Wave/Panel~left', 'Wave/Panel~hud_1']) {
+        const fieldRes = evalIsolated(sceneField, { node: sticky, component: 'cc.Label', field: 'string' });
+        assert.equal(typeof fieldRes, 'object');
+        assert.match(fieldRes.__unverified, /粘性后缀键/);
+        const meshRes = evalIsolated(meshBindings, { spec: { nodes: [sticky] }, expected: 'eff-1' });
+        assert.equal(meshRes.bound, false);
+        assert.match(meshRes.targets[0].unverified, /粘性后缀键/);
+        assert.throws(() => evalIsolated(renderer, { nodePath: sticky, enabled: false, mesh: false }), /粘性后缀键/);
+    }
+
+    // 3. Duplicate literal sibling names ('Wave/Box') also produce UNVERIFIED instead of silently picking the first child.
+    const dupField = evalIsolated(sceneField, { node: 'Wave/Box', component: 'cc.Label', field: 'string' });
+    assert.equal(typeof dupField, 'object');
+    assert.match(dupField.__unverified, /同名子节点/);
+    const dupMesh = evalIsolated(meshBindings, { spec: { nodes: ['Wave/Box'] }, expected: 'eff-1' });
+    assert.equal(dupMesh.bound, false);
+    assert.match(dupMesh.targets[0].unverified, /同名子节点/);
+    assert.throws(() => evalIsolated(renderer, { nodePath: 'Wave/Box', enabled: false, mesh: false }), /同名子节点/);
+});
+
+test('playtest client and replay accept mixed-case .Tscene/.Scene suffixes in both scene and extraScenes', t => {
+    const { readPlan } = require('./client.cjs');
+    const { planOf } = require('./replay.cjs');
+    const { root } = fixture(t, 'cocos-mixed-ext-');
+    fs.mkdirSync(path.join(root, 'settings'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }));
+
+    const basePlan = {
+        intent: 'Press Space to jump',
+        steps: [{
+            requirement: 'Press Space to jump',
+            inputs: [{ key: 'Space' }],
+            observe: { node: 'Player', field: 'position.y' },
+            before: 0,
+            after: 1,
+        }],
+    };
+    const planPath = path.join(root, 'settings/game-agent-playtest.json');
+    for (const variant of [
+        { ...basePlan, scene: 'assets/Main.Tscene' },
+        { ...basePlan, scene: 'assets/main.tscene', extraScenes: ['assets/Sub.Tscene'] },
+    ]) {
+        fs.writeFileSync(planPath, JSON.stringify(variant));
+        const res = readPlan({ root, planPath });
+        assert.equal(res.error, undefined, JSON.stringify(res.error));
+        assert.equal(res.plan.scene, variant.scene);
+        const parsed = planOf(variant);
+        assert.equal(parsed.scene, variant.scene);
+    }
+
+    // Wrong format extension (mixed-case .Scene in text mode) must still be rejected by readPlan,
+    // while replay's planOf accepts both .Scene and .Tscene and rejects invalid extensions / traversal.
+    const jsonVariant = { ...basePlan, scene: 'assets/Main.Scene' };
+    fs.writeFileSync(planPath, JSON.stringify(jsonVariant));
+    const rejected = readPlan({ root, planPath });
+    assert.equal(rejected.error?.status, 'UNVERIFIED');
+    assert.equal(planOf(jsonVariant).scene, 'assets/Main.Scene');
+    assert.throws(() => planOf({ ...basePlan, scene: 'Assets/Main.tscene' }), /scene must be/);
+    assert.throws(() => planOf({ ...basePlan, scene: 'assets/Main.txt' }), /scene must be/);
+    assert.throws(() => planOf({ ...basePlan, scene: 'assets/../Main.Tscene' }), /scene must be/);
 });

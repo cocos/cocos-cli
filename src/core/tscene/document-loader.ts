@@ -386,6 +386,7 @@ export function openTsceneProject(options: {
             prefabLoader,
             unresolved: 'keep',
             tolerantOverrides: true,
+            rosterOpen: lookups.metadata.info.rosterOpen,
         });
         if (!compiled.ok) return undefined;
         backfillAssetUuids(compiled.objects, lookups, { mode: 'compile' });
@@ -442,6 +443,7 @@ export function loadTsceneDocument(
         prefabLoader: project.prefabLoader,
         suggestTypes: project.suggestTypes,
         unresolved: options.unresolved ?? 'keep',
+        rosterOpen: project.lookups.metadata.info.rosterOpen,
         ...(options.tolerantOverrides ? { tolerantOverrides: true } : {}),
     });
     if (!result.ok) {

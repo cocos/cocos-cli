@@ -12,8 +12,8 @@ cocos tools capabilities 自定义管线 --engine "$ENGINE"
 cocos tools capabilities gfx.Device.createBuffer --engine "$ENGINE" --kind api --exact
 cocos tools capabilities TiledMap.getLayers --engine "$ENGINE" --kind api --exact
 cocos tools capabilities cc/editor/color-utils.linearToSrgb8Bit --engine "$ENGINE" --kind editor
-cocos tools capabilities scene-query-current --cli "$CLI" --kind mcp --exact
-cocos tools capabilities SceneApi.queryCurrent --cli "$CLI" --kind editor --exact
+cocos tools capabilities assets-query-asset-info --cli "$CLI" --kind mcp --exact
+cocos tools capabilities AssetsApi.queryAssetInfo --cli "$CLI" --kind editor --exact
 cocos tools capabilities 微信 --cli "$CLI" --kind platform
 ```
 

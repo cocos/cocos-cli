@@ -34,7 +34,7 @@
 
 `new Material().initialize({ effectName: 'builtin-standard' })` 会同步调用 `EffectAsset.get`。Effect 资产加载后才注册。若 `EffectAsset.get('builtin-standard')` 返回 `null`，初始化可以正常返回，此时新材质的 `passes.length` 为 0。要使用降级材质时，检查 Effect 是否已注册及 Pass 数，再选择已验证可加载的材质。此时直接调用 `setProperty` 会对 `mainColor`、`roughness`、`metallic` 全部报 `illegal property name`，绑定到网格还可能在读取 `passes[0].localSetLayout` 时抛错。这三个属性均在该 Effect 的主 Pass 中声明。
 
-1. 在游戏项目中创建使用 `builtin-standard` 的材质资产。将它绑定到启动场景的 MeshRenderer 材质槽，或绑定到已随场景加载的组件字段 `@property(Material) baseMaterial: Material | null = null`，保存场景。若通过可选 Bundle 加载，等待材质加载完成后再创建使用它的网格。
+1. 在游戏项目中创建使用 `builtin-standard` 的材质资产。将它绑定到启动场景的 MeshRenderer 材质槽，或绑定到已随场景加载的组件字段 `@property(Material) baseMaterial: Material | null = null`，按当前工程场景格式保存并回读绑定。若通过可选 Bundle 加载，等待材质加载完成后再创建使用它的网格。
 2. 动态创建网格时，先确认 `baseMaterial?.effectAsset` 存在且 `baseMaterial.passes.length > 0`，再调用 `renderer.setSharedMaterial(baseMaterial, 0)`。单个对象的颜色或粗糙度通过 `renderer.getMaterialInstance(0)` 修改。确实需要独立创建材质时，可将已加载的 `baseMaterial.effectAsset` 传给 `initialize({ effectAsset })`。
 3. 重新构建并在浏览器启动目标场景。在调试包中，按本次 SDK 的 Effect 资产 UUID 检查各 Bundle 的 `config.json`，再检查运行时的 `effectAsset`、Pass 数和实际网格。构建器会从场景和 Bundle 的根资产递归收集依赖。仅在脚本中出现 Effect 名称，或仅将未引用的材质放在普通 `assets/` 目录，均不足以建立这条依赖。
 
@@ -84,7 +84,7 @@ cocos tools check-effect "$COCOS_CLI" "$COCOS_ENGINE" "$GAME/assets/effects/hit-
 ## 接入游戏并验收
 
 1. 用项目的资产工具刷新 `assets/effects`。通过 `assets-query-asset-info` 读取真实 effect UUID 和 `cc.EffectAsset` 类型。CLI 的 `src/core/assets/asset-handler/assets/effect.ts` 在 `generateEffectAsset` 中编译、记录头文件依赖、序列化结果，并在需要时重建管线布局。修改已有 effect 时保留其 `.meta`。
-2. 用当前引擎的 `editor/assets/default_file_content/material/default.mtl` 创建游戏材质，在编辑器里选择刚导入的 effect、选择 technique 0。通过 CLI 制作时将模板的 `_effectAsset.__uuid__` 替换为第 1 步返回的 UUID，刷新并取回新材质 UUID。把**材质**绑定到两份静态网格的 `MeshRenderer` 槽 0，保存并重开场景，核对两份绑定。[场景与资产工具](cli.md)
+2. 用当前引擎的 `editor/assets/default_file_content/material/default.mtl` 创建游戏材质，在编辑器里选择刚导入的 effect、选择 technique 0。通过 CLI 制作时将模板的 `_effectAsset.__uuid__` 替换为第 1 步返回的 UUID，刷新并取回新材质 UUID。把**材质**绑定到两份静态网格的 `MeshRenderer` 槽 0，按当前工程场景格式落盘并回读两份绑定。[场景与资产工具](cli.md)
 3. 在受击逻辑中获取命中对象的材质实例，进入受击时设为 1，效果结束或对象池回收时恢复 0。槽 0 没有共享材质时 `getMaterialInstance` 返回 `null`，先检查绑定。实现见引擎 `cocos/misc/renderer.ts` 和 `cocos/asset/assets/material.ts`。
 
 ```ts

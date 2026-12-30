@@ -10,7 +10,7 @@ import {
     RuntimeCompilationContext,
     ScriptDiagnostic,
 } from '../../metadata';
-import { AssetIndex, buildAssetIndex, IndexSource, normalizeAssetUuid } from '../asset-index';
+import { AliasCaseGroup, AssetIndex, buildAssetIndex, IndexSource, normalizeAssetUuid, parseAssetAliasRef } from '../asset-index';
 import {
     assetOccurrences,
     editTsceneAssets,
@@ -19,7 +19,8 @@ import {
     spliceText,
 } from '../asset-paths';
 import { COVERAGE_CODES, DiagnosticCode, DIAGNOSTICS } from '../codes';
-import { fragmentUuid } from '../common';
+import { assetFragment, fragmentUuid } from '../common';
+import { parseAssetMappingNode } from '../decode';
 import { ensureFormatDefaults, prepareFormatDefaults } from '../defaults';
 import {
     buildSceneTree,
@@ -39,7 +40,7 @@ import {
     isValidatableAssetFile,
 } from '../format-registry';
 import { createAssetIndexLookup, resolveAssetReferences } from '../ref-resolver';
-import { parseYamlSubset, YValue, yamlPointerAt } from '../yaml-subset';
+import { parseYamlSubset, scalarText, YValue, yamlPointerAt } from '../yaml-subset';
 import { checkJsonAssetReferences, checkReferences, FieldChecker } from './checks';
 import { Diagnostic, diagnostic, Reporter, sortDiagnostics } from './diagnostic';
 import { checkInstanceOverrides } from './overrides';
@@ -206,9 +207,10 @@ function fromCompiler(
     };
     const pointer = pointerAt(item.offset);
     // A repaired or unused $types entry has no unresolved component in the document.
-    if (item.code === DiagnosticCode.TYPE_UNKNOWN && item.severity === 'warning' && pointer?.startsWith('/$types/')) {
+    if (!metadata.info.rosterOpen && item.code === DiagnosticCode.TYPE_UNKNOWN && item.severity === 'warning' && pointer?.startsWith('/$types/')) {
         return diagnostic(DiagnosticCode.TYPE_UNKNOWN, message, displayFile, source, item.offset, pointer, {
             objectIndex: null, severity: 'warning', ...extra,
+            ...(item.message.includes(', using ') ? { fixable: true } : {}),
         });
     }
     if (item.code === DiagnosticCode.TYPE_UNKNOWN && (metadata.info.tier0Status !== 'ok' || metadata.info.rosterOpen)) {
@@ -353,7 +355,7 @@ export function applyJsonReferenceFixes(
     const parsed = parseJson(text);
     if (!parsed.ok) return { fixedText: text, fixes: [] };
     const json = parsed.document;
-    const resolved = resolveAssetReferences(json.value, createAssetIndexLookup(assets));
+    const resolved = resolveAssetReferences(json.value, createAssetIndexLookup(assets), { requirePinnedUuidForAlias: true });
     const fixable = resolved.diagnostics.filter(item => item.fix !== undefined);
     if (!fixable.length) return { fixedText: text, fixes: [] };
 
@@ -549,7 +551,8 @@ export function applyTsceneFixes(
         }
     }
     const objectsForRefs = postCompiler.document.objects;
-    const resolved = resolveAssetReferences(objectsForRefs as unknown as JsonValue, createAssetIndexLookup(assets), {
+    const assetLookup = createAssetIndexLookup(assets);
+    const resolved = resolveAssetReferences(objectsForRefs as unknown as JsonValue, assetLookup, {
         preferProjectAlias: true,
         allowBareInternalPath: true,
     });
@@ -573,6 +576,121 @@ export function applyTsceneFixes(
         }
         return { path: fallbackPath, uuid: targetUuid, targetUuid };
     };
+
+    // Rewrite non-conflicting asset-reference mappings (flow & block, including asset:// + __uuid__)
+    // to canonical scalars once resolveAssetReferences confirms there is no ASSET_REF_CONFLICT.
+    const mappingOffsets = new Set(
+        postCompiler.document.tscene!.diagnostics
+            .filter(d => d.code === DiagnosticCode.ASSET_REF_NONCANONICAL && d.offset !== null)
+            .map(d => d.offset!),
+    );
+    if (mappingOffsets.size > 0) {
+        const parsedFixed = parseYamlSubset(fixedText);
+        if (parsedFixed.ok) {
+            const pointerBeforeMappings = pointersOf(fixedText);
+            const mappingEdits: { start: number; end: number; text: string }[] = [];
+            const mappingFixes: AppliedFix[] = [];
+            const visitMappings = (node: YValue, parentColonOffset?: number) => {
+                if (node.kind === 'scalar') return;
+                if (node.kind === 'seq') {
+                    for (const item of node.items) visitMappings(item);
+                    return;
+                }
+                if (mappingOffsets.has(node.range.start)) {
+                    const parsed = parseAssetMappingNode(node);
+                    if (parsed) {
+                        if (parsed.rawType !== undefined) return;
+                        const ref: Record<string, string> = {};
+                        if (parsed.path !== undefined) ref.__path__ = parsed.path;
+                        const refUuid = (parsed.path !== undefined && parsed.fragment !== undefined
+                            ? fragmentUuid(parsed.path, parsed.fragment)
+                            : undefined) ?? parsed.validUuid;
+                        if (refUuid !== undefined) ref.__uuid__ = refUuid;
+                        const refCheck = resolveAssetReferences([ref], assetLookup, {
+                            preferProjectAlias: true,
+                            allowBareInternalPath: true,
+                        });
+                        const hasConflict = refCheck.diagnostics.some(d => d.code === DiagnosticCode.ASSET_REF_CONFLICT);
+                        const hasUnresolvedError = refUuid !== undefined && refCheck.diagnostics.some(d => d.severity === 'error');
+                        if (!hasConflict && !hasUnresolvedError) {
+                            const refDiag = refCheck.diagnostics.find(d => d.fix !== undefined);
+                            let decision: { path: string; uuid?: string; targetUuid?: string };
+                            let fixCode: DiagnosticCode = DiagnosticCode.ASSET_REF_NONCANONICAL;
+                            let fixKind: AppliedFix['kind'] = 'canonical-path';
+                            if (refDiag?.fix) {
+                                fixCode = refDiag.code;
+                                fixKind = refDiag.fix.kind;
+                                decision = refDiag.fix.kind === 'update-uuid'
+                                    ? pinnedTargetDecision(refDiag.fix.newUuid, refDiag.fix.pathUrl)
+                                    : refDiag.fix.kind === 'update-path'
+                                        ? pinnedTargetDecision(refDiag.fix.uuid, refDiag.fix.newPath)
+                                        : pinnedTargetDecision(refDiag.fix.newUuid, refDiag.fix.newPath);
+                            } else if (parsed.path !== undefined) {
+                                decision = pinnedTargetDecision(refUuid, parsed.path);
+                            } else {
+                                const looked = refUuid ? assets.lookup(refUuid) : undefined;
+                                if (looked?.status === 'found') {
+                                    decision = pinnedTargetDecision(looked.entry.uuid, looked.entry.pathUrl);
+                                } else {
+                                    decision = { path: `uuid://${refUuid}`, uuid: refUuid, targetUuid: refUuid };
+                                }
+                            }
+                            const isAliasOrUuid = decision.path.startsWith('asset://') || decision.path.startsWith('uuid://');
+                            const frag = !isAliasOrUuid && decision.uuid !== undefined
+                                ? assetFragment(decision.path, decision.uuid)
+                                : undefined;
+                            const targetScalar = frag !== undefined ? `${decision.path}#${frag}` : decision.path;
+                            let end = node.range.end;
+                            while (end > node.range.start && (fixedText[end - 1] === '\n' || fixedText[end - 1] === '\r')) end--;
+                            const isFlowNode = fixedText[node.range.start] === '{';
+                            let start = node.range.start;
+                            let replacement = scalarText(targetScalar, isFlowNode);
+                            if (
+                                !isFlowNode
+                                && parentColonOffset !== undefined
+                                && /^[ \t\r\n]*$/.test(fixedText.slice(parentColonOffset + 1, node.range.start))
+                            ) {
+                                start = parentColonOffset + 1;
+                                replacement = ` ${replacement}`;
+                            }
+                            if (!mappingEdits.some(taken => start < taken.end && taken.start < end)) {
+                                mappingEdits.push({ start, end, text: replacement });
+                                const reportedUuid = decision.targetUuid ?? decision.uuid;
+                                mappingFixes.push({
+                                    file: displayFile,
+                                    pointer: pointerBeforeMappings(node.range.start) ?? '',
+                                    code: fixCode,
+                                    kind: fixKind,
+                                    before: {
+                                        ...(parsed.path !== undefined ? { __path__: parsed.path } : {}),
+                                        ...(refUuid !== undefined ? { __uuid__: refUuid } : {}),
+                                        text: fixedText.slice(node.range.start, end),
+                                    },
+                                    after: {
+                                        __path__: decision.path,
+                                        ...(reportedUuid ? { __uuid__: reportedUuid } : {}),
+                                        text: targetScalar,
+                                    },
+                                });
+                            }
+                        }
+                        return;
+                    }
+                }
+                for (const entry of node.entries) {
+                    if (entry.key === '$raw' || entry.key === '$types') continue;
+                    const colon = fixedText.indexOf(':', entry.keyRange.end);
+                    const colonOffset = colon !== -1 && colon < entry.value.range.start ? colon : undefined;
+                    visitMappings(entry.value, colonOffset);
+                }
+            };
+            visitMappings(parsedFixed.value);
+            if (mappingEdits.length > 0) {
+                fixedText = spliceText(fixedText, mappingEdits);
+                fixes.push(...mappingFixes);
+            }
+        }
+    }
 
     for (const item of resolved.diagnostics) {
         const fix = item.fix;
@@ -923,6 +1041,55 @@ function scriptDiagToDiagnostic(item: ScriptDiagnostic, projectPath: string): Di
     };
 }
 
+function aliasCaseMessage(group: AliasCaseGroup): string {
+    return `Asset aliases differ only by case: ${group.entries.map(entry => `asset://${entry.alias} (${entry.url})`).join(', ')}`;
+}
+
+/** Check final text against the index after all files have had a chance to create aliases. */
+function reportAliasCaseCollisions(
+    assets: AssetIndex,
+    groups: ReadonlyMap<string, AliasCaseGroup>,
+    report: FileReport,
+    text: string,
+    referenced: Set<string>,
+): void {
+    // Double-quoted YAML may escape characters in the scheme.
+    if (!text.includes('asset://') && !text.includes('\\')) return;
+    const seen = new Set<string>();
+    const checkedRefs = new Set<string>();
+    const source = new SourceText(text);
+    const pointerAt = pointersOf(text);
+    const warn = (key: string, offset: number, message: string, candidates: string[]) => {
+        seen.add(key);
+        report.diagnostics.push(diagnostic(DiagnosticCode.ASSET_ALIAS_CASE_COLLISION, message,
+            report.file, source, offset, pointerAt(offset), { candidates }));
+    };
+    for (const { path, range } of assetOccurrences(text) ?? []) {
+        if (checkedRefs.has(path)) continue;
+        const parsed = parseAssetAliasRef(path);
+        if (!parsed?.valid) continue;
+        checkedRefs.add(path);
+        const { alias, subSuffix } = parsed;
+        const group = groups.get(alias.toLowerCase());
+        if (group && !seen.has(group.lowerAlias) && group.aliases.includes(alias)) {
+            warn(group.lowerAlias, range.start, aliasCaseMessage(group), group.entries.map(entry => entry.url));
+            referenced.add(group.lowerAlias);
+        }
+        if (!subSuffix) continue;
+        const key = `${alias}@${subSuffix.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        const siblings = assets.subAssetCaseCollisions(alias, subSuffix);
+        if (!siblings.length) continue;
+        const refs = [path, ...siblings];
+        const details = refs.map(ref => {
+            const lookup = assets.lookupAlias(ref);
+            return lookup.status === 'found' ? `${ref} (${lookup.entry.pathUrl})` : ref;
+        });
+        warn(key, range.start, `Sub-asset selectors differ only by case: ${details.join(', ')}`, refs);
+    }
+    if (seen.size) report.diagnostics = sortDiagnostics(report.diagnostics);
+}
+
 export function validate(options: ValidateOptions): ValidationResult {
     const resolvedEngine = resolveEngineIdentity({
         projectPath: options.projectPath,
@@ -986,6 +1153,7 @@ export function validate(options: ValidateOptions): ValidationResult {
                 writeFileSync(file, fixed.fixedText, 'utf8');
                 options.onWrite?.(file);
                 text = fixed.fixedText;
+                texts.set(file, text);
                 allFixes.push(...fixed.fixes);
                 if (fileNormalized) normalizedFiles.push(displayFile);
                 if (isText) project = undefined;
@@ -995,6 +1163,12 @@ export function validate(options: ValidateOptions): ValidationResult {
             ? validateTsceneFile(file, text, displayFile, metadata, assets, getProject(), options.projectPath)
             : validateJsonSceneFile(file, text, displayFile, metadata, assets, getProject(), options.projectPath);
         return fileFixes !== undefined ? { ...report, fixes: fileFixes, ...(fileNormalized ? { normalized: true } : {}) } : report;
+    });
+
+    const caseGroups = new Map(assets.aliasCaseCollisions().map(group => [group.lowerAlias, group]));
+    const referencedCaseGroups = new Set<string>();
+    files.forEach((file, i) => {
+        if (isTextSceneFile(file)) reportAliasCaseCollisions(assets, caseGroups, reports[i], texts.get(file)!, referencedCaseGroups);
     });
 
     // Coexistence collision checks (ASSET_FORMAT_COLLISION).
@@ -1060,6 +1234,13 @@ export function validate(options: ValidateOptions): ValidationResult {
             list.push(diag);
             metaWarnings.set(file, list);
         };
+        for (const group of caseGroups.values()) {
+            if (referencedCaseGroups.has(group.lowerAlias)) continue;
+            const first = group.entries[0];
+            const file = first.metaFile ? displayPath(options.projectPath, first.metaFile) : first.url;
+            pushMetaDiag(file, diagnostic(DiagnosticCode.ASSET_ALIAS_CASE_COLLISION, aliasCaseMessage(group),
+                file, null, null, '/userData/alias', { candidates: group.entries.map(entry => entry.url) }));
+        }
         for (const conflict of assets.aliasConflicts()) {
             if (referencedConflictAliases.has(conflict.alias)) continue;
             const urls = conflict.entries.map(e => e.url);
