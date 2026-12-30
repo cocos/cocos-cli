@@ -286,6 +286,24 @@ test('manual Web upgrades restore the launcher and pin on receipt failure and ke
     assert.equal(read(path.join(root, guide)), 'Edited during upgrade');
 });
 
+test('retries a busy tool profile only while the original binding is unchanged', t => {
+    const { put } = fixture(t);
+    const profile = put('profile.json', 'old');
+    const rename = fs.renameSync;
+    let calls = 0;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+        if (to !== profile || ++calls === 2) return rename(from, to);
+        if (calls === 3) fs.writeFileSync(profile, 'external edit');
+        throw Object.assign(new Error('busy'), { code: process.platform === 'win32' ? 'EPERM' : 'EBUSY' });
+    });
+    const update = () => installer.writeFile(profile, 'new', 0o600, installer.fileHash(profile));
+    update();
+    assert.equal(fs.readFileSync(profile, 'utf8'), 'new');
+    assert.throws(update, /文件在安装期间发生变化/);
+    assert.equal(fs.readFileSync(profile, 'utf8'), 'external edit');
+    assert.equal(calls, 3);
+});
+
 test('resumes upgrading a verified legacy installer with no previous Web receipt', t => {
     const { root, put } = fixture(t);
     const old = 'bench-preview.py';
