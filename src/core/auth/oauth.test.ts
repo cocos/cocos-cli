@@ -690,16 +690,17 @@ describe('oauth login with a service that publishes metadata', () => {
         expect(sudOauthBases('https://qa-auth.sud.tech/login')).toBeUndefined();
     });
 
-    it('keeps the configured SUD login page when metadata advertises the interface behind it', async () => {
+    it('opens the SUD login page when metadata advertises the interface behind it, and keeps the published token endpoint', async () => {
         const origin = 'https://qa-auth.sud.tech';
         const published: typeof fetch = async () => metadataResponse(origin, {
             authorization_endpoint: `${origin}/api/open/oauth2/authorize`,
-            token_endpoint: `${origin}/api/open/oauth2/token`,
+            // Not the host derived from the login host: the published token endpoint is the one used.
+            token_endpoint: 'https://published-token.example.test/oauth2/token',
             authorization_response_iss_parameter_supported: true,
         });
         expect(await resolveEndpoints({ COCOS_AUTH_URL: origin } as NodeJS.ProcessEnv, published)).toEqual({
             authorizationEndpoint: `${origin}/oauth/authorize`,
-            tokenEndpoint: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2/token',
+            tokenEndpoint: 'https://published-token.example.test/oauth2/token',
             issuer: origin,
             issuerRequired: true,
         });

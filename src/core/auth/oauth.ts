@@ -24,9 +24,9 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  * A labelled login host exchanges the token on the matching CLI host. COCOS_AUTH_URL may name the
  * login page, its /oauth prefix or the interface prefix. COCOS_TOKEN_URL overrides the token host.
  *
- * Endpoint priority: an explicit setting wins, then the paths of a configured SUD login host, then
- * the service metadata (RFC 8414), then the generic defaults. Metadata still names the issuer the
- * callback is checked against (RFC 9207).
+ * A SUD login host always opens its OAuth page, whatever its metadata (RFC 8414) advertises. The token
+ * endpoint is COCOS_TOKEN_URL when set, then the published one, then the one derived from the login host.
+ * Metadata also names the issuer the callback is checked against (RFC 9207).
  */
 export const OAUTH_CLIENT_ID = 'cocos-cli';
 
@@ -168,13 +168,11 @@ export interface AuthEndpoints {
 /**
  * The endpoints of the service the environment names.
  *
- * Priority, highest first:
- * 1. Explicit settings: COCOS_AUTH_URL names the login host, COCOS_TOKEN_URL names the token host.
- * 2. The documented paths of that configured SUD login host, including the browser page.
- * 3. The service metadata, when the host is not a SUD login deployment.
- * 4. The generic `/authorize` and `/token` paths.
+ * Authorization, highest first: the OAuth page of a SUD login host, the metadata, the generic `/authorize`.
+ * Token, highest first: COCOS_TOKEN_URL, the metadata, the host derived from a SUD login host, the generic `/token`.
  *
- * Metadata is still read when present: its issuer is the one the callback is checked against.
+ * The derived token host is a guess from the login host's name, so what the service publishes wins over it.
+ * When there is metadata, its issuer is the one the callback is checked against.
  */
 export async function resolveEndpoints(
     env: NodeJS.ProcessEnv = process.env,
@@ -195,10 +193,10 @@ export async function resolveEndpoints(
         : (metadata?.authorizationEndpoint ?? `${trimSlash(issuer)}${OAUTH_PATHS.authorize}`);
     let tokenEndpoint = configuredTokenEndpoint;
     if (!env.COCOS_TOKEN_URL?.trim()) {
-        if (sud) {
-            tokenEndpoint = `${sud.tokenBase}${OAUTH_PATHS.token}`;
-        } else if (metadata) {
+        if (metadata) {
             tokenEndpoint = metadata.tokenEndpoint;
+        } else if (sud) {
+            tokenEndpoint = `${sud.tokenBase}${OAUTH_PATHS.token}`;
         }
     }
     if (!metadata) {
