@@ -421,7 +421,7 @@ function projectSources(project, warnings, fallback, cli) {
         const bindings = selectLearningBindings(previous, { cli });
         return discover(project, bindings.engine, bindings.cli, gameMetadata(project), profile, fallback);
     } catch (error) {
-        if (cli && !['EACCES', 'EPERM'].includes(error.code)) throw error;
+        if (error.code === 'ENGINE_SELECTION' || (cli && !['EACCES', 'EPERM'].includes(error.code))) throw error;
         warnings.push(`无法读取项目的 SDK 绑定，请传 --engine 或 --cli 指定实际来源：${error.message}`);
         return {};
     }

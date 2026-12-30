@@ -9,7 +9,7 @@ export default [
     js.configs.recommended,
     ...tseslint.configs.recommended,
     {
-        files: ['**/*.{js,ts,tsx,vue}'],
+        files: ['**/*.{js,ts,tsx,vue}', 'static/game-tools/**/*.cjs'],
         languageOptions: {
             ecmaVersion: 2022,
             sourceType: 'commonjs',

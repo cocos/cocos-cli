@@ -129,7 +129,7 @@ function observe(args, db) {
         // defaults for projects without a tool profile and cannot shadow an installation.
         const engine = args.engine !== undefined || !profile.sdk ? bindings.engine : undefined;
         const cli = args.cli !== undefined || !profile.sdk ? bindings.cli : undefined;
-        captured = capture(args.project, args.override ?? engine, cli, cache, db, profile, args['default-sdk']);
+        captured = capture(args.project, engine, cli, cache, db, profile, args['default-sdk'], args.override);
     } catch (error) {
         if (denied(error)) throw new SourceAccessDenied();
         throw error;

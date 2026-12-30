@@ -8,7 +8,7 @@ const {
 const path = require('node:path');
 const { deflateSync } = require('node:zlib');
 const {
-    engineOverrideFor, missing, projectConfigSection, readJson, readToolProfile, realPath, resolveExecutable,
+    engineOverrideFor, missing, projectConfigSection, readJson, readToolProfile, realPath,
     sameSdk, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent,
 } = require('./engine-selection.cjs');
 const { sha256, sortedJson, utc } = require('./engine-format.cjs');
@@ -93,18 +93,27 @@ function selectLearningBindings(previous, { engine, cli }) {
     return bindings;
 }
 
-function discover(project, engine, cli, info, profile = readToolProfile(project), fallback) {
+function discover(project, engine, cli, info, profile = readToolProfile(project), fallback, engineOverride) {
+    const manualCli = Boolean(cli);
     const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
     const match = isFile(wrapper) && /<reference\s+path=["']([^"']*cc\.d\.ts)["']/.exec(readFileSync(wrapper, 'utf8'));
     const declared = match ? realPath(path.resolve(path.dirname(wrapper), match[1])) : undefined;
-    [cli] = selectCliSdk(project, { sdk: cli, profile, engineOverride: engine, fallback: profile.sdk ? undefined : fallback });
+    // A saved learning root describes what to inspect. Only a runtime override
+    // requires choosing a CLI able to build with a separate engine.
+    [cli] = selectCliSdk(project, { sdk: cli, profile, engineOverride, fallback: profile.sdk ? undefined : fallback });
+    engine = engineOverride ?? engine;
     if (cli) {
         cli = realPath(cli);
         if (!isFile(path.join(cli, 'package.json'))) throw new Error(`找不到 CLI package.json: ${cli}`);
-        if (!engine && splitEngineSelection(cli)) {
+        if (!engine && (splitEngineSelection(cli) || (!manualCli && sameSdk(profile, cli)))) {
             const override = engineOverrideFor(cli, undefined, sameSdk(profile, cli) && profile.engine);
             const { node } = selectToolPaths(profile);
-            engine = selectedEngine(project, cli, node, override.value).path;
+            try {
+                engine = selectedEngine(project, cli, node, override.value).path;
+            } catch (error) {
+                error.code ??= 'ENGINE_SELECTION';
+                throw error;
+            }
         }
         const bundled = path.join(cli, 'packages/engine');
         if (!engine && profile.sdk && isFile(path.join(bundled, 'package.json'))) engine = bundled;
@@ -213,9 +222,9 @@ function checkReadable(filename) {
     }
 }
 
-function capture(project, engine, cli, previousCache, db, profile, fallback) {
+function capture(project, engine, cli, previousCache, db, profile, fallback, engineOverride) {
     const projectInfo = gameMetadata(project);
-    const discovered = discover(project, engine, cli, projectInfo, profile, fallback);
+    const discovered = discover(project, engine, cli, projectInfo, profile, fallback, engineOverride);
     ({ engine, cli } = discovered);
     const { declared } = discovered;
     const files = Object.create(null);
@@ -349,7 +358,7 @@ function capture(project, engine, cli, previousCache, db, profile, fallback) {
             files['project/@versions'] = sortedJson(versions, { spaced: true });
         }
         function recordModules(relative, options, mtimeMs) {
-            const { designResolution, ...selected } = options || {};
+            const { designResolution: _designResolution, ...selected } = options || {};
             const data = Buffer.from(sortedJson(selected, { ascii: false, indent: 2 }));
             const digest = sha256(data);
             files[`project/${relative}#modules`] = digest;

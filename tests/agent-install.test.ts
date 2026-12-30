@@ -351,7 +351,8 @@ describe('cocos agent install', () => {
             else expect(readFileSync(helper, 'utf8')).toBe(edited);
         }
         writeFileSync(helper, oldHelper);
-        expect(run(game, '--upgrade').status).toBe(0);
+        const upgraded = run(game, '--upgrade');
+        if (upgraded.status !== 0) throw new Error(upgraded.stderr + upgraded.stdout);
         const submit = runNode(`${webTools}/web-request.cjs`, {
             input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: game, session_id: 'upgrade', prompt: 'Create a game' }),
         });
