@@ -108,7 +108,7 @@ describe('scene format boundaries on a temporary database', () => {
             writeFileSync(old, 'old');
             await check();
             const id = database.path2asset.get(old)!.uuid;
-            for (const lookup of [id, old, 'db://assets/Old.scene']) {
+            for (const lookup of [id, old, 'db://assets/Old.scene', 'assets/Old.scene']) {
                 expect(await Assets.queryAssetInfo(lookup)).toMatchObject({ uuid: id, url: 'db://assets/Old.scene' });
             }
 
@@ -169,7 +169,7 @@ describe('scene format boundaries on a temporary database', () => {
                 const asset = (await Assets.queryAssetInfo(file))!;
                 const expected = visible.includes(name) ? asset.uuid : null;
                 expect(tree.find(row => row.url === asset.url)?.uuid ?? null).toBe(expected);
-                for (const id of [asset.uuid, asset.url, file]) {
+                for (const id of [asset.uuid, asset.url, file, `assets/${name}`]) {
                     const info = await Assets.queryAssetInfo(id, ['uuid', 'type'], options);
                     expect(info?.uuid ?? null).toBe(expected);
                 }
