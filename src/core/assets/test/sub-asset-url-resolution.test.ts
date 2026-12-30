@@ -85,6 +85,22 @@ describe('sub-asset URL resolution with a real asset database', () => {
         await fse.remove(PATH.ROOT);
     });
 
+    it('rejects a readonly sub-asset save before changing the parent meta in memory or on disk', async () => {
+        const parent = database!.path2asset.get(PATH.SOURCE)!;
+        const child = parent.subAssets[LEGACY_CHILD_ID];
+        const original = await fse.readFile(PATH.SOURCE + '.meta', 'utf8');
+        const previous = structuredClone(parent.meta.subMetas[LEGACY_CHILD_ID].userData);
+        database!.options.readonly = true;
+
+        await expect(assetManager.saveAssetMeta(child.uuid, {
+            ...assetManager.queryAssetMeta(child.uuid)!,
+            userData: { speed: 4 },
+        })).rejects.toThrow(child.url);
+
+        expect(parent.meta.subMetas[LEGACY_CHILD_ID].userData).toEqual(previous);
+        expect(await fse.readFile(PATH.SOURCE + '.meta', 'utf8')).toBe(original);
+    });
+
     it('returns the same child for its current dbURL and preserved UUID', () => {
         const rootAsset = database!.path2asset.get(PATH.SOURCE);
         const childAsset = rootAsset?.subAssets[LEGACY_CHILD_ID];
