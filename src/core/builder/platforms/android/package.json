@@ -16,7 +16,8 @@
             {
                 "platform": "android",
                 "config": "./src/pink-config.js",
-                "hooks": "./src/hooks.js"
+                "hooks": "./src/hooks.js",
+                "editorHooks": "./dist/view/build-config-host.js"
             }
         ],
         "pinkConfiguration": [
@@ -96,7 +97,9 @@
     },
     "scripts": {
         "build:nls": "node ../../../../../workflow/build-platform-nls.js android",
-        "prepack": "npm run build:nls"
+        "prepack": "npm run build:nls",
+        "build-view": "node scripts/build-view.js",
+        "watch-view": "node scripts/build-view.js --watch"
     },
     "publisher": "pink-cli",
     "engines": {

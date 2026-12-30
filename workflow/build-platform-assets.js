@@ -2,8 +2,6 @@ const fs = require('fs');
 const path = require('path');
 const fse = require('fs-extra');
 
-// Incremental asset builds must not retain obsolete platform view bundles.
-require('./clean-platform-views').cleanPlatformViews();
 
 const srcPlatformsDir = path.join(__dirname, '..', 'src', 'core', 'builder', 'platforms');
 const distPlatformsDir = path.join(__dirname, '..', 'dist', 'core', 'builder', 'platforms');
@@ -30,7 +28,9 @@ for (const platformDir of platformDirs) {
     const distPlatformDir = path.join(distPlatformsDir, platformName);
     const copiedAssets = [];
 
-    for (const assetName of assetNames) {
+    const platformAssets = ['android', 'google-play', 'harmonyos-next'].includes(platformName)
+        ? [...assetNames, 'dist'] : assetNames;
+    for (const assetName of platformAssets) {
         const srcPath = path.join(platformDir, assetName);
         if (!fs.existsSync(srcPath)) {
             continue;

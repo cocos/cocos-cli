@@ -126,7 +126,7 @@ jobs:
           node --test workflow/test-runner.test.cjs workflow/postinstall.test.cjs
           npm run test:groups
 
-      - name: Verify platform settings and legacy view cleanup
+      - name: Verify platform settings and editor hook entries
         run: npm run test:platform-settings
 
       - name: Verify release script compression

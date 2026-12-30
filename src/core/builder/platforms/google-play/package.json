@@ -16,13 +16,16 @@
             {
                 "platform": "google-play",
                 "config": "./src/pink-config.js",
-                "hooks": "./src/hooks.js"
+                "hooks": "./src/hooks.js",
+                "editorHooks": "./dist/view/build-config-host.js"
             }
         ]
     },
     "scripts": {
         "build:nls": "node ../../../../../workflow/build-platform-nls.js google-play",
-        "prepack": "npm run build:nls"
+        "prepack": "npm run build:nls",
+        "build-view": "node scripts/build-view.js",
+        "watch-view": "node scripts/build-view.js --watch"
     },
     "publisher": "pink-cli",
     "engines": {
