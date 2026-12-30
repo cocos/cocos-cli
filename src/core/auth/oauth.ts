@@ -18,9 +18,11 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  * an authorization request without a challenge and of a token request whose verifier is missing or wrong.
  *
  * The SUD login page is https://auth.sud.tech, or the same host with an environment label in front.
- * Those pages are not the OAuth endpoints: authorization is under /api/open/oauth2/authorize.
+ * The browser opens its OAuth page, /oauth/authorize, which signs the user in when needed and keeps the request.
+ * /api/open/oauth2/authorize is the interface behind that page, not a page: without a session it redirects to
+ * the login page of another product, which asks for a `channel` and reports a missing URL parameter.
  * A labelled login host exchanges the token on the matching CLI host. COCOS_AUTH_URL may name the
- * login page or that OAuth prefix. COCOS_TOKEN_URL overrides the token host.
+ * login page, its /oauth prefix or the interface prefix. COCOS_TOKEN_URL overrides the token host.
  *
  * A service that publishes its metadata (RFC 8414) is taken at its word instead of the paths below: its
  * endpoints and its issuer, which the callback is then checked against (RFC 9207).
@@ -60,8 +62,11 @@ export const OAUTH_ENDPOINTS = {
     auth: 'https://auth.sud.tech',
 };
 
-/** The SUD OAuth endpoints sit under this prefix of the login-page host. */
-const SUD_OAUTH_PREFIX = '/api/open/oauth2';
+/** The page the browser opens sits under this prefix of the login-page host. */
+const SUD_OAUTH_PAGE_PREFIX = '/oauth';
+
+/** The OAuth interfaces, the token endpoint among them, sit under this prefix. Never opened in a browser. */
+const SUD_OAUTH_API_PREFIX = '/api/open/oauth2';
 
 /** Production login host. A labelled deployment puts its environment name in front of this host. */
 const SUD_LOGIN_HOST = 'auth.sud.tech';
@@ -86,7 +91,7 @@ function sudLoginLabel(hostname: string): string | undefined {
 }
 
 /**
- * The OAuth bases of a SUD login-page address, or of that address already written with the OAuth prefix.
+ * The OAuth bases of a SUD login-page address, or of that address already written with one of the OAuth prefixes.
  * Any other path is left as the caller wrote it.
  */
 export function sudOauthBases(issuer: string): { authorizationBase: string; tokenBase: string } | undefined {
@@ -104,21 +109,20 @@ export function sudOauthBases(issuer: string): { authorizationBase: string; toke
         return undefined;
     }
     const path = trimSlash(url.pathname);
-    if (path && path !== SUD_OAUTH_PREFIX) {
+    if (path && path !== SUD_OAUTH_PAGE_PREFIX && path !== SUD_OAUTH_API_PREFIX) {
         return undefined;
     }
-    const authorizationBase = `${url.origin}${SUD_OAUTH_PREFIX}`;
     return {
-        authorizationBase,
+        authorizationBase: `${url.origin}${SUD_OAUTH_PAGE_PREFIX}`,
         tokenBase: label
-            ? `https://${label}-${SUD_CLI_HOST_SUFFIX}${SUD_OAUTH_PREFIX}`
-            : authorizationBase,
+            ? `https://${label}-${SUD_CLI_HOST_SUFFIX}${SUD_OAUTH_API_PREFIX}`
+            : `${url.origin}${SUD_OAUTH_API_PREFIX}`,
     };
 }
 
 /**
  * The issuer of a SUD login deployment is the login-page origin.
- * `/api/open/oauth2` is only where the endpoints sit, so both documented spellings name the same issuer.
+ * `/oauth` and `/api/open/oauth2` are only where the endpoints sit, so every documented spelling names the same issuer.
  * Any other address stays the issuer as configured.
  */
 export function sudDeploymentIssuer(configured: string): string {
