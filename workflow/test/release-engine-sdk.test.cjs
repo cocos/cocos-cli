@@ -814,11 +814,13 @@ test('Electron release validates source, protects existing outputs and creates Z
             console.log('CDN miss');
             return new Response(null, { status: 404 });
         };
-        require('./workflow/release-ftp').checkEngineRebuild = async () => {
+        const ftp = require('./workflow/release-ftp');
+        let uploadedNode;
+        ftp.checkEngineRebuild = async () => {
             console.log('Checked SDK origin');
             if (mode === 'conflicting-sdk') throw Error('Conflicting Engine SDK record at origin');
         };
-        require('./workflow/release-ftp').uploadReleaseArchives = async (archive, releases) => {
+        ftp.uploadReleaseArchives = async (archive, releases) => {
             if (mode === 'upload-fails') throw Error('FTP is unavailable');
             const fs = require('node:fs'), path = require('node:path');
             const uploadedComponents = releases.find(release => release.type === 'npm-components');
@@ -835,13 +837,23 @@ test('Electron release validates source, protects existing outputs and creates Z
                 || uploadedParts?.zipFile !== partsZip || uploadedParts?.zipSha256 !== partsHash.sha256
                 || uploadedComponents?.zipFile !== componentsZip
                 || uploadedComponents?.zipSha256 !== sha256) throw Error('Unexpected FTP upload');
+            uploadedNode = releases.find(release => release.type === 'nodejs');
             console.log('SDK and npm ZIPs ready for FTP');
         };
         require('./workflow/upload-release-info').sendRequests = async requests => {
             if (mode === 'both' || mode === 'mixed') {
                 if (requests.some(request => JSON.stringify(request).includes('npm/component/'))) throw Error('Unexpected npm registration');
             } else if (mode !== 'upload' || requests.length !== 3) throw Error('Unexpected registration');
+            await new Promise(resolve => setImmediate(resolve));
             console.log('Validated metadata ready');
+        };
+        ftp.publishWindowsCliManifest = async release => {
+            const assert = require('node:assert/strict');
+            assert.ok(uploadedNode, 'Only an uploaded Node ZIP can update the manifest');
+            assert.deepEqual(release, { ...uploadedNode,
+                zipUrl: process.env.DOWNLOAD_BASE_URL + 'CocosSDK/' + require('node:path').basename(uploadedNode.zipFile),
+            });
+            console.log('Verified Node CLI manifest');
         };
         const gulp = require('./workflow/release');
         const failed = error => { if (error) { console.error(error); process.exitCode = 1; } };
@@ -926,11 +938,12 @@ test('Electron release validates source, protects existing outputs and creates Z
     }
     assert.equal(fs.readdirSync(bothDir).filter(name => name.endsWith('-npm-parts.zip')).length, 1);
     assert.equal(fs.readdirSync(bothDir).filter(name => name.endsWith('-npm-parts.json')).length, 1);
-    assert.match(both.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
+    assert.match(both.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready[\s\S]*Verified Node CLI manifest/);
     assert.match(both.stdout, /CDN miss[\s\S]*Checked SDK origin[\s\S]*Scanning project files/);
     const mixed = run(path.join(work, 'mixed'), 'mixed');
     assert.equal(mixed.status, 0, mixed.stdout + mixed.stderr);
     assert.match(mixed.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
+    assert.doesNotMatch(mixed.stdout, /Verified Node CLI manifest/);
     const output = path.join(work, 'valid release');
     const result = run(output);
     assert.ifError(result.error);
@@ -1117,6 +1130,7 @@ test('Electron release validates source, protects existing outputs and creates Z
     const upload = run(uploadedDir, 'upload');
     assert.equal(upload.status, 0, upload.stdout + upload.stderr);
     assert.match(upload.stdout, /SDK and npm ZIPs ready for FTP[\s\S]*Validated metadata ready/);
+    assert.doesNotMatch(upload.stdout, /Verified Node CLI manifest/);
     const zipFilename = 'custom-npm-components.zip';
     const zipUrl = 'https://cdn.example.test/npm/component/' + zipFilename;
     const { sha256: zipSha256 } = await hashReleaseZip(path.join(uploadedDir, zipFilename));

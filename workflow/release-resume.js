@@ -123,6 +123,8 @@ async function resume(args) {
             fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
         }
         await management.sendRequests(requests);
+        const node = releases.find(target => target.type === 'nodejs');
+        if (node) await ftp.publishWindowsCliManifest(node);
     } finally {
         if (archive.workspace) await fs.promises.rm(archive.workspace, { recursive: true, force: true });
     }

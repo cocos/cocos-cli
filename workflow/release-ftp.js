@@ -1,5 +1,7 @@
 const path = require('node:path');
 const { engineRecordName } = require('./release-engine-sdk');
+const { windowsCliRecord, verifyMiniGameEntries, shouldPromote } = require('./release-windows-cli');
+const { statSync } = require('node:fs');
 const { Readable, Writable } = require('node:stream');
 const { createHash, randomUUID } = require('node:crypto');
 const { Client } = require('basic-ftp');
@@ -50,7 +52,8 @@ async function uploadFile(session, file, name, expectedSha256) {
     try {
         await client.uploadFrom(file, temporary);
         if (expectedSha256 && await remoteSha256(client, temporary) !== expectedSha256) {
-            const type = name.endsWith('.zip') ? 'ZIP' : name.endsWith('.tgz') ? 'npm archive' : 'platform lock';
+            const type = name === 'latest-win.json' ? 'CLI manifest'
+                : name.endsWith('.zip') ? 'ZIP' : name.endsWith('.tgz') ? 'npm archive' : 'platform lock';
             throw new Error('Uploaded ' + type + ' SHA-256 mismatch: ' + name);
         }
         await client.rename(temporary, name);
@@ -122,17 +125,7 @@ async function uploadZip(session, file, name, sha256) {
 async function checkEngineRecord(client, key, record) {
     const entries = await client.list();
     if (!entries.some(entry => entry.name === key)) return false;
-    const chunks = [];
-    let bytes = 0;
-    await client.downloadTo(new Writable({
-        write(chunk, encoding, done) {
-            bytes += chunk.length;
-            if (bytes > 64 * 1024) return done(new Error('Oversized Engine SDK record: ' + key));
-            chunks.push(chunk);
-            done();
-        },
-    }), key);
-    const current = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const current = await readRecord(client, key);
     if (record && Object.entries(record).every(([field, value]) => current?.[field] === value)) return true;
     // A CDN miss alone is not proof of deletion. Only repair a dangling record at the FTP origin.
     if (current && engineRecordName(current) === key && /^[\w.+-]+\.zip$/i.test(current.artifactName)
@@ -237,18 +230,55 @@ async function uploadReleaseArchives(archive, cliReleases, env = process.env, cl
     }
 }
 
-async function readPlatformNpmRecord(client) {
+async function readRecord(client, name) {
     const chunks = [];
     let bytes = 0;
     await client.downloadTo(new Writable({
         write(chunk, encoding, done) {
             bytes += chunk.length;
-            if (bytes > 64 * 1024) return done(new Error('Oversized platform npm release record'));
+            if (bytes > 64 * 1024) return done(new Error('Oversized FTP record: ' + name));
             chunks.push(chunk);
             done();
         },
-    }), receiptName);
+    }), name);
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+// Called only after the SDK upload (including its remote SHA-256 check) and registration.
+async function publishWindowsCliManifest(release, env = process.env, client) {
+    const record = windowsCliRecord(release, env.DOWNLOAD_BASE_URL);
+    if (!record) return;
+    validateFtpEnvironment(env);
+    verifyMiniGameEntries(release.zipFile);
+    client ??= new Client();
+    const name = 'latest-win.json';
+    const directory = sdkArchiveRoot(env.DOWNLOAD_BASE_URL, 'nodejs').pathname;
+    const reconnect = async () => {
+        await connectFtp(client, env);
+        await client.cd(directory);
+    };
+    try {
+        await reconnect();
+        const session = { client, reconnect, directory };
+        await withUploadLock(session, name, async () => {
+            const entries = await client.list();
+            const current = entries.some(entry => entry.name === name) ? await readRecord(client, name) : undefined;
+            if (!shouldPromote(current, record)) {
+                console.log('Keeping current ' + name + ' for an older or identical Windows CLI');
+                return;
+            }
+            // FTP has verified the bytes. Check public availability without downloading a second 1 GB ZIP.
+            const response = await fetch(record.url, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(30000) });
+            if (response.status !== 200 || response.headers.get('content-length') !== String(statSync(release.zipFile).size)) {
+                throw new Error('Public Windows CLI ZIP unavailable or incomplete. Retry with release:resume after CDN propagation.');
+            }
+            const data = JSON.stringify(record, null, 2) + '\n';
+            await uploadFile(session, Readable.from([data]), name, createHash('sha256').update(data).digest('hex'));
+            console.log('Updated ' + directory + name + ' for ' + path.basename(release.zipFile));
+        });
+    } finally {
+        client.close();
+    }
 }
 
 async function uploadPlatformNpmArchives(packages, { lockContent, env = process.env, client = new Client() } = {}) {
@@ -287,7 +317,7 @@ async function uploadPlatformNpmArchives(packages, { lockContent, env = process.
             await withUploadLock(session, receiptName, async () => {
                 const entries = await client.list();
                 if (entries.some(entry => entry.name === receiptName)) {
-                    const published = validatePlatformNpmRecord(await readPlatformNpmRecord(client), record);
+                    const published = validatePlatformNpmRecord(await readRecord(client, receiptName), record);
                     if (releaseId !== undefined && published.sha256 !== record.sha256) {
                         throw new Error('Platform npm release record digest does not match the release lock: ' + record.platform);
                     }
@@ -327,4 +357,4 @@ async function uploadPlatformNpmArchives(packages, { lockContent, env = process.
     }
 }
 
-module.exports = { uploadReleaseArchives, uploadPlatformNpmArchives, validateFtpEnvironment, checkEngineRebuild };
+module.exports = { uploadReleaseArchives, publishWindowsCliManifest, uploadPlatformNpmArchives, validateFtpEnvironment, checkEngineRebuild };
