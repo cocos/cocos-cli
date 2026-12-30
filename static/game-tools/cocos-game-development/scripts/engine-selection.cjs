@@ -314,8 +314,18 @@ function legacyEngineConfig(project, explicit) {
         return legacy;
     }
     if (!explicit) throw new Error('当前 CLI 不支持 package.json 的 engineSdk，请升级 CLI 或用 --engine-path 指定匹配版本的引擎。');
+    // Old SDKs cannot validate a package binding. Check its shape before
+    // translating it to the version-only request those SDKs understand.
+    if (pin?.type !== 'official' && pin?.type !== 'custom') throw new Error('engineSdk.type must be official or custom');
+    if ('path' in pin) throw new Error('engineSdk.path is not supported in package.json');
+    if (pin.type === 'custom') {
+        const name = pin.dirName;
+        if (typeof name !== 'string' || !name.trim() || name !== name.trim() || /[\\/:\0]|\.$/.test(name)) {
+            throw new Error('engineSdk.dirName must be a single directory name');
+        }
+    }
     const { version } = readJson(path.join(explicit, 'package.json'));
-    if (!pin?.version || pin.version !== version) {
+    if (typeof pin.version !== 'string' || !pin.version || pin.version !== version) {
         throw new Error(`engineSdk.version requires ${pin?.version}; actual ${version}`);
     }
     return { version };
@@ -378,9 +388,9 @@ function inspectionEngineOverride(project, args) {
     const explicit = args['engine-path'];
     if (explicit === undefined) return undefined;
     if (args.engine !== undefined) throw new Error('请单独使用 --engine-path 或 --engine。');
-    const sdk = args['default-sdk'] || selectCliSdk(project, { sdk: args.cli, engineOverride: explicit })[0];
+    const [sdk] = selectCliSdk(project, { sdk: args.cli, fallback: args['default-sdk'], engineOverride: explicit });
     if (!sdk || !explicit.trim()) throw new Error('--engine-path 需要可用的 CLI 和有效的引擎目录。');
-    return selectedEngine(project, sdk, process.execPath, path.resolve(explicit)).path;
+    return { cli: sdk, engine: selectedEngine(project, sdk, process.execPath, path.resolve(explicit)).path };
 }
 
 // Read the binding without loading an SDK or requiring an installed browser.

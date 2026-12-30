@@ -129,7 +129,8 @@ function observe(args, db) {
         // defaults for projects without a tool profile and cannot shadow an installation.
         const engine = args.engine !== undefined || !profile.sdk ? bindings.engine : undefined;
         const cli = args.cli !== undefined || !profile.sdk ? bindings.cli : undefined;
-        captured = capture(args.project, engine, cli, cache, db, profile, args['default-sdk'], args.override);
+        // Keep the verified temporary pair together, even if learning has a different saved CLI.
+        captured = capture(args.project, args.override?.engine ?? engine, args.override?.cli ?? cli, cache, db, profile, args['default-sdk']);
     } catch (error) {
         if (denied(error)) throw new SourceAccessDenied();
         throw error;
@@ -470,7 +471,7 @@ function main(argv = process.argv.slice(2)) {
     args.override = inspectionEngineOverride(args.project, args);
     if (args.command === 'task') {
         if (args.auto) throw new Error('--auto 请与 check 一起使用');
-        showTask(args.project, args.task, { engine: args.override ?? args.engine, cli: args.cli, fallback: args['default-sdk'] });
+        showTask(args.project, args.task, args.override ?? { engine: args.engine, cli: args.cli, fallback: args['default-sdk'] });
         return;
     }
     const target = path.join(args.project, STATE_FILE);

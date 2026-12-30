@@ -93,15 +93,12 @@ function selectLearningBindings(previous, { engine, cli }) {
     return bindings;
 }
 
-function discover(project, engine, cli, info, profile = readToolProfile(project), fallback, engineOverride) {
+function discover(project, engine, cli, info, profile = readToolProfile(project), fallback) {
     const manualCli = Boolean(cli);
     const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
     const match = isFile(wrapper) && /<reference\s+path=["']([^"']*cc\.d\.ts)["']/.exec(readFileSync(wrapper, 'utf8'));
     const declared = match ? realPath(path.resolve(path.dirname(wrapper), match[1])) : undefined;
-    // A saved learning root describes what to inspect. Only a runtime override
-    // requires choosing a CLI able to build with a separate engine.
-    [cli] = selectCliSdk(project, { sdk: cli, profile, engineOverride, fallback: profile.sdk ? undefined : fallback });
-    engine = engineOverride ?? engine;
+    [cli] = selectCliSdk(project, { sdk: cli, profile, fallback: profile.sdk ? undefined : fallback });
     if (cli) {
         cli = realPath(cli);
         if (!isFile(path.join(cli, 'package.json'))) throw new Error(`找不到 CLI package.json: ${cli}`);
@@ -222,9 +219,9 @@ function checkReadable(filename) {
     }
 }
 
-function capture(project, engine, cli, previousCache, db, profile, fallback, engineOverride) {
+function capture(project, engine, cli, previousCache, db, profile, fallback) {
     const projectInfo = gameMetadata(project);
-    const discovered = discover(project, engine, cli, projectInfo, profile, fallback, engineOverride);
+    const discovered = discover(project, engine, cli, projectInfo, profile, fallback);
     ({ engine, cli } = discovered);
     const { declared } = discovered;
     const files = Object.create(null);

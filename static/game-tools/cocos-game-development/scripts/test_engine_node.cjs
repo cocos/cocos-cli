@@ -75,6 +75,15 @@ test('older SDKs cannot silently ignore the engine pinned in package.json', t =>
     assert.throws(() => select(), /package.json.*engineSdk/);
     assert.throws(() => select(bundled), /4.0.0.*4.0.3/);
     assert.equal(select(engine).path, engine);
+    for (const [pin, field] of [
+        [{ version: '4.0.0' }, /engineSdk.type/],
+        [{ type: 'custom', version: '4.0.0' }, /engineSdk.dirName/],
+        [{ type: 'custom', version: '4.0.0', dirName: '../team' }, /engineSdk.dirName/],
+        [{ type: 'official', version: '4.0.0', path: engine }, /engineSdk.path/],
+    ]) {
+        put(project, 'package.json', JSON.stringify({ engineSdk: pin }));
+        assert.throws(() => select(engine), field);
+    }
     put(project, 'package.json', '{}');
     put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engine } }));
     assert.equal(selectedEngine(project, cli, process.execPath).path, engine);
@@ -168,7 +177,11 @@ test('a learning-only engine leaves CLI discovery alone, unlike a runtime overri
 });
 
 test('an installed legacy SDK cannot mask a project or global selection during inspection', t => {
-    const { cli, project, root, engine, put } = fixture(t);
+    const { cli, project, root, engine, put, copyEngineResolver } = fixture(t);
+    const current = path.join(root, 'current');
+    copyEngineResolver(current);
+    put(current, 'dist/cli.js', '');
+    put(current, 'package.json', '{}');
     put(cli, 'dist/cli.js', '');
     put(cli, 'packages/engine/package.json', '{"version":"4.0.3"}');
     put(cli, 'packages/engine/cc.config.json', '{}');
@@ -185,6 +198,12 @@ test('an installed legacy SDK cannot mask a project or global selection during i
         for (const result of [runTool(project, 'engine-update', 'sources'), runTool(project, 'capabilities', '--kind', 'feature', '--json')]) {
             assert.notEqual(result.status, 0);
             assert.match(result.stderr, /不支持.*engineSdk/);
+        }
+        const override = ['--default-sdk', current, '--engine-path', engine];
+        for (const result of [runTool(project, 'engine-update', ...override, 'sources'),
+            runTool(project, 'capabilities', ...override, '--kind', 'feature', '--json')]) {
+            assert.notEqual(result.status, 0);
+            assert.match(result.stderr, /旧版一体式 SDK 不支持独立引擎路径/);
         }
     }
     assert.equal(runTool(project, 'engine-update', '--cli', cli, 'sources').status, 0);

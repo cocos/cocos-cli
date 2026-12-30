@@ -500,7 +500,7 @@ function main(argv = process.argv.slice(2)) {
         return resolved;
     }
     project = root('project', project);
-    engine = root('engine', inspectionEngineOverride(project || process.cwd(), values) ?? engine);
+    engine = root('engine', inspectionEngineOverride(project || process.cwd(), values)?.engine ?? engine);
     cli = root('cli', cli);
     const query = (positionals[0] ?? '').trim();
     if (!query && kind === 'source') throw new Error('--kind source 需要查询字词');
