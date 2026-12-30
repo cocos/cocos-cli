@@ -7,7 +7,7 @@ import type { SceneApi } from '../api/scene/scene';
 import type { SystemApi } from '../api/system/system';
 import { SchemaProjectPath, SchemaPort, SchemaProjectType, TProjectPath, TPort, TProjectType } from './schema';
 import { param } from './decorator/decorator';
-import type { TPlatform, TBuildOption, TPlatformCanMake, TBuildDest, TUploadAccessToken } from './builder/schema';
+import type { TPlatform, TBuildOption, TPlatformCanMake, TBuildDest, TUploadAccessToken, TUploadOptions } from './builder/schema';
 import { importPackModule } from '../core/packs';
 
 export class CocosAPI {
@@ -122,9 +122,9 @@ export class CocosAPI {
      * @param platform
      * @param dest
      */
-    public static async uploadProject(platform: TPlatform, dest: TBuildDest, accessToken?: TUploadAccessToken) {
+    public static async uploadProject(platform: TPlatform, dest: TBuildDest, accessToken?: TUploadAccessToken, uploadOptions?: TUploadOptions) {
         const { default: Launcher } = await import('../core/launcher');
-        return await Launcher.upload(platform, dest, accessToken);
+        return await Launcher.upload(platform, dest, accessToken, uploadOptions);
     }
 
     /**

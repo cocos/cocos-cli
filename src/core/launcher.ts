@@ -1,12 +1,13 @@
+import type { TUploadOptions } from '../api/builder/schema';
 import { join } from 'path';
-import type { IBuildCommandOption, Platform } from './builder/@types/protected';
+import type { IBuildCommandOption, IBuildResultData, Platform } from './builder/@types/protected';
 import utils from './base/utils';
 import { newConsole } from './base/console';
 import { startServer } from '../server';
 import { GlobalConfig, GlobalPaths } from '../global';
 import { ensureProjectOwnership, releaseProjectOwnership, ProjectBackendError, type ProjectBackendLease } from './project-backend/ownership';
 import { IMPORT_PACKS } from './project-backend/runtime';
-import { importPackModule, loadPack, packEngineParts, resolvePackOrder } from './packs';
+import { importPackModule, loadPack, packEngineParts, requirePackModule, resolvePackOrder } from './packs';
 
 /**
  * HTTP 服务启动之后再启动的包。
@@ -168,18 +169,19 @@ export default class Launcher {
         });
     }
 
-    static async upload(platform: Platform, dest: string, accessToken?: string) {
+    static upload(platform: Platform, dest: string, accessToken?: string): Promise<IBuildResultData>;
+    static upload(platform: Platform, dest: string, accessToken: string | undefined, uploadOptions?: TUploadOptions): Promise<IBuildResultData>;
+    static async upload(platform: Platform, dest: string, accessToken?: string, uploadOptions?: TUploadOptions): Promise<IBuildResultData> {
         GlobalConfig.mode = 'simple';
         const { init, executeBuildStageTask } = await loadBuilder();
+        const { getUploadStageOptions } = requirePackModule<typeof import('./builder/share/platforms-options')>(
+            'build-core', 'core/builder/share/platforms-options',
+        );
         await init([platform]);
         return await executeBuildStageTask('command upload', 'upload', {
             platform,
             dest,
-            packages: accessToken ? {
-                [platform]: {
-                    accessToken,
-                },
-            } : undefined,
+            ...getUploadStageOptions(platform, accessToken, uploadOptions),
         });
     }
 
