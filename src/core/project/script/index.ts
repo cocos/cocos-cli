@@ -5,10 +5,13 @@ import { ProjectInfo, ProjectType } from '../@types/public';
 import { safeOutputJSON } from '../utils';
 
 import { createDefaultEngineSettings, defaultProjectSettings } from './settings-template';
-import { queued } from '../../../entry/store';
 import { GlobalPaths } from '../../../global';
 import { importPackModule } from '../../packs';
 import { clearProjectFormatModeCache } from '../../tscene/format-registry';
+
+const { updateProjectPackage } = require('../../../../workflow/engine-path') as {
+    updateProjectPackage: (root: string, change: (info: ProjectInfo) => void) => ProjectInfo;
+};
 
 export interface IProject {
     /**
@@ -229,10 +232,7 @@ export class Project implements IProject {
 
     public async updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean> {
         try {
-            const file = this.pkgPath;
-            return await queued(file, async () => {
-                // PinK may have changed engineSdk or fallbackCli since the project was opened.
-                let info: ProjectInfo = await readJSON(file);
+            this._info = updateProjectPackage(this.path, info => {
                 if (typeof keyOrValue === 'string') {
                     const keys = keyOrValue.split('.');
                     let current = info;
@@ -250,7 +250,7 @@ export class Project implements IProject {
                     const finalKey = keys[keys.length - 1];
                     current[finalKey] = value;
                 } else {
-                    info = { ...info, ...keyOrValue };
+                    Object.assign(info, keyOrValue);
                 }
 
                 const finalKey = keys[keys.length - 1];

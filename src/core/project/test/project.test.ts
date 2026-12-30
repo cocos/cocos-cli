@@ -3,6 +3,8 @@ import { ProjectInfo } from '../@types/public';
 import { safeOutputJSON } from '../utils';
 import { existsSync, readJSON } from 'fs-extra';
 import { join } from 'path';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { v4 } from 'node-uuid';
 
 // Mock dependencies
@@ -153,14 +155,17 @@ describe('Project', () => {
 
     describe('updateInfo method', () => {
 
+        let root: string;
+        let file: string;
         beforeEach(async () => {
-            mockExistsSync.mockReset();
-            mockExistsSync.mockImplementation(() => false);
-            await Project.create(mockProjectPath);
-            mockExistsSync.mockImplementation((path) => path === mockProjectPath || path === mockPackageJsonPath);
+            root = mkdtempSync(join(tmpdir(), 'project-update-'));
+            file = join(root, 'package.json');
+            writeFileSync(file, JSON.stringify(mockProjectInfo));
+            mockExistsSync.mockReturnValue(true);
             mockReadJSON.mockImplementation(async () => structuredClone(mockProjectInfo));
-            await project.open(mockProjectPath);
+            await project.open(root);
         });
+        afterEach(() => rmSync(root, { recursive: true, force: true }));
 
         test('should update successfully with full ProjectInfo object', async () => {
             const newInfo: ProjectInfo = {
@@ -172,7 +177,7 @@ describe('Project', () => {
             const result = await project.updateInfo(newInfo);
 
             expect(result).toBe(true);
-            expect(mockSafeOutputJSON).toHaveBeenCalledWith(mockPackageJsonPath, newInfo);
+            expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(newInfo);
         });
 
         test('should update successfully with key-value pair', async () => {
@@ -180,7 +185,7 @@ describe('Project', () => {
 
             expect(result).toBe(true);
             expect(project.getInfo('name')).toBe('updated-name');
-            expect(mockSafeOutputJSON).toHaveBeenCalled();
+            expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(project.getInfo());
         });
 
         test('should update successfully with nested key-value pair', async () => {
@@ -188,7 +193,7 @@ describe('Project', () => {
 
             expect(result).toBe(true);
             expect(project.getInfo('creator.version')).toBe('4.1.0');
-            expect(mockSafeOutputJSON).toHaveBeenCalled();
+            expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(project.getInfo());
         });
 
         test('should create intermediate objects for non-existing nested path', async () => {
@@ -196,23 +201,47 @@ describe('Project', () => {
 
             expect(result).toBe(true);
             expect(project.getInfo('new.nested.property')).toBe('test-value');
-            expect(mockSafeOutputJSON).toHaveBeenCalled();
+            expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(project.getInfo());
         });
 
-        test('should return false when saving fails', async () => {
-            mockSafeOutputJSON.mockResolvedValue(false);
+        test('updateInfo should create intermediate objects for deep nested path', async () => {
 
-            const result = await project.updateInfo<string>('name', 'updated-name');
+            const result = await project.updateInfo('a.b.c.d', 'deep-value');
 
-            expect(result).toBe(false);
+            expect(result).toBe(true);
+            expect(project.getInfo('a.b.c.d')).toBe('deep-value');
+            expect(project.getInfo('a')).toEqual({
+                b: {
+                    c: {
+                        d: 'deep-value'
+                    }
+                }
+            });
         });
 
-        test('should return false when an exception occurs during update', async () => {
-            mockSafeOutputJSON.mockRejectedValue(new Error('Write failed'));
+        test('should not recreate a package deleted since open', async () => {
+            rmSync(file);
+            expect(await project.updateInfo('name', 'updated-name')).toBe(false);
+            expect(project.getInfo('name')).toBe(mockProjectInfo.name);
+            expect(readdirSync(root)).toEqual([]);
+        });
 
-            const result = await project.updateInfo<string>('name', 'updated-name');
+        test('should release the lock after a malformed package is repaired', async () => {
+            writeFileSync(file, '{broken');
+            expect(await project.updateInfo('name', 'updated-name')).toBe(false);
+            expect(readFileSync(file, 'utf8')).toBe('{broken');
+            expect(readdirSync(root)).toEqual(['package.json']);
+            writeFileSync(file, JSON.stringify(mockProjectInfo));
+            expect(await project.updateInfo('name', 'updated-name')).toBe(true);
+        });
 
-            expect(result).toBe(false);
+        test('should return false on a failed write and leave the previous snapshot intact', async () => {
+            const circular: Record<string, unknown> = {};
+            circular.self = circular;
+            expect(await project.updateInfo('extra', circular)).toBe(false);
+            expect(project.getInfo()).toEqual(mockProjectInfo);
+            expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(mockProjectInfo);
+            expect(readdirSync(root)).toEqual(['package.json']);
         });
     });
 
@@ -229,21 +258,6 @@ describe('Project', () => {
             const result = project.getInfo('nested.property');
 
             expect(result).toBe(null);
-        });
-
-        test('updateInfo should create intermediate objects for deep nested path', async () => {
-
-            const result = await project.updateInfo('a.b.c.d', 'deep-value');
-
-            expect(result).toBe(true);
-            expect(project.getInfo('a.b.c.d')).toBe('deep-value');
-            expect(project.getInfo('a')).toEqual({
-                b: {
-                    c: {
-                        d: 'deep-value'
-                    }
-                }
-            });
         });
     });
 });

@@ -115,6 +115,53 @@ test('project lifecycle never overwrites bindings changed by PinK', t => {
     assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'renamed', version: '1.1.0', engineSdk: bindings.engineSdk });
 });
 
+test('CLI project edits and external engine binding writes preserve both sets of changes', t => {
+    const root = fixture(t);
+    const file = write(root, 'package.json', { name: 'game', version: '1.0.0' });
+    const writer = write(root, 'writer.cjs', `
+        const { writeProjectEngineConfig } = require(process.cwd() + '/workflow/engine-path');
+        process.once('message', () => {
+            for (let i = 0; i < 30; i++) {
+                writeProjectEngineConfig(__dirname, { fallbackCli: { version: '0.2.' + i } });
+            }
+            process.disconnect();
+        });
+        process.send('ready');
+    `);
+    sourceProcess(`
+        const { Project } = require('./src/core/project/script');
+        const { once } = require('node:events');
+        const assert = require('node:assert/strict');
+        (async () => {
+            const project = new Project();
+            await project.open(process.argv[1]);
+            const child = require('node:child_process').fork(process.argv[2], [], { execArgv: [] });
+            const exit = once(child, 'exit');
+            await once(child, 'message');
+            child.send('go');
+            for (let i = 0; i < 30; i++) assert.ok(await project.updateInfo('fields.key' + i, i));
+            assert.deepEqual(await exit, [0, null]);
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+    `, [root, writer]);
+    const pkg = JSON.parse(fs.readFileSync(file));
+    assert.equal(pkg.fallbackCli.version, '0.2.29');
+    assert.equal(Object.keys(pkg.fields).length, 30);
+    assert.deepEqual(fs.readdirSync(root).sort(), ['package.json', 'writer.cjs']);
+});
+
+test('project writes reclaim an abandoned lock and retain file permissions', t => {
+    const root = fixture(t);
+    const file = write(root, 'package.json', { name: 'game' });
+    const lock = file + '.cocos-lock';
+    fs.mkdirSync(lock);
+    fs.utimesSync(lock, 1, 1);
+    if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
+    writeProjectEngineConfig(root, { fallbackCli: { version: '0.2.0' } });
+    assert.equal(readProjectEngineConfig(root).fallbackCli.version, '0.2.0');
+    assert.equal(fs.existsSync(lock), false);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
 test('legacy relocation keeps the old pin until package.json contains a valid replacement', t => {
     const root = fixture(t);
     const project = path.join(root, 'game');

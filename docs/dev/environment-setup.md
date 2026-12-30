@@ -75,6 +75,8 @@ checkEngineCompatibility(selection, cliRoot);
 
 `readProjectEngineConfig(projectRoot)` 返回 `engineSdk` 和 `fallbackCli`。`writeProjectEngineConfig(projectRoot, changes)` 只更新传入的字段，传 `null` 可清除对应字段。`readGlobalEngineConfig()` 和 `writeGlobalEngineConfig(engineSdk)` 读取和替换本机的整个 `engineSdk` 对象。只改版本时需保留现有安装目录。
 
+PinK 和 CLI 应通过共用模块更新项目绑定。`writeProjectEngineConfig` 和 `Project.updateInfo` 在读取项目清单前获取同一把文件锁，写入临时文件后原子替换原文件。不同进程同时修改不同字段时会保留双方的更新。同一字段以最后一次写入为准。锁被占用时同步写入最多等待 5 秒，超时后共用模块抛出错误，`Project.updateInfo` 返回 `false`。直接修改 JSON 文件的其他程序不受这把锁约束。
+
 SDK 自带的 `engine-sdk.json` 仍用于识别制品。该清单须包含 `schemaVersion: 1`、与实际引擎版本匹配的 `engineVersion` 和非空的 `revision`。源码引擎可以没有这份清单。
 
 ### 引擎兼容性

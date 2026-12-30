@@ -101,36 +101,67 @@ function engineDirectory(config, type) {
 
 // Replace only the requested fields, keeping unrelated package and machine settings.
 function saveConfig(file, config) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const mode = fs.statSync(file, { throwIfNoEntry: false })?.mode;
     const temp = `${file}.${randomUUID()}.tmp`;
     try {
-        fs.writeFileSync(temp, JSON.stringify(config, null, 2) + '\n', { flag: 'wx' });
+        fs.writeFileSync(temp, JSON.stringify(config, null, 2) + '\n', { flag: 'wx', mode });
         fs.renameSync(temp, file);
     } finally {
         fs.rmSync(temp, { force: true });
     }
 }
 
+// Keep the synchronous editor API. Hold the lock across the entire read/modify/rename,
+// including CLI Project.updateInfo. The critical section never waits for the event loop.
+function updateConfig(file, change, optional = false) {
+    const { lockSync } = require('proper-lockfile');
+    const deadline = Date.now() + 5000;
+    let waitBuffer;
+    let release;
+    while (!release) {
+        try {
+            release = lockSync(file, { realpath: false, lockfilePath: file + '.cocos-lock' });
+        } catch (error) {
+            // Windows may still be deleting the previous owner's lock directory.
+            const leaving = process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code);
+            if ((!leaving && error.code !== 'ELOCKED') || Date.now() >= deadline) throw error;
+            waitBuffer ??= new Int32Array(new SharedArrayBuffer(4));
+            Atomics.wait(waitBuffer, 0, 0, 10);
+        }
+    }
+    try {
+        const config = readObject(file, optional);
+        change(config, file);
+        saveConfig(file, config);
+        return config;
+    } finally {
+        release();
+    }
+}
+
+function updateProjectPackage(projectRoot, change) {
+    return updateConfig(fs.realpathSync(projectFile(projectRoot)), change);
+}
+
 /** Patch the project bindings independently. An explicit null clears that binding. */
 function writeProjectEngineConfig(projectRoot, changes) {
-    const file = projectFile(projectRoot);
-    const pkg = readObject(file);
-    if (Object.hasOwn(changes, 'engineSdk')) {
-        const sdk = changes.engineSdk;
-        if (sdk === null) delete pkg.engineSdk;
-        else {
-            validateEngineSdk(sdk, file);
-            pkg.engineSdk = { type: sdk.type, version: sdk.version, ...(sdk.type === 'custom' && { dirName: sdk.dirName }) };
+    updateProjectPackage(projectRoot, (pkg, file) => {
+        if (Object.hasOwn(changes, 'engineSdk')) {
+            const sdk = changes.engineSdk;
+            if (sdk === null) delete pkg.engineSdk;
+            else {
+                validateEngineSdk(sdk, file);
+                pkg.engineSdk = { type: sdk.type, version: sdk.version, ...(sdk.type === 'custom' && { dirName: sdk.dirName }) };
+            }
         }
-    }
-    if (Object.hasOwn(changes, 'fallbackCli')) {
-        if (changes.fallbackCli === null) delete pkg.fallbackCli;
-        else {
-            validateVersion(changes.fallbackCli?.version, 'fallbackCli.version');
-            pkg.fallbackCli = { version: changes.fallbackCli.version };
+        if (Object.hasOwn(changes, 'fallbackCli')) {
+            if (changes.fallbackCli === null) delete pkg.fallbackCli;
+            else {
+                validateVersion(changes.fallbackCli?.version, 'fallbackCli.version');
+                pkg.fallbackCli = { version: changes.fallbackCli.version };
+            }
         }
-    }
-    saveConfig(file, pkg);
+    });
 }
 
 function globalSelection(sdk) {
@@ -142,12 +173,11 @@ function globalSelection(sdk) {
 /** Replace the machine's engineSdk, including its optional installation roots. */
 function writeGlobalEngineConfig(engineSdk) {
     const file = globalEngineConfigPath();
-    const config = readObject(file, true);
     globalSelection(engineSdk);
     engineDirectory(engineSdk, 'official');
     engineDirectory(engineSdk, 'custom');
-    config.engineSdk = engineSdk;
-    saveConfig(file, config);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    updateConfig(file, config => { config.engineSdk = engineSdk; }, true);
 }
 
 // A legacy path cannot identify an official vs custom installation. Never silently
@@ -224,5 +254,5 @@ function resolveEngineSelection(root, options = {}) {
 
 module.exports = {
     assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveRuntimeEnginePath, resolveEngineSelection, locateEngine,
-    globalEngineConfigPath, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
+    globalEngineConfigPath, updateProjectPackage, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
 };
