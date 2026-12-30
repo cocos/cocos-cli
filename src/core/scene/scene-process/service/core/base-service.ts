@@ -32,6 +32,7 @@ export interface IServiceEvents {
     onBeforeRemoveComponent?(comp: Component): void;
 
     // Asset events
+    onAssetAdded?(uuid: string): void;
     onAssetDeleted?(uuid: string): void;
     onAssetChanged?(uuid: string): void;
     onAssetRefreshed?(uuid: string): void;

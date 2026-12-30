@@ -58,27 +58,19 @@ export async function listenModuleMessages() {
             enqueueAssetNotification('script', generation, () => ScriptProxy.investigatePackerDriver());
         }
     };
-    // Restoring a deleted clip with its original meta can emit "added" instead of "changed".
-    const deletedClips = new Set<string>();
     const onAssetAdded = (asset: IAsset) => {
         if (isScriptAsset(asset)) {
             enqueueAssetNotification('script', generation, () => ScriptProxy.loadScript());
         }
-        if (deletedClips.delete(asset.uuid)) {
-            enqueueAssetNotification(asset.uuid, generation, () => AssetProxy.assetChanged(asset.uuid));
-        }
+        enqueueAssetNotification(asset.uuid, generation, () => AssetProxy.assetAdded(asset.uuid));
     };
     const onAssetChanged = (asset: IAsset) => {
-        deletedClips.delete(asset.uuid);
         if (isScriptAsset(asset)) {
             enqueueAssetNotification('script', generation, () => ScriptProxy.scriptChange());
         }
         enqueueAssetNotification(asset.uuid, generation, () => AssetProxy.assetChanged(asset.uuid));
     };
     const onAssetDeleted = (asset: IAsset) => {
-        if (asset.meta.importer === 'animation-clip' && !asset.parent) {
-            deletedClips.add(asset.uuid);
-        }
         if (isScriptAsset(asset)) {
             enqueueAssetNotification('script', generation, () => ScriptProxy.removeScript());
         }

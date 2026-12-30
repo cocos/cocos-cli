@@ -6,48 +6,60 @@ import {
 import { ensureClipEvents } from './utils';
 
 export class AnimationStateRegistry {
-    private readonly _states = new Map<string, AnimationState>();
+    // Keep the working clip across evaluator rebuilds, including intermediate
+    // frame queries in a batch of operations. Never reload it from a component.
+    private readonly _entries = new Map<string, { clip: AnimationClip; state?: AnimationState }>();
 
-    constructor(
-        private readonly _getRootNode: () => Node,
-        private readonly _loadClip: (uuid: string) => Promise<AnimationClip>,
-    ) {}
+    constructor(private readonly _getRootNode: () => Node) {}
 
     get(uuid: string): AnimationState | undefined {
-        return this._states.get(uuid);
+        return this._entries.get(uuid)?.state;
     }
 
-    async getOrCreate(uuid: string): Promise<AnimationState> {
-        const existed = this._states.get(uuid);
-        if (existed) {
-            return existed;
+    getOrCreate(uuid: string): AnimationState {
+        const entry = this._entries.get(uuid);
+        if (!entry) {
+            throw new Error(`Animation clip is not open: ${uuid}`);
         }
-
-        return this.create(uuid, await this._loadClip(uuid));
+        return entry.state ?? this.create(uuid, entry.clip);
     }
 
     create(uuid: string, clip: AnimationClip): AnimationState {
+        this.reset(uuid);
         ensureClipEvents(clip);
         const state = new AnimationState(clip);
         state.initialize(this._getRootNode());
-        this._states.set(uuid, state);
+        this._entries.set(uuid, { clip, state });
         return state;
     }
 
     reset(uuid: string): void {
-        const state = this._states.get(uuid);
-        if (!state) {
-            return;
+        const entry = this._entries.get(uuid);
+        if (entry?.state) {
+            destroyAnimationState(entry.state);
+            entry.state = undefined;
         }
-        destroyAnimationState(state);
-        this._states.delete(uuid);
+    }
+
+    retarget(uuid: string, nextUuid: string, name: string): void {
+        const entry = this._entries.get(uuid);
+        if (!entry) {
+            throw new Error(`Animation clip is not open: ${uuid}`);
+        }
+        entry.clip.name = name;
+        this._entries.delete(uuid);
+        this._entries.set(nextUuid, entry);
+    }
+
+    remove(uuid: string): void {
+        this.reset(uuid);
+        this._entries.delete(uuid);
     }
 
     clear(): void {
-        for (const state of this._states.values()) {
-            destroyAnimationState(state);
+        for (const uuid of this._entries.keys()) {
+            this.remove(uuid);
         }
-        this._states.clear();
     }
 }
 

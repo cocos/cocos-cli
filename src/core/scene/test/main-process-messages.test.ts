@@ -2,13 +2,14 @@ import { EventEmitter } from 'events';
 
 const assetManager = new EventEmitter();
 const scriptManager = new EventEmitter();
+const assetAdded = jest.fn();
 const assetChanged = jest.fn();
 const assetDeleted = jest.fn();
 
 jest.mock('../../assets', () => ({ assetManager }));
 jest.mock('../../scripting', () => ({ __esModule: true, default: scriptManager }));
 jest.mock('../main-process/proxy/asset-proxy', () => ({
-    AssetProxy: { assetChanged, assetDeleted },
+    AssetProxy: { assetAdded, assetChanged, assetDeleted },
 }));
 jest.mock('../main-process/proxy/script-proxy', () => ({
     ScriptProxy: {
@@ -37,6 +38,7 @@ describe('main-process Asset DB notifications', () => {
         disposeModuleMessages();
         assetManager.removeAllListeners();
         scriptManager.removeAllListeners();
+        assetAdded.mockReset().mockResolvedValue(undefined);
         assetChanged.mockReset().mockResolvedValue(undefined);
         assetDeleted.mockReset().mockResolvedValue(undefined);
     });
@@ -75,7 +77,7 @@ describe('main-process Asset DB notifications', () => {
         expect(assetManager.listenerCount('asset-delete')).toBe(0);
     });
 
-    it('refreshes only re-added standalone clips, after the deletion notification', async () => {
+    it('forwards additions without rewriting them as changes and orders them after deletion', async () => {
         await listenModuleMessages();
         const clip = { uuid: 'walk', meta: { importer: 'animation-clip' } };
         assetManager.emit('asset-delete', clip);
@@ -83,9 +85,11 @@ describe('main-process Asset DB notifications', () => {
         assetManager.emit('asset-add', clip);
         assetManager.emit('asset-add', clip);
         await flushNotifications();
-        expect(assetChanged).toHaveBeenCalledTimes(1);
-        expect(assetChanged).toHaveBeenCalledWith('walk');
-        expect(assetDeleted.mock.invocationCallOrder[0]).toBeLessThan(assetChanged.mock.invocationCallOrder[0]);
+        expect(assetChanged).not.toHaveBeenCalled();
+        expect(assetAdded).toHaveBeenCalledWith('new');
+        expect(assetAdded.mock.calls.filter(([uuid]) => uuid === 'walk')).toHaveLength(2);
+        const firstWalk = assetAdded.mock.calls.findIndex(([uuid]) => uuid === 'walk');
+        expect(assetDeleted.mock.invocationCallOrder[0]).toBeLessThan(assetAdded.mock.invocationCallOrder[firstWalk]);
     });
 
     it('serializes related events by UUID without globally blocking other assets', async () => {

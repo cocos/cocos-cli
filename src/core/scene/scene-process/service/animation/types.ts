@@ -20,5 +20,6 @@ export interface IAnimationSession {
     undoBaseline: IUndoCheckpoint;
     globalDirtyAtEnter: boolean;
     missingClipSource?: boolean;
-    releaseDeletedClip?: () => void;
+    sourceRevision?: number;
+    saving?: boolean;
 }
