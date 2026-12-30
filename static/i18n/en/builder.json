@@ -130,6 +130,7 @@
         "missing_splash_tips": "Splash screen image copy failed, please check if splash screen configuration data is normal, splashScreen: {splashScreen}",
         "invalid_start_scene": "Current initial scene does not exist or is in Bundle, cannot be set as initial scene.",
         "missing_scenes": "Scene {url} may have been deleted, please remove this scene from configuration or reselect all scenes",
+        "scene_import_failed": "Scene {url} failed to import. Fix the scene file and rebuild.",
         "bundle_configs": "Bundle-only build must select at least one Bundle",
         "platform_register_error": "Cannot find target platform {platform}, please check if platform plugin is started normally",
         "check_failed": "Build parameter {key}({value}) validation failed, {error}",
