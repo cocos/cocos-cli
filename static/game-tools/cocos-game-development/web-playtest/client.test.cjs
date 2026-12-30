@@ -812,6 +812,25 @@ test('a cold Web build passes immediately and reuses only the post-build compile
     });
 });
 
+test('Stop detects a global engine change even when the store path stays the same', t => {
+    const { root } = fixture(t);
+    const { root: sdk, put } = fixture(t);
+    put('dist/cli.js', '');
+    put('workflow/engine-path.js', '');
+    const env = { ...process.env, COCOS_AGENT_SDK: sdk, COCOS_ENGINE_ROOT: '', COCOS_ENGINE_STORE: path.join(sdk, 'store') };
+    const hook = hook_event_name => {
+        const job = spawnSync(process.execPath, [require.resolve('./request-hook.cjs')], { cwd: root, env,
+            encoding: 'utf8', input: JSON.stringify({ session_id: 'global', cwd: root, hook_event_name, prompt: 'Explain this project' }) });
+        assert.equal(job.status, 0, job.stderr);
+        return JSON.parse(job.stdout || '{}');
+    };
+    put('store/config.json', '{"engineSdk":{"type":"official","version":"4.0.0"}}');
+    hook('UserPromptSubmit');
+    assert.deepEqual(hook('Stop'), {});
+    put('store/config.json', '{"engineSdk":{"type":"official","version":"4.0.1"}}');
+    assert.equal(hook('Stop').hookSpecificOutput?.decision, 'block');
+});
+
 test('author, feedback and Stop accept a verified cold build under workspace node_modules', t => {
     const { MANAGED_CLIENT, matchesCompilerCache, play, PIN } = require('../hooks/pink-project-preview.cjs');
     const { feedback, observedPass } = require('../hooks/pink-preview-feedback.cjs');

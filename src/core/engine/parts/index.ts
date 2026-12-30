@@ -332,7 +332,11 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
     if (located.type === 'custom') return;
     // 目录已经归安装器管：等正在装的那个进程装完，没装完的基础分包接着装
     const joinInstall = async (): Promise<boolean> => {
-        if (!shared.readManagedEngine(located.path)) return false;
+        const managed = shared.readManagedEngine(located.path);
+        if (!managed) return false;
+        if (located.version && managed.engineVersion !== located.version) {
+            throw new Error(`engineSdk.version requires ${located.version}; actual ${managed.engineVersion} at ${located.path}`);
+        }
         await ensureEngineParts(enginePartsCatalog().base, { enginePath: located.path });
         return true;
     };

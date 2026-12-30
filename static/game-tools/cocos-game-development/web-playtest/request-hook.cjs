@@ -9,7 +9,7 @@ const { ROLE_RECEIPTS, commandTurn, requiresPlaytest, submissionBaseline, verdic
 const { play, matchesCompilerCache } = require('../hooks/pink-project-preview.cjs');
 const { plan, assertUnlinked, fileInfo, openState, playtestGuide, sha, sourceFingerprint } = require('./web-source.cjs');
 const { inputFingerprint } = require('../scripts/playtest-inputs.cjs');
-const { playtestBinding, splitEngineSelection, statIfPresent } = require('../scripts/engine-selection.cjs');
+const { globalEngineConfigPath, playtestBinding, splitEngineSelection, statIfPresent } = require('../scripts/engine-selection.cjs');
 const { fileHash } = require('../scripts/project-files.cjs');
 
 const transcriptTail = 256 * 1024;
@@ -205,8 +205,9 @@ function event(db, root, document, { compact = false } = {}) {
         const binding = playtestBinding(root);
         const inputs = [binding];
         if (binding.sdk && !binding.override.value && splitEngineSelection(binding.sdk)) {
-            const config = path.join(binding.sdk, 'config.local.json');
-            inputs.push(process.env.COCOS_ENGINE_STORE, statIfPresent(config)?.isFile() && fileHash(config).toString('hex'));
+            for (const config of [globalEngineConfigPath(), path.join(binding.sdk, 'config.local.json')]) {
+                inputs.push(config, statIfPresent(config)?.isFile() && fileHash(config).toString('hex'));
+            }
         }
         // Both sides of a cache transition must match this same SDK binding.
         turnKey = game => sha(JSON.stringify([game, ...inputs]));

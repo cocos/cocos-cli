@@ -77,6 +77,22 @@ test('explicit > project > global > CLI local > built-in, with independent insta
     assert.throws(() => resolveEngineSelection(root), /Cannot read CLI local configuration/);
 });
 
+test('legacy game tools cannot shadow package.json with a settings snapshot', t => {
+    const root = fixture(t);
+    const projectRoot = path.join(root, 'game');
+    const global = engine(root, 'store/4.0.1', '4.0.1');
+    const custom = engine(root, 'store/team');
+    writeGlobalEngineConfig({ type: 'official', version: '4.0.1' });
+    write(projectRoot, 'package.json', {});
+    assert.equal(resolveEngineSelection(root, { projectRoot, projectConfig: {} }).path, global);
+    const request = { projectRoot, projectConfig: { path: '../old', version: '4.0.1' } };
+    write(projectRoot, 'settings/cocos.config.json', { engineSdk: request.projectConfig });
+    assert.throws(() => resolveEngineSelection(root, request), /Migrate engineSdk/);
+    writeProjectEngineConfig(projectRoot, { engineSdk: { type: 'custom', version: '4.0.0', dirName: 'team' } });
+    assert.equal(resolveEngineSelection(root, request).path, custom);
+    assert.throws(() => resolveEngineSelection(root, { ...request, explicitPath: global }), /requires 4.0.0/);
+});
+
 test('project lifecycle never overwrites bindings changed by PinK', t => {
     const root = fixture(t);
     const project = path.join(root, 'game');
@@ -89,13 +105,14 @@ test('project lifecycle never overwrites bindings changed by PinK', t => {
         (async () => {
             await project.open(process.argv[1]);
             writeProjectEngineConfig(process.argv[1], JSON.parse(process.argv[2]));
-            await project.updateInfo('name', 'renamed');
+            const results = await Promise.all([project.updateInfo('name', 'renamed'), project.updateInfo('version', '1.1.0')]);
+            require('node:assert/strict').deepEqual(results, [true, true]);
             require('node:assert/strict').deepEqual(readProjectEngineConfig(process.argv[1]), JSON.parse(process.argv[2]));
             writeProjectEngineConfig(process.argv[1], { fallbackCli: null });
             await project.close();
         })().catch(error => { console.error(error); process.exitCode = 1; });
     `, [project, JSON.stringify(bindings)]);
-    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'renamed', version: '1.0.0', engineSdk: bindings.engineSdk });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'renamed', version: '1.1.0', engineSdk: bindings.engineSdk });
 });
 
 test('legacy relocation keeps the old pin until package.json contains a valid replacement', t => {

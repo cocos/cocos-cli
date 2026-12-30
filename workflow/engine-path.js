@@ -164,7 +164,8 @@ function checkLegacyEngineSettings(projectRoot) {
 
 /** Select a directory without loading the engine. An explicit path still has to match the project's version. */
 function locateEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
-    const project = projectConfig === undefined
+    // Older copies of game-tools always pass a legacy settings snapshot, even when empty.
+    const project = projectConfig === undefined || (projectRoot && projectConfig?.type === undefined)
         ? projectRoot && readProjectEngineConfig(projectRoot).engineSdk
         : validateEngineSdk(projectConfig, 'project configuration');
     if (explicitPath !== undefined) {

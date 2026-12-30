@@ -5,6 +5,7 @@ import { ProjectInfo, ProjectType } from '../@types/public';
 import { safeOutputJSON } from '../utils';
 
 import { createDefaultEngineSettings, defaultProjectSettings } from './settings-template';
+import { queued } from '../../../entry/store';
 import { GlobalPaths } from '../../../global';
 import { importPackModule } from '../../packs';
 import { clearProjectFormatModeCache } from '../../tscene/format-registry';
@@ -228,20 +229,28 @@ export class Project implements IProject {
 
     public async updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean> {
         try {
-            // PinK may have changed engineSdk or fallbackCli since the project was opened.
-            let info: ProjectInfo = await readJSON(this.pkgPath);
-            if (typeof keyOrValue === 'string') {
-                const keys = keyOrValue.split('.');
-                let current = info;
+            const file = this.pkgPath;
+            return await queued(file, async () => {
+                // PinK may have changed engineSdk or fallbackCli since the project was opened.
+                let info: ProjectInfo = await readJSON(file);
+                if (typeof keyOrValue === 'string') {
+                    const keys = keyOrValue.split('.');
+                    let current = info;
 
-                for (let i = 0; i < keys.length - 1; i++) {
-                    const k = keys[i];
-                    if (current[k] === undefined || current[k] === null) {
-                        current[k] = {};
-                    } else if (typeof current[k] !== 'object' || current[k] === null) {
-                        throw new Error(`Cannot set property on non-object at path: ${keys.slice(0, i + 1).join('.')}`);
+                    for (let i = 0; i < keys.length - 1; i++) {
+                        const k = keys[i];
+                        if (current[k] === undefined || current[k] === null) {
+                            current[k] = {};
+                        } else if (typeof current[k] !== 'object' || current[k] === null) {
+                            throw new Error(`Cannot set property on non-object at path: ${keys.slice(0, i + 1).join('.')}`);
+                        }
+                        current = current[k];
                     }
-                    current = current[k];
+
+                    const finalKey = keys[keys.length - 1];
+                    current[finalKey] = value;
+                } else {
+                    info = { ...info, ...keyOrValue };
                 }
 
                 const finalKey = keys[keys.length - 1];

@@ -116,6 +116,12 @@ function environmentCliSdk() {
     return process.env.COCOS_AGENT_SDK || process.env.COCOS_CLI_ROOT;
 }
 
+// Copied game tools must detect configuration changes without loading SDK code in a hook.
+// The selected CLI still owns parsing, validation and directory selection.
+function globalEngineConfigPath() {
+    return path.resolve(process.env.COCOS_ENGINE_STORE || path.join(homedir(), '.cocos', 'engines'), 'config.json');
+}
+
 function selectCliSdk(project, { sdk, fallback, profile = readToolProfile(project) } = {}) {
     if (sdk) return [sdk, 'explicit'];
     if (profile.sdk && (profile.sdkSource ?? 'explicit') === 'explicit') return [profile.sdk, 'explicit'];
@@ -127,12 +133,15 @@ function selectCliSdk(project, { sdk, fallback, profile = readToolProfile(projec
     if (hasCli(local) && splitEngineSelection(local)) return [local, 'project'];
     const split = [[fallback, 'cli'], [profile.sdk, 'previous']].find(([candidate]) =>
         candidate && splitEngineSelection(candidate));
-    if (split) {
-        // A project pin takes precedence over a stale generated declaration.
-        if (projectEngineConfig(project) !== undefined) return split;
-    }
+    // Let the split CLI resolve current configuration before consulting an old declaration.
+    if (split && (projectEngineConfig(project) !== undefined || statIfPresent(globalEngineConfigPath()))) return split;
     const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
     if (statIfPresent(wrapper)?.isFile()) {
+        if (split) {
+            // Legacy settings need a migration diagnostic from the CLI.
+            const legacy = projectConfigSection(project, 'engineSdk').value;
+            if (legacy?.path !== undefined || legacy?.version !== undefined) return split;
+        }
         const fd = openSync(wrapper, 'r');
         const buffer = Buffer.alloc(16384);
         let length;
@@ -286,14 +295,28 @@ function engineOverrideFor(sdk, explicit, saved) {
     return { source: 'project' };
 }
 
+// A pre-package.json SDK can only honor a project pin via a verified explicit directory.
+function legacyEngineConfig(project, explicit) {
+    const pin = projectEngineConfig(project);
+    if (pin === undefined) return undefined;
+    if (!explicit) throw new Error('当前 CLI 不支持 package.json 的 engineSdk，请升级 CLI 或用 --engine-path 指定匹配版本的引擎。');
+    const { version } = readJson(path.join(explicit, 'package.json'));
+    if (!pin?.version || pin.version !== version) {
+        throw new Error(`engineSdk.version requires ${pin?.version}; actual ${version}`);
+    }
+    return { version };
+}
+
 function selectedEngine(project, sdk, node, explicit, { prepare = false } = {}) {
     const cli = realPath(sdk);
+    const requested = explicit && realPath(path.resolve(project, explicit));
     if (!splitEngineSelection(cli)) {
         const legacy = realPath(path.join(cli, 'packages/engine'));
         if (!statIfPresent(path.join(legacy, 'package.json'))?.isFile()) {
             throw new Error(`找不到 CLI 的引擎选择入口或旧版一体式 SDK：${cli}`);
         }
-        if (explicit && realPath(explicit) !== legacy) throw new Error(`旧版一体式 SDK 不支持独立引擎路径：${cli}`);
+        if (requested && requested !== legacy) throw new Error(`旧版一体式 SDK 不支持独立引擎路径：${cli}`);
+        legacyEngineConfig(project, requested);
         return { path: legacy };
     }
     const executable = resolveExecutable(node || process.env.COCOS_AGENT_NODE || process.execPath);
@@ -306,7 +329,10 @@ const [root, projectRoot, mode, helper, explicitPath] = process.argv.slice(1);
     const { resolveEngineSelection, readProjectEngineConfig } = require(path.join(root, 'workflow/engine-path.js'));
     const request = { projectRoot, explicitPath };
     // Only old split SDKs require the caller to supply legacy settings.
-    if (!readProjectEngineConfig) request.projectConfig = require(helper).projectConfigSection(projectRoot, 'engineSdk').value;
+    if (!readProjectEngineConfig) {
+        const tools = require(helper);
+        request.projectConfig = tools.legacyEngineConfig(projectRoot, explicitPath) ?? tools.projectConfigSection(projectRoot, 'engineSdk').value;
+    }
     // Older split SDKs can select an engine but have no component installer.
     const parts = path.join(root, 'dist/core/engine/parts/index.js');
     if (mode === 'prepare' && fs.existsSync(parts)) {
@@ -320,7 +346,6 @@ const [root, projectRoot, mode, helper, explicitPath] = process.argv.slice(1);
 });
 `;
     const args = ['-e', script, '--', cli, project, prepare ? 'prepare' : 'inspect', __filename];
-    const requested = explicit && realPath(path.resolve(project, explicit));
     if (requested) args.push(requested);
     const result = spawnSync(executable, args, { encoding: 'utf8',
         timeout: prepare ? 300_000 : 15_000 });

@@ -258,6 +258,13 @@ describe('starting an engine from parts', () => {
         expect(resolveEngineSelection(root, {})).toMatchObject({ version: '4.0.1', source: 'default' });
     });
 
+    it('rejects an interrupted install for a different version before resuming it', async () => {
+        const target = join(process.env.COCOS_ENGINE_STORE!, '4.0.1');
+        write(target, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: VERSION, revision, registry });
+        await expect(prepareEngine({ projectConfig: { type: 'official', version: '4.0.1' } })).rejects.toThrow('requires 4.0.1');
+        expect(existsSync(join(target, 'package.json'))).toBe(false);
+    });
+
     it('finishes an install that stopped before the base part was written', async () => {
         const engine = fresh('engine');
         write(engine, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: VERSION, revision, registry });
