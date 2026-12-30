@@ -236,7 +236,8 @@ export function createTsceneMcpTools(
                         quantize: Boolean(args.quantize),
                     },
                 );
-                const mutated = inPlace && !dryRun && report.status !== 'error' && report.status !== 'not-found'
+                const mutated = inPlace && !dryRun && report.committed !== false
+                    && report.status !== 'error' && report.status !== 'not-found'
                     && (report.files.length > 0 || (report.migration?.updatedFiles.length ?? 0) > 0);
                 if (mutated) {
                     await refreshAssetBestEffort(resolve(projectPath, 'assets'));

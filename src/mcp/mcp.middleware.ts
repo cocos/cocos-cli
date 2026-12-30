@@ -281,7 +281,9 @@ export class McpMiddleware {
                             code: HTTP_STATUS.BAD_REQUEST,
                             reason: !currentProjectPath
                                 ? `Tool "${customTool.name}" requires an active Cocos project.`
-                                : `Tool "${customTool.name}" is only available in text scene format mode.`,
+                                : shouldExposeTsceneCustomTool(customTool.name, 'text')
+                                    ? `Tool "${customTool.name}" is only available in text scene format mode.`
+                                    : `Tool "${customTool.name}" is not available over MCP.`,
                         };
                         return {
                             content: [{ type: 'text' as const, text: JSON.stringify({ result: errorResult }, null, 2) }],

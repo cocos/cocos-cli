@@ -309,6 +309,21 @@ describe('MCP tscene tool surface & tscene-convert dirty-scene guard', () => {
         expect(mockConvertAssets).toHaveBeenCalledTimes(3);
     });
 
+    test('an aborted in-place conversion skips asset refresh and preserves the scene to reopen', async () => {
+        const proj = mkdtempSync(join(tmpdir(), 'cocos-mcp-convert-'));
+        tempDirs.push(proj);
+        mkdirSync(join(proj, 'assets'));
+        const clearReopenOnStart = jest.fn();
+        setSceneWorkerLifecycle({ clearReopenOnStart } as any);
+        const convertTool = createTsceneMcpTools(proj).find(tool => tool.name === 'tscene-convert')!;
+        const report = { status: 'incomplete', committed: false, files: [{ target: 'assets/Main.scene' }] };
+        mockConvertAssets.mockReturnValueOnce(report);
+
+        await expect(convertTool.handler({ inPlace: true, dryRun: false, to: 'json' })).resolves.toEqual(report);
+        expect(mockRefreshAsset).not.toHaveBeenCalled();
+        expect(clearReopenOnStart).not.toHaveBeenCalled();
+    });
+
     test('retains the in-place conversion report when the scene pack cannot load', async () => {
         const proj = mkdtempSync(join(tmpdir(), 'cocos-mcp-convert-'));
         tempDirs.push(proj);
