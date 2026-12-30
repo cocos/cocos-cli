@@ -1,19 +1,16 @@
 'use strict';
 
-const childProcess = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { packCliComponents } = require('./pack-cli-components');
-const { packCliEntry } = require('./pack-cli-entry');
-const { packEngineParts } = require('./pack-engine-parts');
+const { packNpmRegistry } = require('./npm-pack-process.cjs');
 const releaseFiles = require('./release-files');
 const macSign = require('./release-macos-sign.cjs');
 const platformNpm = require('./release-platform-npm.cjs');
 const { npmComponentsDefaults, npmComponentsChannel, partnerName } = require('./platform-npm-record.cjs');
 const platformProtection = require('./republish-platform-npm.cjs');
 const { downloadRoot, enginePartsFilename } = require('./sdk-archive-url');
-const { publishArchive, zipArchive } = require('./utils');
+const { mapReleaseItems, publishArchive, zipArchive } = require('./utils');
 
 function cliNpmReleaseId(env = process.env) {
     const { GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt } = env;
@@ -85,11 +82,11 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, part
         const channel = npmComponentsChannel(partner);
         const staged = file => file.replace(/^(packages\/platforms\/[^/]+)/, '$1@' + channel);
 
-        for (const file of prepared.files) {
+        await mapReleaseItems(prepared.files, 8, async file => {
             const destination = path.join(staging, staged(file.path));
             await fs.mkdir(path.dirname(destination), { recursive: true });
             await fs.writeFile(destination, file.content, { mode: file.mode, flag: 'wx' });
-        }
+        });
         await releaseFiles.installPlatformDependencies(staging, prepared.metadata.installPlatformDependencies.map(staged));
         if (identity) {
             for (const { name } of prepared.metadata.protectedPlatforms) loaders.push(name + '@' + channel);
@@ -97,7 +94,8 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, part
         locks.push([partner, prepared.metadata.platformReleaseLockSha256]);
     }
     if (process.platform === 'darwin' || identity) {
-        const binaries = await macSign.findNativeBinaries(platforms);
+        const archives = [];
+        const binaries = await macSign.findNativeBinaries(platforms, { platformsDir: platforms, archives });
         const found = new Set(binaries);
         for (const directory of loaders) {
             const loader = path.resolve(platforms, directory, 'loader', process.platform + '-' + process.arch, 'platform-loader.node');
@@ -109,8 +107,8 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, part
             if (stat.isFile()) await fs.chmod(file, (stat.mode & 0o777) | 0o111);
         }
         if (identity) {
-            await signPlatformBinaries(platforms, binaries, identity);
-            if (notarize) await macSign.notarizeNativeBinaries(platforms, binaries, { required: upload });
+            await macSign.signPlatformBinaries(platforms, binaries, identity);
+            await macSign.signArchivesAndNotarize(platforms, binaries, archives, identity, { notarize, required: upload });
         } else {
             console.log('No signing identity configured; skipping signing for the local npm components ZIP');
         }
@@ -121,25 +119,7 @@ async function stageNpmPlatforms(root, staging, { repository, downloadBase, part
     return { platforms, platformLockSha256 };
 }
 
-function hasDeveloperSignature(file) {
-    const verification = childProcess.spawnSync('codesign', ['--verify', '--strict', file]);
-    if (verification.status !== 0) return false;
-    const details = childProcess.spawnSync('codesign', ['--display', '--verbose=4', file], { encoding: 'utf8' });
-    return details.status === 0 && /^Authority=Developer ID Application:/m.test(details.stderr);
-}
-
-async function signPlatformBinaries(plugin, binaries, identity) {
-    for (const file of binaries) {
-        // Keep a vendor's valid signature on bundled tools. Always sign the Node loaders here.
-        if (path.extname(file) !== '.node' && hasDeveloperSignature(file)) continue;
-        await macSign.signBinaryFile(file, identity, { rootDir: plugin });
-        if (!hasDeveloperSignature(file)) {
-            throw new Error('Expected a valid Developer ID Application signature on ' + path.relative(plugin, file));
-        }
-    }
-}
-
-async function packReleaseCliComponents(source, { platformSource, root, outputs } = {}) {
+async function packReleaseCliComponents(source, { platformSource, root, outputs, layout, registryUrls } = {}) {
     if (!source?.zipFile || !platformSource) return;
 
     const output = path.dirname(source.releaseDir);
@@ -148,13 +128,9 @@ async function packReleaseCliComponents(source, { platformSource, root, outputs 
     try {
         const registry = path.join(staging, 'registry');
         const platformRelease = await stageNpmPlatforms(root, staging, platformSource);
-        const options = { source: source.releaseDir, output: registry, preparedRelease: true, ...platformRelease };
-        // Each release ZIP includes portable components and the variants for its own build host.
-        const components = await packCliComponents({ ...options, profile: 'pink', publishAny: true });
-        const entry = await packCliEntry(options);
-        if (entry.revision !== components.revision) {
-            throw new Error('The CLI npm entry and components were packed from different revisions');
-        }
+        await packNpmRegistry('cli', {
+            source: source.releaseDir, output: registry, preparedRelease: true, ...platformRelease, registryUrls,
+        });
 
         const stagedZip = path.join(staging, path.basename(archive));
         // The component .tgz files are already compressed.
@@ -162,24 +138,30 @@ async function packReleaseCliComponents(source, { platformSource, root, outputs 
         await publishArchive(stagedZip, archive);
         // Register ownership before staging cleanup can fail.
         outputs?.push(archive);
+        if (layout) {
+            const cliRegistry = path.join(layout, 'cli-registry');
+            await fs.rename(registry, cliRegistry);
+            await fs.rename(path.join(cliRegistry, 'npm'), path.join(layout, 'npm'));
+        }
     } finally {
         await fs.rm(staging, { recursive: true, force: true, maxRetries: 3 });
     }
     return { releaseDir: source.releaseDir, zipFile: archive };
 }
 
-async function packReleaseEngineParts({ root, source, sdkParts, releaseDir, outputs }) {
+async function packReleaseEngineParts({ root, source, sdkParts, releaseDir, outputs, layout }) {
     const output = path.dirname(releaseDir);
     const staging = await fs.mkdtemp(path.join(output, '.engine-parts-'));
     try {
         const registry = path.join(staging, 'registry');
         // Each ZIP starts with an empty registry and must be installable on its own.
-        const { engineVersion } = await packEngineParts({ root, source, sdkParts, output: registry, publishAny: true, standalone: true });
+        const { engineVersion } = await packNpmRegistry('engine', { root, source, sdkParts, output: registry });
         const filename = enginePartsFilename(path.basename(releaseDir), engineVersion);
         const zipFile = path.join(output, filename);
         const staged = await zipArchive(registry, path.join(staging, filename), { includeRoot: false, compressionLevel: 0 });
         await publishArchive(staged, zipFile);
         outputs?.push(zipFile);
+        if (layout) await fs.rename(registry, path.join(layout, 'engine-registry'));
         return { releaseDir, zipFile };
     } finally {
         await fs.rm(staging, { recursive: true, force: true, maxRetries: 3 });

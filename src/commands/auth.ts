@@ -15,7 +15,7 @@ export class AuthCommand extends BaseCommand {
     register(): void {
         this.program
             .command('auth')
-            .description('Sign in with the browser through a local OAuth callback (authorization code with PKCE). COCOS_AUTH_URL overrides the authorization service, COCOS_TOKEN_URL the address of its token endpoint when that is on another host. Signs in as the client cocos-cli only: with COCOS_OAUTH_CLIENT_ID naming another client it refuses, since that client\'s builds take the access token its platform provides.')
+            .description('Sign in with the browser through a local OAuth callback (authorization code with PKCE). COCOS_AUTH_URL overrides the authorization service and may be the SUD login page or its /api/open/oauth2 prefix. COCOS_TOKEN_URL overrides the token endpoint when that is on another host. Signs in as the client cocos-cli only: with COCOS_OAUTH_CLIENT_ID naming another client it refuses, since that client\'s builds take the access token its platform provides.')
             .option('--timeout <seconds>', 'Seconds to wait for the browser callback', '180')
             .action(async (options: { timeout?: string }) => {
                 try {
