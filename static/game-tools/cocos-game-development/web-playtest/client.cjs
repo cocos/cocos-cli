@@ -9,14 +9,14 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
 const { matchesPlaytestEngine, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
 const { buildPlatform, projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
-const { buildEnvironment, receiptKeyFor, toolKey } = require('../scripts/playtest-identity.cjs');
+const { buildEnvironment, matchesLaunchScenes, receiptKeyFor, toolKey } = require('../scripts/playtest-identity.cjs');
 const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
 const { validateEvidence } = require('../scripts/playtest-quality.cjs');
 const { requestTimeoutMs, replayTimeout } = require('../scripts/playtest-budget.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
 const { locateBrowser } = require('./portable-tools.cjs');
-const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
+const { assertUnlinked, fileInfo, openState, projectScenes, sha, sourceFingerprint } = require('./web-source.cjs');
 
 const CODE = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 const GUIDE = '.cocos-agent/web-playtest.md';
@@ -201,7 +201,7 @@ function cacheEntry(file) {
     return {};
 }
 
-function reusedReceipt(previous, identity, root, artifacts, source, planDigest, tools, quality) {
+function reusedReceipt(previous, identity, root, artifacts, source, planDigest, tools, plan, startScene) {
     try {
         if (previous?.key !== identity) return undefined;
         const { result } = previous;
@@ -215,11 +215,11 @@ function reusedReceipt(previous, identity, root, artifacts, source, planDigest, 
                 return name === path.basename(name) && retainedNames.test(name) && fileInfo(file)?.isFile() &&
                     sha(fs.readFileSync(file)) === digest;
             })) {
-            if (quality && result.status === 'PASS') {
-                if (!previous.artifacts['browser.json'] || (quality.visual && !previous.artifacts['game-only.png'])) return;
+            if (result.status === 'PASS') {
+                if (!previous.artifacts['browser.json'] || (plan.quality?.visual && !previous.artifacts['game-only.png'])) return;
                 const report = JSON.parse(fs.readFileSync(path.join(folder, 'browser.json'), 'utf8'));
-                if (report.status !== 'PASS') return;
-                validateEvidence(quality, report.quality);
+                if (report.status !== 'PASS' || !matchesLaunchScenes(plan, report, startScene)) return;
+                if (plan.quality) validateEvidence(plan.quality, report.quality);
             }
             // Only the original call created these files. Reusing the evidence
             // must never explain another change to project dependencies.
@@ -322,15 +322,9 @@ async function run(context, signal) {
         const env = buildEnvironment(node, sdk);
         await prepareWebBuild(tools, { deadline, signal, env });
         const { source, files, rewrites } = projectSnapshot(root);
-        const scenes = [];
-        for (const name of new Set([plan.scene, ...(plan.extraScenes ?? [])])) {
-            const scene = path.join(root, name);
-            const meta = `${scene}.meta`;
-            if (!fs.statSync(scene, { throwIfNoEntry: false })?.isFile() || !fs.statSync(meta, { throwIfNoEntry: false })?.isFile()) {
-                return receipt('UNVERIFIED', 'plan', `请核对工程场景及其 .meta：${name}`);
-            }
-            scenes.push({ url: `db://${name}`, uuid: JSON.parse(fs.readFileSync(meta, 'utf8')).uuid });
-        }
+        let scenes;
+        try { scenes = projectScenes(root, plan); }
+        catch (error) { return receipt('UNVERIFIED', 'plan', error.message); }
         const last = path.join(artifacts, 'latest.json');
         const { writable, previous } = cacheEntry(last);
         const snapshot = () => buildInputFingerprint(tools, root, artifacts, deadline);
@@ -341,7 +335,7 @@ async function run(context, signal) {
             : () => undefined;
         // Build identity cannot reproduce the machine load and frame cadence of this request.
         const lookup = !plan.quality?.performance && receiptKey(before);
-        const reused = lookup && reusedReceipt(previous, lookup, root, artifacts, source, planDigest, tools, plan.quality);
+        const reused = lookup && reusedReceipt(previous, lookup, root, artifacts, source, planDigest, tools, plan, scenes[0].uuid);
         if (reused) {
             // The original run may predate the Goal. Use the validated cache key.
             attachGoalIdentity(root, reused, before, lookup);
@@ -428,7 +422,7 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     if (!timeout) return receipt('UNVERIFIED', 'plan', insufficientTime, details);
     let replay;
     try {
-        replay = await capture(node, [runner, localPlan, url, out, playwright, chrome, effectUuid], { timeout, env, signal });
+        replay = await capture(node, [runner, localPlan, url, out, playwright, chrome, effectUuid, scenes[0].uuid], { timeout, env, signal });
     } catch (error) { return receipt('UNVERIFIED', 'browser', error.message.slice(0, 1000), details); }
     details.browser_exit_code = replay.code;
     const evidence = path.join(out, 'browser.json');
@@ -437,6 +431,9 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     details.evidence = path.relative(root, evidence);
     if (CODE[report.status] !== replay.code) return receipt('UNVERIFIED', 'browser', '浏览器进程退出码和报告不一致', details);
     details.execution = 'COMPLETED';
+    if (report.status === 'PASS' && !matchesLaunchScenes(plan, report, scenes[0].uuid)) {
+        return receipt('UNVERIFIED', 'browser', '无法核对所有试玩页面的启动场景 UUID。', details);
+    }
     if (plan.quality && report.status === 'PASS') {
         try {
             validateEvidence(plan.quality, report.quality);

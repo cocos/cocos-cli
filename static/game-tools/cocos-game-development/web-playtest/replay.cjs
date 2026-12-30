@@ -6,14 +6,18 @@ const { inspectPixels } = require('./pixels.cjs');
 const hud = require('./hud.cjs');
 const quality = require('./quality.cjs');
 const { planOf } = require('../scripts/playtest-plan.cjs');
-const { batches, minimumReplayTime, responseWindow } = require('../scripts/playtest-budget.cjs');
+const { batches, meshStep, minimumReplayTime, responseWindow } = require('../scripts/playtest-budget.cjs');
 const { gameCanvas, hasGameImage, measureCanvas, observeWithControl, performInputs, withoutStats } = require('../scripts/playtest-control.cjs');
 const { trackLocalBuild } = require('../scripts/playtest-build.cjs');
-const [file, url, output, playwright, chrome, expectedEffect] = process.argv.slice(2);
+const [file, url, output, playwright, chrome, expectedEffect, startScene] = process.argv.slice(2);
 const save = (name, data) => fs.writeFileSync(path.join(output, name), JSON.stringify(data, null, 2));
 const check = (v, message) => { if (!v) throw new Error(message); };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-const meshStep = plan => plan.meshEffect && (plan.meshEffect.afterStep ?? plan.steps.length);
+
+function runningScene() {
+    const scene = (globalThis.cc || globalThis.cclegacy)?.director?.getScene();
+    return { name: scene?.name ?? null, uuid: scene?.uuid ?? null };
+}
 
 function sceneField(p) {
     const cc = globalThis.cc || globalThis.cclegacy;
@@ -55,7 +59,7 @@ async function main() {
     }
     const library = require(playwright);
     const browser = await library.chromium.launch(chrome ? {executablePath:chrome} : {});
-    const report = {scene:plan.scene, intent:plan.intent, steps:[], errors:[], screenshots:[]};
+    const report = {launchScenes:[], intent:plan.intent, steps:[], errors:[], screenshots:[]};
     if (plan.quality) report.quality = { status: 'UNVERIFIED' };
     const monitors = [];
     let status = 'UNVERIFIED', diagnostic = '';
@@ -63,17 +67,18 @@ async function main() {
         const decoder = await browser.newPage();
         const errors = report.errors;
         const healthy = () => check(errors.length === 0, errors[0]);
+        const expected = path.basename(plan.scene, '.scene');
+        check(startScene, 'Missing the imported project scene UUID for ' + plan.scene);
         async function openGame(target) {
             target.on('pageerror', e => errors.push(String(e.stack || e.message).slice(0,1500)));
             target.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0,1500)); });
             await target.goto(url, {waitUntil:'domcontentloaded', timeout:20000});
             const deadline = Date.now()+25000;
-            const expected = path.basename(plan.scene, '.scene');
             let actual;
             do {
                 healthy();
-                actual = await target.evaluate(() => (globalThis.cc || globalThis.cclegacy)?.director?.getScene()?.name || '');
-                if (actual === expected) {
+                actual = await target.evaluate(runningScene);
+                if (actual.name === expected) {
                     // A hidden game canvas can still be initializing behind a visible status canvas.
                     const canvas = await gameCanvas(target);
                     if (await canvas.isVisible()) {
@@ -83,7 +88,7 @@ async function main() {
                 }
                 await delay(120);
             } while (Date.now() < deadline);
-            throw new Error('Expected running scene '+expected+', observed '+actual);
+            throw new Error('Expected running scene '+expected+', observed '+JSON.stringify(actual));
         }
         const hudStep = plan.profilerHud?.afterStep;
         async function inspectMesh(checkpoint, game, referenceGame) {
@@ -200,16 +205,24 @@ async function main() {
 
         // Limit live game instances. Every batch replays the full prefix, sharing
         // key down/up, pointer events and observation delays across its pages.
-        for (const {start, end} of batches(plan.steps.length)) {
-            const checkpoints = [...new Set([hudStep, meshStep(plan)])].filter(i =>
-                i === 0 && start === 0 || i > start && i <= end);
+        for (const {start, end, checkpoints, pageCount} of batches(plan)) {
             const pages = [];
-            for (let i = 0; i < 1 + end - start + checkpoints.length; i++) {
+            for (let i = 0; i < pageCount; i++) {
                 pages.push(await browser.newPage({viewport:plan.viewport}));
             }
             monitors.push(trackLocalBuild(pages, url));
             status = 'FAIL';
             const [game, ...controls] = await Promise.all(pages.map(openGame));
+            // Sample together once all canvases are ready. Player input may legitimately change levels.
+            const launches = await Promise.all(pages.map(page => page.evaluate(runningScene)));
+            report.launchScenes.push(...launches);
+            for (const actual of launches) {
+                status = 'UNVERIFIED';
+                check(typeof actual.uuid === 'string' && actual.uuid.trim(), 'Missing runtime scene UUID for ' + plan.scene);
+                status = 'FAIL';
+                check(actual.name === expected && actual.uuid === startScene,
+                    `Expected launch scene ${plan.scene} (UUID ${startScene}), observed ${actual.name} (UUID ${actual.uuid})`);
+            }
             const references = new Map(checkpoints.map(i => [i, controls.pop()]));
             const inspect = async i => {
                 const reference = references.get(i);
@@ -253,6 +266,7 @@ async function main() {
             await game.page.close();
         }
         healthy();
+        report.scene = plan.scene;
         status='PASS';
     } catch (e) {
         diagnostic=report.errors[0] || e.message;

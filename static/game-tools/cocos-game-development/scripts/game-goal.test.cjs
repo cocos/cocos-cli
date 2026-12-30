@@ -17,7 +17,8 @@ const preview = require('../hooks/pink-project-preview.cjs');
 const step = { requirement: 'fire', observe: { node: 'Ship', field: 'count' }, inputs: [{ key: 'Space' }], before: 0, after: 3 };
 const plan = { scene: 'assets/Demo.scene', intent: 'fire', steps: [step] };
 const row = { ...step, inputs: [{ key: 'Space', holdMs: 60 }], idle: 0, controlBefore: 0, controlAfter: 0, controlSamples: 2 };
-const report = { ...plan, status: 'PASS', steps: [row], errors: [], localResourcesOnly: true, visual: { visible: true,
+const launch = { name: 'Demo', uuid: 'bca13c3f-4d66-423d-90e7-b52a14953c60' };
+const report = { ...plan, launchScenes: [launch, launch], status: 'PASS', steps: [row], errors: [], localResourcesOnly: true, visual: { visible: true,
         frames: [{ name: 'game-only.png', visibleSamples: 4, gameColors: 3, range: 24, contentFraction: 0.1 }] },
     screenshots: ['start.png', 'step-1.png', 'game-only.png'] };
 
@@ -264,28 +265,31 @@ test('goal rejects a bare PASS and distinguishes execution failure from missing 
 });
 
 test('review compares the frozen requirements against inputs, controls, visual, engine and HUD evidence', () => {
-    review(plan, report);
+    review(plan, report, launch.uuid);
     for (const change of [{ requirement: 'other' }, { inputs: [] }, { observe: {} }, { after: 2 }, { idle: 1 },
         { controlAfter: 3 }, { controlSamples: 0 }, { before: 10 }]) {
-        assert.throws(() => review(plan, { ...report, steps: [{ ...row, ...change }] }));
+        assert.throws(() => review(plan, { ...report, steps: [{ ...row, ...change }] }, launch.uuid));
     }
     for (const change of [{ steps: [] }, { localResourcesOnly: false }, { visual: {} }, { visual: { visible: true, frames: [] } }, { errors: ['render'] },
         { scene: 'assets/Other.scene' }, { screenshots: ['game-only.png'] }]) {
-        assert.throws(() => review(plan, { ...report, ...change }));
+        assert.throws(() => review(plan, { ...report, ...change }, launch.uuid));
     }
-    assert.throws(() => review({ ...plan, meshEffect: { nodes: ['Ship'] } }, report));
-    assert.throws(() => review({ ...plan, profilerHud: { targets: [{ name: 'goal' }] } }, report));
-    assert.throws(() => review({ ...plan, quality: { performance: { maxP95Ms: 20 } } }, report));
+    const withReference = { ...report, launchScenes: [launch, launch, launch] };
+    assert.throws(() => review({ ...plan, meshEffect: { nodes: ['Ship'] } }, withReference, launch.uuid), /MeshRenderer/);
+    assert.throws(() => review({ ...plan, profilerHud: { afterStep: 0, targets: [{ name: 'goal' }] } }, withReference, launch.uuid), /Profiler HUD/);
+    assert.throws(() => review({ ...plan, quality: { performance: { maxP95Ms: 20 } } }, report, launch.uuid));
     const unchanged = { ...step, unchanged: true, before: 3 };
     delete unchanged.after;
     const stable = { ...row, unchanged: true, samples: 3, before: 3, controlBefore: 3, controlAfter: 3, idle: 3 };
     const repeated = { ...plan, steps: [step, unchanged] };
     const screenshots = [...report.screenshots, 'step-2.png'];
-    review(repeated, { ...report, steps: [row, stable], screenshots });
-    assert.throws(() => review(repeated, { ...report, steps: [row, { ...stable, after: 4 }], screenshots }));
+    review(repeated, { ...withReference, steps: [row, stable], screenshots }, launch.uuid);
+    assert.throws(() => review(repeated, { ...withReference, steps: [row, { ...stable, after: 4 }], screenshots }, launch.uuid));
 });
 
 function evidence(root, write) {
+    write(plan.scene, []);
+    write(plan.scene + '.meta', { uuid: launch.uuid });
     const dir = path.join('temp', 'game-agent-web', 'run-X');
     const receipt = { status: 'PASS', stage: 'browser', exit_code: 0, execution: 'COMPLETED', build_exit_code: 0,
         browser_exit_code: 0, local_resources_only: true, evidence: path.join(dir, 'browser.json'),
@@ -297,6 +301,41 @@ function evidence(root, write) {
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
     return receipt;
 }
+
+test('independent QA compares every launch against the project scene, including same-name controls', t => {
+    const { root, write } = fixture(t);
+    const receipt = evidence(root, write);
+    const other = { ...launch, uuid: '1c51db54-12f0-40cd-86a6-209ba8f0d7b4' };
+    const extra = 'assets/chapter-two/Demo.scene';
+    const multi = { ...plan, extraScenes: [extra] };
+    write(extra, []);
+    write(extra + '.meta', { uuid: other.uuid });
+    audit(root, multi, receipt);
+    for (const launchScenes of [undefined, [], [launch], [other, launch], [launch, other], [launch, { name: 'Demo' }]]) {
+        write(receipt.evidence, { ...report, launchScenes });
+        assert.throws(() => audit(root, multi, receipt), /UUID/);
+    }
+    write(receipt.evidence, report);
+    for (const uuid of [other.uuid, '', undefined]) {
+        write(plan.scene + '.meta', { uuid });
+        assert.throws(() => audit(root, plan, receipt), /UUID/);
+    }
+    write(plan.scene + '.meta', '{');
+    assert.throws(() => audit(root, plan, receipt), /Demo\.scene\.meta/);
+    write(plan.scene + '.meta', { uuid: other.uuid });
+    assert.throws(() => audit(root, multi, receipt), /重复/);
+});
+
+test('QA reads linked scene assets like the project snapshot', { skip: process.platform === 'win32' }, t => {
+    const { root, write } = fixture(t);
+    const receipt = evidence(root, write);
+    for (const name of [plan.scene, plan.scene + '.meta']) {
+        const file = path.join(root, name);
+        fs.renameSync(file, file + '.source');
+        fs.symlinkSync(file + '.source', file);
+    }
+    audit(root, plan, receipt);
+});
 
 test('independent audit binds the browser JSON, log and screenshots and rejects missing files or path escapes', t => {
     const { root, write } = fixture(t);
@@ -316,7 +355,6 @@ test('Goal status and Stop recognize the default Playwright browser until the ex
     const runtime = fixture(t);
     sdk.write('dist/cli.js', '');
     sdk.write('packages/engine/package.json', {});
-    write(plan.scene, []);
     const browser = path.join(runtime.root, 'browser.exe');
     runtime.write('playwright/package.json', { name: 'playwright-core' });
     runtime.write('browser.exe', 'first');
@@ -389,13 +427,13 @@ test('Goal reuses a verified turn only with the same normalized build environmen
     process.env = { ...original, COCOS_AGENT_SDK: root, COCOS_AGENT_NODE: process.execPath, GAME_VARIANT: 'blue' };
     write('dist/cli.js', '');
     write('packages/engine/package.json', {});
-    write(plan.scene, []);
     const goal = command(root, 'set');
     const tools = resolvePlaytestEngine(root);
     const browser = { chrome: process.execPath, playwright: __filename };
     const inputs = { digest: sha('same files'), reusable: true };
+    const files = evidence(root, write);
     const source = sourceFingerprint(root);
-    const receipt = { ...evidence(root, write), source, plan_sha256: goal.plan_sha256, sdk: tools.sdk, engine: tools.engine,
+    const receipt = { ...files, source, plan_sha256: goal.plan_sha256, sdk: tools.sdk, engine: tools.engine,
         sdk_initialization: null, engine_key: tools.engineKey, build_inputs: inputs.digest };
     t.mock.method(require('../web-playtest/portable-tools.cjs'), 'locateBrowser', () => browser);
     const scan = t.mock.method(require('../web-playtest/build-inputs.cjs'), 'buildInputFingerprint', () => inputs);

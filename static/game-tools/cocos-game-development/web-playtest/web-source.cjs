@@ -70,4 +70,28 @@ function plan(root) {
     return { digest: sha(raw), data };
 }
 
-module.exports = { plan, assertUnlinked, fileInfo, openState, sha, sourceFingerprint };
+// Resolve the plan against this project for both build and independent QA.
+// The launch path is always first. Never infer a scene asset from its basename.
+function projectScenes(root, data) {
+    const scenes = [];
+    const ids = new Set();
+    for (const name of new Set([data.scene, ...(data.extraScenes ?? [])])) {
+        // projectSnapshot and the build copy both follow individual asset file links.
+        const scene = path.join(root, name);
+        const meta = scene + '.meta';
+        if (!fs.statSync(scene, { throwIfNoEntry: false })?.isFile() || !fs.statSync(meta, { throwIfNoEntry: false })?.isFile()) {
+            throw new Error(`请核对工程场景及其 .meta：${name}`);
+        }
+        let uuid;
+        try { uuid = JSON.parse(fs.readFileSync(meta, 'utf8'))?.uuid; }
+        catch { throw new Error(`无法读取场景 UUID：${name}.meta`); }
+        if (typeof uuid !== 'string' || !uuid.trim() || uuid !== uuid.trim() || ids.has(uuid)) {
+            throw new Error(`场景 .meta 的 UUID 缺失、无效或重复：${name}`);
+        }
+        ids.add(uuid);
+        scenes.push({ url: `db://${name}`, uuid });
+    }
+    return scenes;
+}
+
+module.exports = { plan, projectScenes, assertUnlinked, fileInfo, openState, sha, sourceFingerprint };

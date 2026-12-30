@@ -8,13 +8,18 @@ const finalizationMs = 30000;
 const controlLimit = 3;
 const holdTime = input => input.key ? input.holdMs ?? 60 : 0;
 const responseWindow = step => step.timeoutMs ?? 2500;
+const meshStep = plan => plan.meshEffect && (plan.meshEffect.afterStep ?? plan.steps.length);
 
 // Each batch needs a fresh game and replays every step through its last control.
 // Start with a short batch so the longest history is replayed the fewest times.
-function* batches(count) {
+function* batches(plan) {
+    const count = plan.steps.length;
+    const references = new Set([plan.profilerHud?.afterStep, meshStep(plan)]);
     let start = 0;
     for (let end = count % controlLimit || controlLimit; end <= count; end += controlLimit) {
-        yield { start, end };
+        // The player, every idle control and each distinct HUD/mesh reference boot independently.
+        const checkpoints = [...references].filter(i => i === 0 && start === 0 || i > start && i <= end);
+        yield { start, end, checkpoints, pageCount: 1 + end - start + checkpoints.length };
         start = end;
     }
 }
@@ -22,7 +27,7 @@ function* batches(count) {
 function minimumReplayTime(plan) {
     let total = plan.quality?.performance ? samplingWindow(plan.quality.performance).timeoutMs : 0;
     let prefix = 0;
-    for (const { start, end } of batches(plan.steps.length)) {
+    for (const { start, end } of batches(plan)) {
         for (let i = start; i < end; i++) {
             const step = plan.steps[i];
             prefix += responseWindow(step);
@@ -46,4 +51,4 @@ function assertReplayBudget(plan) {
     }
 }
 
-module.exports = { requestTimeoutMs, controlLimit, holdTime, responseWindow, batches, minimumReplayTime, replayTimeout, assertReplayBudget };
+module.exports = { requestTimeoutMs, controlLimit, holdTime, responseWindow, meshStep, batches, minimumReplayTime, replayTimeout, assertReplayBudget };

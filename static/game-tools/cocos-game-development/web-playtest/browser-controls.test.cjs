@@ -12,6 +12,8 @@ const playwright = process.env.PLAYWRIGHT_MODULE;
 const chrome = process.env.CHROME_PATH ?? '';
 const runner = path.join(__dirname, 'replay.cjs');
 const exitCodes = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
+const launchUuid = '065f4533-c740-409c-8386-c236ee1338f4';
+const otherUuid = '739f7b3b-b018-4a60-a820-f22781d185fe';
 
 function runCase(expected, { init = '', read = '', repeat = false, profilerHud, meshEffect, quality, inputs = [{ key: 'Space' }], timeoutMs = 2400, planSteps } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-browser-controls-'));
@@ -20,7 +22,8 @@ function runCase(expected, { init = '', read = '', repeat = false, profilerHud, 
         fs.writeFileSync(scene, `<canvas id="GameCanvas" tabindex="0"></canvas><script>
             let state = false, timer;
             const door = { get open() { ${read} return state; } };
-            window.cc = { director: { getScene: () => ({ name: 'Main', getChildByName: () => door }) } };
+            const currentScene = { name: 'Main', uuid: '${launchUuid}', getChildByName: () => door };
+            window.cc = { director: { getScene: () => currentScene } };
             document.querySelector('canvas').getContext('2d').fillRect(50, 50, 30, 30);
             ${init}
         </script>`);
@@ -31,10 +34,10 @@ function runCase(expected, { init = '', read = '', repeat = false, profilerHud, 
         if (repeat) steps.push({ ...step, requirement: '再关闭', before: true, after: false });
         const plan = path.join(root, 'plan.json');
         const selected = planSteps || steps;
-        fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: selected.map(s => s.requirement).join('，'),
+        fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/chapter-one/Main.scene', intent: selected.map(s => s.requirement).join('，'),
             steps: selected, profilerHud, meshEffect, quality }));
 
-        const job = spawnSync(process.execPath, [runner, plan, pathToFileURL(scene).href, root, playwright, chrome, 'expected'],
+        const job = spawnSync(process.execPath, [runner, plan, pathToFileURL(scene).href, root, playwright, chrome, 'expected', launchUuid],
             { encoding: 'utf8', timeout: 45000, windowsHide: true });
         assert.ifError(job.error);
         const report = path.join(root, 'browser.json');
@@ -164,6 +167,24 @@ test('quality uses nearest-rank P95 and distinguishes missing measurements from 
 });
 
 describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGHT_MODULE to run the browser checks' }, () => {
+    test('a different launch scene with the same name and working input cannot pass', () => {
+        const result = runCase('FAIL', { timeoutMs: 350, init: `
+            currentScene.uuid = '${otherUuid}';
+            onkeydown = () => { state = true; };` });
+        assert.match(result.diagnostic, new RegExp(launchUuid));
+        assert.match(result.diagnostic, new RegExp(otherUuid));
+        assert.equal(result.launchScenes[0].uuid, otherUuid);
+        assert.equal(result.steps.length, 0);
+    });
+
+    test('missing launch UUID is unverified and a subsequent scene transition is allowed', () => {
+        const missing = runCase('UNVERIFIED', { init: 'delete currentScene.uuid; onkeydown = () => { state = true; };', timeoutMs: 350 });
+        assert.match(missing.diagnostic, /UUID/);
+        const result = runCase('PASS', { timeoutMs: 350, init: `
+            onkeydown = () => { currentScene.uuid = '${otherUuid}'; state = true; };` });
+        assert.deepEqual(result.launchScenes, Array(2).fill({ name: 'Main', uuid: launchUuid }));
+    });
+
     test('a point on a pixel boundary samples the same pixel as a one-pixel region', () => {
         const point = [0.29, 0.57], red = [255, 0, 0];
         const planSteps = [{ requirement: 'light', inputs: [{ key: 'Space' }], timeoutMs: 900,
@@ -341,6 +362,7 @@ describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGH
             onkeydown = e => { if (e.code === 'KeyR') door.count = 0; };
             document.querySelector('canvas').onclick = () => { if (door.count < 3) door.count++; };`;
         const good = runCase('PASS', {init,planSteps});
+        assert.deepEqual(good.launchScenes, Array(8).fill({ name: 'Main', uuid: launchUuid }));
         assert.equal(good.steps[3].after, 3);
         assert(good.steps[3].samples > 2);
         assert.equal(good.steps[4].after, 0);

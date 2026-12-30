@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const path = require('node:path');
+const { batches } = require('./playtest-budget.cjs');
 const sha = value => createHash('sha256').update(value).digest('hex');
 
 function buildEnvironment(node, sdk) {
@@ -38,4 +39,13 @@ function receiptKeyFor({ source, planDigest, pin, tools, env = buildEnvironment(
     return inputs => inputs?.reusable ? sha(context + inputs.digest) : undefined;
 }
 
-module.exports = { buildEnvironment, receiptKeyFor, toolKey };
+function matchesLaunchScenes(plan, report, uuid) {
+    const launches = report.launchScenes;
+    if (!uuid || report.scene !== plan.scene || !Array.isArray(launches)) return false;
+    let count = 0;
+    for (const { pageCount } of batches(plan)) count += pageCount;
+    const name = path.basename(plan.scene, '.scene');
+    return count > 0 && launches.length === count && launches.every(scene => scene?.uuid === uuid && scene.name === name);
+}
+
+module.exports = { buildEnvironment, receiptKeyFor, toolKey, matchesLaunchScenes };

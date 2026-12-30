@@ -6,7 +6,8 @@ const path = require('node:path');
 const { isDeepStrictEqual: same } = require('node:util');
 const { hasGameImage, holdTime } = require('./playtest-control.cjs');
 const { validateEvidence } = require('./playtest-quality.cjs');
-const { assertUnlinked, fileInfo, sha } = require('../web-playtest/web-source.cjs');
+const { matchesLaunchScenes } = require('./playtest-identity.cjs');
+const { assertUnlinked, fileInfo, projectScenes, sha } = require('../web-playtest/web-source.cjs');
 
 function check(ok, message) {
     if (!ok) throw new Error('QA 缺少一致证据：' + message);
@@ -34,8 +35,9 @@ function checkStep(step, row, index) {
     }
 }
 
-function review(plan, report) {
-    check(report.status === 'PASS' && report.scene === plan.scene && report.intent === plan.intent &&
+function review(plan, report, startScene) {
+    check(matchesLaunchScenes(plan, report, startScene), '启动场景 UUID 或回放页数');
+    check(report.status === 'PASS' && report.intent === plan.intent &&
         same(report.errors, []) && report.localResourcesOnly === true, '场景、资源或运行错误');
     check(report.steps?.length === plan.steps.length && plan.steps.length, '步骤数');
     plan.steps.forEach((step, i) => checkStep(step, report.steps[i], i));
@@ -82,7 +84,7 @@ function audit(project, plan, receipt) {
         return data;
     }
     const report = JSON.parse(read('browser.json', 4_000_000));
-    review(plan, report);
+    review(plan, report, projectScenes(project, plan)[0].uuid);
     check(receipt.build_evidence === path.join(folder, 'build.log'), '构建日志');
     read('build.log', 32_000_000);
     for (const name of new Set(report.screenshots)) {
