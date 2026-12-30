@@ -205,8 +205,9 @@ function getRegisterInfo(
     const packageJSONPath = join(root, 'package.json');
     if (existsSync(packageJSONPath)) {
         const packageJSON = require(packageJSONPath);
-        const builder: IPackageRegisterInfo = packageJSON.contributes.builder;
-        if (!builder.register || !usable(dirName, builder.platform)) {
+        // Settings-only packages do not register a build platform.
+        const builder: IPackageRegisterInfo | undefined = packageJSON.contributes?.builder;
+        if (!builder?.register || !usable(dirName, builder.platform)) {
             return null;
         }
         // 用服务端密钥加密发布的平台包：配置和钩子要先拿登录身份领到密钥才能加载（见 platform-key.ts）。
