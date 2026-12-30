@@ -1,3 +1,5 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+/* global require, __dirname, process */
 'use strict';
 
 const assert = require('node:assert/strict');
