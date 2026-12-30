@@ -14734,6 +14734,7 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     applyOperations(options: IAnimationOperationOptions): Promise<IAnimationOperationResult>;
     save(options?: IAnimationSaveOptions): Promise<boolean>;
     preserveCurrentClipAssetForChange(uuid: string): boolean;
+    private _checkClipSource;
     private _markMissingClipSource;
     deferClipDeletion(uuid: string, release: () => void): boolean;
     onAssetDeleted(uuid: string): void;

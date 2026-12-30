@@ -458,7 +458,12 @@ class AssetHandlerManager {
         if (typeof content === 'string' && asset.meta.importer === 'text') {
             content = eol.auto(content);
         }
-        await writePath(asset.source, content);
+        // Only explicit creation (Save As / recovery) may create a clip source.
+        if (asset.meta.importer === 'animation-clip') {
+            await writePath(asset.source, content, { create: false, overwrite: true });
+        } else {
+            await writePath(asset.source, content);
+        }
         return true;
     }
 

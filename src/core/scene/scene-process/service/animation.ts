@@ -612,9 +612,13 @@ export class AnimationService extends BaseService<Record<string, any>> implement
                 throw new Error('Only a missing standalone animation clip can be recovered.');
             }
             const recovered = await recoverAnimationClip(rootNode, state.clip, session.clipUuid, options.recoverTo,
-                () => this._session === session && this._animationStates.get(session.clipUuid) === state);
+                () => this._session === session && !!session.missingClipSource && this._animationStates.get(session.clipUuid) === state);
             if (this._session !== session) {
                 throw new Error('Animation session changed during recovery.');
+            }
+            if (!recovered) {
+                // A controller-only clip has no component binding to switch.
+                return true;
             }
             this._animationStates.create(clipUuid(recovered), recovered);
             this._animationStates.reset(session.clipUuid);
@@ -630,10 +634,15 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             session.releaseDeletedClip?.();
             await this.setTime({ time: this._curEditTime });
             this._broadcastClipChanged('change-clip');
-            this._broadcastStateChanged('change-clip', await this.queryState());
-            if (options.saveScene) {
-                await this._saveSceneForAnimationSession(nextSession);
-                nextSession.globalDirtyAtEnter = Service.Undo.isDirty();
+            try {
+                if (options.saveScene) {
+                    await this._saveSceneForAnimationSession(nextSession);
+                    nextSession.globalDirtyAtEnter = Service.Undo.isDirty();
+                }
+            } finally {
+                if (this._session === nextSession) {
+                    this._broadcastStateChanged('change-clip', this._currentState());
+                }
             }
             return true;
         }
@@ -647,7 +656,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         }
 
         const sourceUuid = session.clipUuid;
-        const sourceMissing = !sourceUuid.includes('@') && !session.missingClipSource && !await hasClipSource(sourceUuid);
+        const sourceMissing = !sourceUuid.includes('@') && !await this._checkClipSource(session);
         if (this._session !== session || sourceUuid !== session.clipUuid) {
             throw new Error('Animation session changed during save.');
         }
@@ -707,12 +716,31 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         if (!this._session || this._session.clipUuid !== uuid || !this._animationStates.get(uuid)) {
             return false;
         }
+        if (this._session.missingClipSource) {
+            // Keep the in-memory binding even if the source check fails.
+            void this._checkClipSource(this._session).catch(error => {
+                console.warn('[Animation] Failed to check restored clip source:', error);
+            });
+            return true;
+        }
         // External imports must refresh clean clips; keep unsaved edits and self-save callbacks intact.
-        if (!this._session.missingClipSource && !this._isAnimationSessionDirty(this._session) && !this._shouldSuppressSelfSavedClipRefresh(uuid)) {
+        if (!this._isAnimationSessionDirty(this._session) && !this._shouldSuppressSelfSavedClipRefresh(uuid)) {
             return false;
         }
         this._rebindCurrentAnimationStateClip(uuid);
         return true;
+    }
+
+    private async _checkClipSource(session: IAnimationSession): Promise<boolean> {
+        const { clipUuid: uuid, missingClipSource, releaseDeletedClip } = session;
+        const exists = await hasClipSource(uuid);
+        if (exists && missingClipSource && this._session === session && session.clipUuid === uuid
+            && session.missingClipSource && session.releaseDeletedClip === releaseDeletedClip) {
+            session.missingClipSource = false;
+            session.releaseDeletedClip = undefined;
+            this._broadcastStateChanged('asset-refresh', this._currentState());
+        }
+        return exists;
     }
 
     private _markMissingClipSource(session: IAnimationSession): boolean {
@@ -735,7 +763,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         if (!session || session.clipUuid !== uuid || !this._markMissingClipSource(session)) {
             return false;
         }
-        session.releaseDeletedClip ??= release;
+        session.releaseDeletedClip = release;
         return true;
     }
 

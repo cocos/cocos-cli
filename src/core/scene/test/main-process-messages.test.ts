@@ -75,6 +75,19 @@ describe('main-process Asset DB notifications', () => {
         expect(assetManager.listenerCount('asset-delete')).toBe(0);
     });
 
+    it('refreshes only re-added standalone clips, after the deletion notification', async () => {
+        await listenModuleMessages();
+        const clip = { uuid: 'walk', meta: { importer: 'animation-clip' } };
+        assetManager.emit('asset-delete', clip);
+        assetManager.emit('asset-add', { ...clip, uuid: 'new' });
+        assetManager.emit('asset-add', clip);
+        assetManager.emit('asset-add', clip);
+        await flushNotifications();
+        expect(assetChanged).toHaveBeenCalledTimes(1);
+        expect(assetChanged).toHaveBeenCalledWith('walk');
+        expect(assetDeleted.mock.invocationCallOrder[0]).toBeLessThan(assetChanged.mock.invocationCallOrder[0]);
+    });
+
     it('serializes related events by UUID without globally blocking other assets', async () => {
         let resolveChanged!: () => void;
         assetChanged.mockReturnValueOnce(new Promise<void>((resolve) => {

@@ -510,7 +510,7 @@ export interface IAnimationOperationResult {
 }
 
 export interface IAnimationSaveOptions {
-    /** 将缺失的独立片段恢复到一个新 .anim，并切换当前绑定。不可覆盖已有文件。 */
+    /** 将缺失的独立片段恢复到新 .anim 并切换组件绑定。仅由动画图引用时只导出副本，保留原编辑会话。不可覆盖已有文件。 */
     recoverTo?: string;
     /**
      * 保存 clip 成功后同步保存当前 scene/prefab 资源，并用普通 editor save 语义清理 shared undo dirty。

@@ -118,6 +118,21 @@ export async function visitAnimationClipsInController(controller: animation.Anim
     return Array.from(mod.visitAnimationClipsInController(controller) as Iterable<AnimationClip>);
 }
 
+export function setDefaultClipPreservingSlots(component: Animation, clip: AnimationClip | null): void {
+    const slots = component.clips;
+    // The engine otherwise appends a default-only clip and creates a state over a namesake.
+    if (!clip || slots.includes(clip)) {
+        component.defaultClip = clip;
+        return;
+    }
+    slots.push(clip);
+    try {
+        component.defaultClip = clip;
+    } finally {
+        slots.pop();
+    }
+}
+
 export function rebindNodeAnimationClip(node: Node, clip: AnimationClip): void {
     const component = node.getComponent(Animation);
     if (!component) {
@@ -150,18 +165,7 @@ export function rebindNodeAnimationClip(node: Node, clip: AnimationClip): void {
         if (component.defaultClip) {
             previousNames.add(component.defaultClip.name);
         }
-        // A default-only clip would otherwise be appended and create a state over a namesake.
-        const defaultOnly = !slots.includes(clip);
-        if (defaultOnly) {
-            slots.push(clip);
-        }
-        try {
-            component.defaultClip = clip;
-        } finally {
-            if (defaultOnly) {
-                slots.pop();
-            }
-        }
+        setDefaultClipPreservingSlots(component, clip);
     }
     for (const name of previousNames) {
         if (name && name !== clip.name && clipUuid(component.getState(name)?.clip) === uuid) {
