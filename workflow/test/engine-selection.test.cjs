@@ -162,6 +162,26 @@ test('project writes reclaim an abandoned lock and retain file permissions', t =
     if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
 
+test('malformed legacy bindings cannot silently select the machine default', t => {
+    const root = fixture(t);
+    const projectRoot = path.join(root, 'game');
+    write(projectRoot, 'package.json', {});
+    const global = engine(root, 'store/4.0.0');
+    writeGlobalEngineConfig({ type: 'official', version: '4.0.0' });
+    for (const file of ['cocos.config.json', 'settings/cocos.config.json']) {
+        for (const engineSdk of [null, [], '../my-engine', 42]) {
+            write(projectRoot, file, { engineSdk });
+            assert.throws(() => resolveEngineSelection(root, { projectRoot }), /engineSdk.*cocos.config.json.*object/);
+            assert.equal(resolveEngineSelection(root, { projectRoot, explicitPath: global }).source, 'explicit');
+        }
+        write(projectRoot, file, { engineSdk: {} });
+        assert.equal(resolveEngineSelection(root, { projectRoot }).source, 'global');
+    }
+    write(projectRoot, 'settings/cocos.config.json', { engineSdk: null });
+    writeProjectEngineConfig(projectRoot, { engineSdk: { type: 'official', version: '4.0.0' } });
+    assert.equal(resolveEngineSelection(root, { projectRoot }).source, 'project');
+});
+
 test('legacy relocation keeps the old pin until package.json contains a valid replacement', t => {
     const root = fixture(t);
     const project = path.join(root, 'game');

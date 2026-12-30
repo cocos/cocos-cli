@@ -92,6 +92,8 @@ test('a stale declaration cannot mask the global default engine', t => {
     const inspect = () => runTool(project, 'engine-update', '--default-sdk', cli, 'sources');
     put(project, 'settings/cocos.config.json', '{"engineSdk":{"path":"../old"}}');
     assert.match(inspect().stderr, /Migrate engineSdk/);
+    put(project, 'settings/cocos.config.json', '{"engineSdk":null}');
+    assert.match(inspect().stderr, /engineSdk.*must be an object/);
     put(project, 'settings/cocos.config.json', '{}');
     put(root, 'config.json', JSON.stringify({ engineSdk: { type: 'custom', version: '4.0.0', dirName: path.basename(engine) } }));
     const result = inspect();

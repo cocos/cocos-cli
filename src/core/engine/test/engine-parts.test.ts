@@ -258,6 +258,24 @@ describe('starting an engine from parts', () => {
         expect(resolveEngineSelection(root, {})).toMatchObject({ version: '4.0.1', source: 'default' });
     });
 
+    it('never treats a copied managed install as a writable custom engine', async () => {
+        const store = process.env.COCOS_ENGINE_STORE!;
+        const target = join(store, 'team');
+        await installEngine(target, VERSION, registry);
+        const loader = 'bin/.cache/dev-cli/web/loader.js';
+        write(target, loader, 'custom');
+        const custom = { type: 'custom', dirName: 'team', version: VERSION };
+        const projectRoot = fresh('project');
+        write(projectRoot, 'package.json', { engineSdk: custom });
+        write(store, 'config.json', { engineSdk: custom });
+        for (const options of [{ projectRoot }, {}]) {
+            await prepareEngine(options);
+            expect(() => resolveEngineSelection(root, options)).toThrow(/custom.*\.engine-parts/i);
+        }
+        expect(readFileSync(join(target, loader), 'utf8')).toBe('custom');
+        expect(installed(target)).toEqual(['core']);
+    });
+
     it('rejects an interrupted install for a different version before resuming it', async () => {
         const target = join(process.env.COCOS_ENGINE_STORE!, '4.0.1');
         write(target, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: VERSION, revision, registry });

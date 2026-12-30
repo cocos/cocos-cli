@@ -186,7 +186,11 @@ function checkLegacyEngineSettings(projectRoot) {
     for (const name of ['settings/cocos.config.json', 'cocos.config.json']) {
         const file = path.join(projectRoot, name);
         const { engineSdk } = readObject(file, true);
-        if (engineSdk?.path === undefined && engineSdk?.version === undefined) continue;
+        if (engineSdk === undefined) continue;
+        if (!engineSdk || typeof engineSdk !== 'object' || Array.isArray(engineSdk)) {
+            throw new Error(`engineSdk in ${file} must be an object. Fix the legacy setting or migrate it to package.json.`);
+        }
+        if (engineSdk.path === undefined && engineSdk.version === undefined) continue;
         throw new Error(`Migrate engineSdk from ${file} to package.json before selecting an engine. `
             + 'Set type and version, plus dirName for custom engines, or use --engine-path for this run.');
     }
@@ -225,7 +229,7 @@ function resolveRuntimeEnginePath(root, explicitPath, version) {
 
 /** Resolve one SDK identity without loading engine code or writing project files. */
 function resolveEngineSelection(root, options = {}) {
-    const { path: located, source, version: expected } = locateEngine(root, options);
+    const { path: located, source, type, version: expected } = locateEngine(root, options);
     let selected = located;
     const read = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
     try {
@@ -243,6 +247,11 @@ function resolveEngineSelection(root, options = {}) {
         if (metadata && metadata.engineVersion !== pkg.version) throw new Error('engine-sdk.json.engineVersion differs from package.json.version');
         // An engine assembled from downloaded parts records the revision of the engine they were cut from.
         const managed = readManagedEngine(selected);
+        // Later pack requests infer ownership from this marker alone. A copied marker
+        // must never authorize downloading official files over a custom engine.
+        if (type === 'custom' && managed) {
+            throw new Error('A custom engine contains .engine-parts/engine.json. Use a complete custom engine without installer state');
+        }
         if (managed && managed.engineVersion !== pkg.version) throw new Error('Downloaded engine parts belong to a different engine version than package.json.version');
         const revision = metadata?.revision ?? managed?.revision;
         if (expected !== undefined && pkg.version !== expected) throw new Error(`engineSdk.version requires ${expected}; actual ${pkg.version}`);

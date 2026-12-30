@@ -140,7 +140,7 @@ function selectCliSdk(project, { sdk, fallback, profile = readToolProfile(projec
         if (split) {
             // Legacy settings need a migration diagnostic from the CLI.
             const legacy = projectConfigSection(project, 'engineSdk').value;
-            if (legacy?.path !== undefined || legacy?.version !== undefined) return split;
+            if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy) || 'path' in legacy || 'version' in legacy) return split;
         }
         const fd = openSync(wrapper, 'r');
         const buffer = Buffer.alloc(16384);
