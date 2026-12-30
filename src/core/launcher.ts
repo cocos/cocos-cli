@@ -110,19 +110,23 @@ export default class Launcher {
 
     /**
      * 启动项目
+     * @param options.packs HTTP 服务启动之后要启动的包，不给就是构建和场景
      */
-    async startup(port?: number, options: { allowedOrigins?: string[]; publishReady?: boolean } = {}) {
+    async startup(port?: number, options: {
+        allowedOrigins?: string[];
+        publishReady?: boolean;
+        packs?: readonly string[];
+    } = {}) {
         if (this.closePromise) throw new Error('Launcher is closed; create a new Launcher');
         return this.startupPromise ??= this.startupOwned(port, options);
     }
 
-    private async startupOwned(port?: number, options: { allowedOrigins?: string[]; publishReady?: boolean } = {}) {
+    private async startupOwned(port?: number, options: NonNullable<Parameters<Launcher['startup']>[1]> = {}) {
         await this.import();
         try {
             this.serverStarted = true;
             await startServer(port);
-            // 构建、场景
-            await this.startPacks(SERVICE_PACKS, { scene: { allowedOrigins: options.allowedOrigins } });
+            await this.startPacks(options.packs ?? SERVICE_PACKS, { scene: { allowedOrigins: options.allowedOrigins } });
             if (options.publishReady !== false) await this.ownership!.publish({ state: 'ready' });
         } catch (error) {
             await this.cleanup().catch(cleanupError => console.error('[Backend] Startup cleanup failed; ownership retained:', cleanupError));

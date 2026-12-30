@@ -10288,6 +10288,7 @@ declare class Launcher {
     startup(port?: number, options?: {
         allowedOrigins?: string[];
         publishReady?: boolean;
+        packs?: readonly string[];
     }): Promise<void>;
     private startupOwned;
     build(platform: Platform, options: Partial<IBuildCommandOption>): Promise<IBuildResultData>;
@@ -13800,6 +13801,7 @@ export declare interface ProjectBackendDescriptor {
     state: 'initializing' | 'ready' | 'stopping' | 'failed';
     sceneSession?: SceneSessionDescriptor;
     mcpUrl?: string;
+    previewUrl?: string;
 }
 export declare class ProjectBackendError extends Error {
     readonly code: string;
@@ -14327,6 +14329,7 @@ export declare interface ProjectBackendDescriptor {
     state: 'initializing' | 'ready' | 'stopping' | 'failed';
     sceneSession?: SceneSessionDescriptor;
     mcpUrl?: string;
+    previewUrl?: string;
 }
 export declare class ProjectBackendError extends Error {
     readonly code: string;
@@ -16069,7 +16072,8 @@ export declare namespace CoreSceneRuntimeResourcesSceneRoutes {
 }
 export declare namespace CoreSceneRuntimeResourcesScriptingRoutes {
     export {
-        scriptingRoutes
+        scriptingRoutes,
+        gamePreviewScriptingRoutes
     }
 }
 export declare namespace CoreSceneRuntimeResourcesSettings {
@@ -16341,6 +16345,13 @@ declare class FiniteStateMachine<TState extends IState> {
     issueCommand(command: string, opts?: any): Promise<boolean>;
 }
 declare function flushLightProbeTransformEdit(scene: Scene): void;
+declare const gamePreviewScriptingRoutes: ({
+    url: RegExp;
+    handler(req: Request_2, res: Response_2, next: NextFunction): Promise<Response_2 | void>;
+} | {
+    url: string;
+    handler(req: Request_2, res: Response_2, next: NextFunction): Promise<Response_2 | void>;
+})[];
 declare class GeometryRenderer {
     private _renderer;
     private _dataMap;

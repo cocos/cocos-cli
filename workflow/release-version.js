@@ -49,7 +49,7 @@ async function stampReleaseVersion(dir, version) {
         if (lock.packages?.['']) lock.packages[''].version = version;
         await fs.writeJson(lockFile, lock, { spaces: 4 });
     }
-    const sceneFile = path.join(dir, 'dist/scene-runtime/manifest.json');
+    const sceneFile = path.join(dir, 'dist/browser-runtime/manifest.json');
     if (await fs.pathExists(sceneFile)) {
         const scene = await fs.readJson(sceneFile);
         scene.cliVersion = version;

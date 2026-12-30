@@ -61,9 +61,13 @@
         "preview": {
             "title": "Browser preview",
             "packs": [
-                "preview"
+                "preview",
+                "preview-server"
             ],
-            "files": []
+            "files": [
+                "dist/browser-runtime/",
+                "static/preview/"
+            ]
         },
         "scene": {
             "title": "Scene editing",

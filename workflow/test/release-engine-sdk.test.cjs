@@ -756,7 +756,7 @@ test('Electron release validates source, protects existing outputs and creates Z
             }
             releaseFiles.withTemporaryCcDeclaration = async (_, build) => build();
         }
-        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'package-lock.json', 'dist/scene-runtime/manifest.json',
+        releaseFiles.collectReleaseFiles = async () => ({ files: ['package.json', 'package-lock.json', 'dist/browser-runtime/manifest.json',
             'engine-compatibility.json', 'engine-parts.json', 'packages/cc-module/package.json', 'packages/cc-module/cc.d.ts',
             'packages/cocos-cli-types/cc.d.ts', 'packages/cocos-cli-types/cc.editor.d.ts', 'dist/cli.js', 'dist/core/engine/selection.js',
             'workflow/engine-compatibility.js', 'workflow/engine-path.js', 'workflow/engine-parts.js'] });
@@ -920,7 +920,7 @@ test('Electron release validates source, protects existing outputs and creates Z
         const lock = await read('package-lock.json');
         assert.equal(lock.version, '0.2.0-beta.12');
         assert.equal(lock.packages[''].version, lock.version);
-        assert.equal((await read('dist/scene-runtime/manifest.json')).cliVersion, lock.version);
+        assert.equal((await read('dist/browser-runtime/manifest.json')).cliVersion, lock.version);
         const info = fs.readdirSync(dir).find(file => file.startsWith('cli-info-'));
         assert.equal(JSON.parse(fs.readFileSync(path.join(dir, info))).version, lock.version);
     }
