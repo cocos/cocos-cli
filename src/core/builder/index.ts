@@ -15,6 +15,8 @@ import BuildMiddleware from './build.middleware';
 import { BuildGlobalInfo } from './share/global';
 import { initBuildCore } from './core';
 import { ensureEnginePlatform } from '../engine/parts';
+import type { IBuildStageItem } from './@types/protected';
+import type { BuildStageTask } from './worker/builder/stage-task-manager';
 export { clearCache } from './cache';
 export type { BuildCacheScope, ClearCacheOptions, ClearCacheResult } from './cache';
 // 预览也要用的两个接口实现在 core 里，这里照原样导出
@@ -261,12 +263,10 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
     }
 }
 
-export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions) {
-    const buildOptions = readBuildOptionsForBuildStage(options);
+export async function createBuildStageTask(taskId: string, stageName: string, options: IBuildStageOptions): Promise<BuildStageTask> {
     const platform = options.platform;
-    const task = await createBuildStageTaskWithBuildOptions(taskId, stageName, options, buildOptions);
-    // 阶段任务用的就是这里读出来的这一份选项（buildTaskOptions），不是调用方的对象
-    return heldWhileRunning(task, platform, () => buildOptions.packages?.[platform]);
+    const task = await createBuildStageTaskWithBuildOptions(taskId, stageName, options);
+    return heldWhileRunning(task, platform, () => task.options.packages?.[platform]);
 }
 
 async function ensureStagePlatform(platform: string, stageName: string) {
@@ -281,9 +281,10 @@ async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: s
     // 所以先把平台备好。备不好（没注册，下载源也不提供）就报错：跳过只留给已经注册的平台上没有的阶段。
     await ensureStagePlatform(options.platform, stageName);
     const registered = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
+    const preparedOptions = buildOptions ?? prepareBuildOptionsForStage(options, registered);
     // A stage the platform does not have is skipped when the task runs, and reads nothing from the engine.
     if (registered) {
-        await ensureStageEngineParts(stageName, options.platform, buildOptions);
+        await ensureStageEngineParts(stageName, options.platform, preparedOptions);
     }
     const { BuildStageTask } = await import('./worker/builder/stage-task-manager');
     const stageConfig = registered || {
@@ -294,19 +295,17 @@ async function createBuildStageTaskWithBuildOptions(taskId: string, stageName: s
     return new BuildStageTask(taskId, {
         hooksInfo: pluginManager.getHooksInfo(options.platform),
         root: options.dest,
-        buildTaskOptions: buildOptions!,
+        buildTaskOptions: preparedOptions,
         ...stageConfig,
     });
 }
 
-function readBuildOptionsForBuildStage(options: IBuildStageOptions) {
-    options.dest = utils.Path.resolveToRaw(options.dest);   // 顺便补回这行
-    let buildOptions;
-    if (options.platform.startsWith('web')) {
-        buildOptions = { platform: options.platform, packages: {} } as any;
-    } else {
-        buildOptions = readBuildTaskOptions(options.dest);
-        if (!buildOptions) { throw new Error('Build options is not exist!'); }
+function prepareBuildOptionsForStage(options: IBuildStageOptions, stage: IBuildStageItem | null): IBuildTaskOption<any> {
+    const buildOptions = stage && stage.requiredBuildOptions !== false
+        ? readBuildTaskOptions(options.dest)
+        : { platform: options.platform, packages: {} } as IBuildTaskOption<any>;
+    if (!buildOptions || typeof buildOptions !== 'object' || Array.isArray(buildOptions)) {
+        throw new Error('Build options must be an object.');
     }
     mergeBuildStageRuntimeOptions(buildOptions, options);
     return buildOptions;
@@ -372,20 +371,12 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
         options.dest = utils.Path.resolveToRaw(options.dest);
         // Lazy platforms register their stage requirements when first loaded.
         await ensureStagePlatform(options.platform, stageName);
-        let buildOptions: IBuildTaskOption<any>;
-        try {
-            buildOptions = readBuildTaskOptions(options.dest);
-        } catch (error) {
-            const stage = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || stage?.requiredBuildOptions !== false) {
-                throw error;
-            }
-            buildOptions = { platform: options.platform, packages: {} } as IBuildTaskOption<any>;
+        const stage = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
+        const buildOptions = prepareBuildOptionsForStage(options, stage);
+        if (stage?.requiredBuildOptions === false && options.subTaskPlatforms?.length) {
+            buildOptions.subTaskPlatforms = options.subTaskPlatforms;
+            buildOptions.subTaskBuildOutputs = options.subTaskBuildOutputs;
         }
-        if (!buildOptions) {
-            throw new Error('Build options is not exist!');
-        }
-        mergeBuildStageRuntimeOptions(buildOptions, options);
         // Held while the stage of this platform, and of the child platforms it cascades to, runs.
         hold = await holdPlatform(options.platform, buildOptions.packages?.[options.platform]);
         const result = await hold.run(() => shouldCascadeBuildStage(options, buildOptions)
@@ -439,11 +430,8 @@ async function executeBuildStageTaskCascade(
             platform: target.platform,
             dest: target.dest,
         };
-        const buildOptions = readBuildTaskOptions(utils.Path.resolveToRaw(target.dest));
-        if (!buildOptions) {
-            return failBuildStage(`Build options is not exist for ${target.platform}!`);
-        }
-        mergeBuildStageRuntimeOptions(buildOptions, targetOptions);
+        // Reuse the parent's options. Each child prepares its own options from its registered stage.
+        const buildOptions = target.required ? parentBuildOptions : undefined;
         const result = await executeSingleBuildStageTask(taskId, stageName, targetOptions, buildOptions, onProgress, restoreLogSink);
         if (result.code !== BuildExitCode.BUILD_SUCCESS) {
             return result;
@@ -479,7 +467,7 @@ async function executeSingleBuildStageTask(
     taskId: string,
     stageName: string,
     options: IBuildStageOptions,
-    buildOptions: IBuildTaskOption<any>,
+    buildOptions: IBuildTaskOption<any> | undefined,
     onProgress?: BuildStageProgressCallback,
     restoreLogSink?: () => void,
 ): Promise<IBuildResultData> {
