@@ -77,6 +77,33 @@ test('explicit > project > global > CLI local > built-in, with independent insta
     assert.throws(() => resolveEngineSelection(root), /Cannot read CLI local configuration/);
 });
 
+test('only bindings present in package.json are returned for read-modify-write', t => {
+    const project = fixture(t);
+    write(project, 'package.json', { name: 'game' });
+    const bindings = readProjectEngineConfig(project);
+    assert.deepEqual(bindings, {});
+    bindings.engineSdk = { type: 'official', version: '4.0.0' };
+    writeProjectEngineConfig(project, bindings);
+    assert.deepEqual(readProjectEngineConfig(project), bindings);
+    const fallbackCli = { version: '0.2.1' };
+    writeProjectEngineConfig(project, { engineSdk: null, fallbackCli });
+    writeProjectEngineConfig(project, readProjectEngineConfig(project));
+    assert.deepEqual(readProjectEngineConfig(project), { fallbackCli });
+});
+
+test('Windows installation roots must identify a drive or UNC share', { skip: process.platform !== 'win32' }, t => {
+    fixture(t);
+    for (const key of ['officialLocation', 'customLocation']) {
+        for (const value of ['/Cocos', '\\Cocos', 'C:Cocos']) {
+            assert.throws(() => writeGlobalEngineConfig({ [key]: value }), /absolute directory/);
+        }
+        for (const value of ['C:/Cocos', '\\\\host\\share\\Cocos']) {
+            writeGlobalEngineConfig({ [key]: value });
+            assert.equal(readGlobalEngineConfig()[key], value);
+        }
+    }
+});
+
 test('legacy game tools cannot shadow package.json with a settings snapshot', t => {
     const root = fixture(t);
     const projectRoot = path.join(root, 'game');
@@ -90,7 +117,11 @@ test('legacy game tools cannot shadow package.json with a settings snapshot', t 
     assert.throws(() => resolveEngineSelection(root, request), /Migrate engineSdk/);
     writeProjectEngineConfig(projectRoot, { engineSdk: { type: 'custom', version: '4.0.0', dirName: 'team' } });
     assert.equal(resolveEngineSelection(root, request).path, custom);
-    assert.throws(() => resolveEngineSelection(root, { ...request, explicitPath: global }), /requires 4.0.0/);
+    const snapshot = { projectRoot, projectConfig: { type: 'official', version: '4.0.1' } };
+    assert.equal(resolveEngineSelection(root, snapshot).path, custom);
+    assert.throws(() => resolveEngineSelection(root, { ...snapshot, explicitPath: global }), /requires 4.0.0/);
+    writeProjectEngineConfig(projectRoot, { engineSdk: null });
+    assert.throws(() => resolveEngineSelection(root, snapshot), /Migrate engineSdk/);
 });
 
 test('project lifecycle never overwrites bindings changed by PinK', t => {

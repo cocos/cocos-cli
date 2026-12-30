@@ -2,7 +2,7 @@ jest.mock('globby', () => ({ globby: jest.fn(async () => []) }));
 
 import { spawn, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
-import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
+import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { createServer, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import { hostname, tmpdir } from 'os';
@@ -258,6 +258,33 @@ describe('starting an engine from parts', () => {
         expect(resolveEngineSelection(root, {})).toMatchObject({ version: '4.0.1', source: 'default' });
     });
 
+    it('keeps an explicit path to the configured custom directory out of the official installer', async () => {
+        const store = process.env.COCOS_ENGINE_STORE!;
+        const customLocation = fresh('custom');
+        const projectRoot = fresh('project');
+        const custom = { type: 'custom', dirName: 'team', version: VERSION };
+        const target = join(customLocation, 'engines', 'team');
+        write(projectRoot, 'package.json', { engineSdk: custom });
+        write(store, 'config.json', { engineSdk: { customLocation } });
+        await prepareEngine({ projectRoot, explicitPath: target });
+        expect(existsSync(target)).toBe(false);
+
+        write(store, 'config.json', { engineSdk: { ...custom, customLocation } });
+        await prepareEngine({ explicitPath: target });
+        expect(existsSync(target)).toBe(false);
+
+        const alias = fresh('alias');
+        mkdirSync(customLocation);
+        symlinkSync(customLocation, alias, 'junction');
+        await prepareEngine({ projectRoot, explicitPath: join(alias, 'engines', 'team') });
+        expect(existsSync(target)).toBe(false);
+
+        const other = fresh('explicit');
+        await prepareEngine({ projectRoot, explicitPath: other });
+        expect(installed(other)).toEqual(['core']);
+        expect(resolveEngineSelection(root, { projectRoot, explicitPath: other })).toMatchObject({ source: 'explicit', version: VERSION });
+    });
+
     it('never treats a copied managed install as a writable custom engine', async () => {
         const store = process.env.COCOS_ENGINE_STORE!;
         const target = join(store, 'team');
@@ -268,7 +295,7 @@ describe('starting an engine from parts', () => {
         const projectRoot = fresh('project');
         write(projectRoot, 'package.json', { engineSdk: custom });
         write(store, 'config.json', { engineSdk: custom });
-        for (const options of [{ projectRoot }, {}]) {
+        for (const options of [{ projectRoot }, {}, { projectRoot, explicitPath: target }, { explicitPath: target }]) {
             await prepareEngine(options);
             expect(() => resolveEngineSelection(root, options)).toThrow(/custom.*\.engine-parts/i);
         }

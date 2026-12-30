@@ -53,16 +53,17 @@ function validateVersion(version, field) {
     }
 }
 
+function isCustomDirectoryName(name) {
+    return typeof name === 'string' && name.length > 0 && name === name.trim() && !(/[\\/:\0]|\.$/).test(name);
+}
+
 function validateEngineSdk(sdk, file) {
     if (!sdk || typeof sdk !== 'object' || Array.isArray(sdk)) throw new Error(`engineSdk in ${file} must be an object`);
     if (sdk.type !== 'official' && sdk.type !== 'custom') throw new Error(`engineSdk.type in ${file} must be official or custom`);
     validateVersion(sdk.version, `engineSdk.version in ${file}`);
     if ('path' in sdk) throw new Error(`engineSdk.path is not supported in ${file}. Use --engine-path for a one-off override.`);
-    if (sdk.type === 'custom') {
-        const name = sdk.dirName;
-        if (typeof name !== 'string' || !name.trim() || name !== name.trim() || /[\\/:\0]|\.$/.test(name)) {
-            throw new Error(`engineSdk.dirName in ${file} must be a single directory name`);
-        }
+    if (sdk.type === 'custom' && !isCustomDirectoryName(sdk.dirName)) {
+        throw new Error(`engineSdk.dirName in ${file} must be a single directory name`);
     }
     return sdk;
 }
@@ -78,8 +79,10 @@ function projectFile(projectRoot) {
 function readProjectEngineConfig(projectRoot) {
     const file = projectFile(projectRoot);
     const { engineSdk, fallbackCli } = readObject(file, true);
-    if (engineSdk !== undefined) validateEngineSdk(engineSdk, file);
-    return { engineSdk, fallbackCli };
+    const bindings = {};
+    if (engineSdk !== undefined) bindings.engineSdk = validateEngineSdk(engineSdk, file);
+    if (fallbackCli !== undefined) bindings.fallbackCli = fallbackCli;
+    return bindings;
 }
 
 function readGlobalEngineConfig() {
@@ -93,10 +96,12 @@ function readGlobalEngineConfig() {
 function engineDirectory(config, type) {
     const key = type === 'official' ? 'officialLocation' : 'customLocation';
     if (config[key] === undefined) return engineStoreRoot();
-    if (typeof config[key] !== 'string' || !path.isAbsolute(config[key])) {
+    const location = config[key];
+    if (typeof location !== 'string' || !path.isAbsolute(location)
+        || (process.platform === 'win32' && path.parse(location).root.length === 1)) {
         throw new Error(`engineSdk.${key} in ${globalEngineConfigPath()} must be an absolute directory`);
     }
-    return path.join(config[key], 'engines');
+    return path.join(location, 'engines');
 }
 
 // Replace only the requested fields, keeping unrelated package and machine settings.
@@ -179,14 +184,43 @@ function checkLegacyEngineSettings(projectRoot) {
     }
 }
 
+// Resolve aliases of the installation root even when the last directories
+// don't exist yet. The installer must not create them for a custom engine.
+function installationPath(directory) {
+    let parent = directory;
+    while (!fs.existsSync(parent)) {
+        const next = path.dirname(parent);
+        if (next === parent) return directory;
+        parent = next;
+    }
+    return path.join(fs.realpathSync.native(parent), path.relative(parent, directory));
+}
+
+// Preserve custom directory ownership for one-off overrides as well.
+function isConfiguredCustomPath(selected, project) {
+    let machine = {};
+    let store = engineStoreRoot();
+    try {
+        machine = readGlobalEngineConfig();
+        store = engineDirectory(machine, 'custom');
+    } catch { /* An explicit path remains usable with broken global settings. */ }
+    return [project, machine].some(sdk => {
+        if (sdk?.type !== 'custom' || !isCustomDirectoryName(sdk.dirName)) return false;
+        const target = path.join(store, sdk.dirName);
+        return !path.relative(selected, target) || !path.relative(installationPath(selected), installationPath(target));
+    });
+}
+
 /** Select a directory without loading the engine. An explicit path still has to match the project's version. */
 function locateEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
-    // Older copies of game-tools always pass a legacy settings snapshot, even when empty.
-    const project = projectConfig === undefined || (projectRoot && projectConfig?.type === undefined)
-        ? projectRoot && readProjectEngineConfig(projectRoot).engineSdk
-        : validateEngineSdk(projectConfig, 'project configuration');
+    // Older game tools pass a settings snapshot, sometimes with a type field.
+    // A project on disk always takes its binding from package.json.
+    const project = projectRoot ? readProjectEngineConfig(projectRoot).engineSdk
+        : projectConfig === undefined ? undefined : validateEngineSdk(projectConfig, 'project configuration');
     if (explicitPath !== undefined) {
-        return { path: resolveEnginePath(root, explicitPath), source: 'explicit', configured: true, version: project?.version };
+        const selected = resolveEnginePath(root, explicitPath);
+        const type = isConfiguredCustomPath(selected, project) ? 'custom' : undefined;
+        return { path: selected, source: 'explicit', configured: true, version: project?.version, type };
     }
     if (projectRoot && !project) checkLegacyEngineSettings(projectRoot);
     const machine = readGlobalEngineConfig();

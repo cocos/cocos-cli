@@ -19,7 +19,7 @@
 
 CLI 和 PinK 共用 `workflow/engine-path.js`。运行时按以下顺序选择，命中后不会因为目录缺失、版本错误或不兼容而改用下一项。
 
-1. 本次调用的 API 参数 `enginePath` 或命令行 `--engine-path`。相对路径从当前工作目录解析。项目指定了版本时仍须精确匹配。
+1. 本次调用的 API 参数 `enginePath` 或命令行 `--engine-path`。相对路径从当前工作目录解析。项目指定了版本时仍须精确匹配。若路径指向已配置的自定义引擎目录，CLI 不会向其中安装官方分包。
 2. 项目根目录 `package.json` 的 `engineSdk`。
 3. 本机 `~/.cocos/engines/config.json` 的 `engineSdk` 默认版本。
 4. CLI 根目录 `config.local.json` 的 `enginePath`，然后是内置 `packages/engine`。两者都没有时，优先用已下载且兼容的最新完整基础分包，首次安装使用下载源的默认版本。
@@ -53,7 +53,7 @@ CLI 和 PinK 共用 `workflow/engine-path.js`。运行时按以下顺序选择�
 ```
 
 - 官方目录为 `<officialLocation>/engines/<version>`，自定义目录为 `<customLocation>/engines/<dirName>`。上面的项目会使用 `D:/Cocos/cocos-default/engines/4.0.0-beta.3`，换成自定义示例后使用 `E:/Cocos/cocos-custom/engines/team-engine`。
-- 两个安装根目录可分别省略，默认直接在 `~/.cocos/engines` 下按版本或目录名查找。`COCOS_ENGINE_STORE` 可替换这个默认目录和其中的 `config.json`，方便 CI 隔离。只设置目录时省略 `type`、`version` 和 `dirName`。
+- 安装根目录应为绝对路径。Windows 请包含盘符或使用 UNC 共享路径。两个安装根目录可分别省略，默认直接在 `~/.cocos/engines` 下按版本或目录名查找。`COCOS_ENGINE_STORE` 可替换这个默认目录和其中的 `config.json`，方便 CI 隔离。只设置目录时省略 `type`、`version` 和 `dirName`。
 - 官方版本缺失且配置了下载源时，CLI 按指定版本安装。自定义引擎需事先放到对应目录。请使用完整的自定义引擎目录。如果目录中保留了官方安装器的 `.engine-parts/engine.json`，CLI 会停止选版，避免后续补装分包时覆盖自定义文件。
 
 ### 迁移与集成
@@ -75,7 +75,7 @@ const selection = engines.resolveEngineSelection(cliRoot, { projectRoot });
 checkEngineCompatibility(selection, cliRoot);
 ```
 
-`readProjectEngineConfig(projectRoot)` 返回 `engineSdk` 和 `fallbackCli`。`writeProjectEngineConfig(projectRoot, changes)` 只更新传入的字段，传 `null` 可清除对应字段。`readGlobalEngineConfig()` 和 `writeGlobalEngineConfig(engineSdk)` 读取和替换本机的整个 `engineSdk` 对象。只改版本时需保留现有安装目录。
+`readProjectEngineConfig(projectRoot)` 只返回项目已配置的 `engineSdk` 和 `fallbackCli` 字段。`writeProjectEngineConfig(projectRoot, changes)` 只更新传入的字段，传 `null` 可清除对应字段。`readGlobalEngineConfig()` 和 `writeGlobalEngineConfig(engineSdk)` 读取和替换本机的整个 `engineSdk` 对象。只改版本时需保留现有安装目录。
 
 PinK 和 CLI 应通过共用模块更新项目绑定。`writeProjectEngineConfig` 和 `Project.updateInfo` 在读取项目清单前获取同一把文件锁，写入临时文件后原子替换原文件。不同进程同时修改不同字段时会保留双方的更新。同一字段以最后一次写入为准。持锁进程短时暂停不会丢失锁。本机进程异常退出后，下一次写入会回收遗留的锁。锁被占用时同步写入最多等待 5 秒，超时后共用模块抛出 `ELOCKED`，`Project.updateInfo` 返回 `false`。直接修改 JSON 文件的其他程序不受这把锁约束。
 
