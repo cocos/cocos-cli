@@ -347,9 +347,18 @@ describe('AnimationService enter', () => {
 
     it('marks a clip missing when its source disappears after the initial check', async () => {
         const { service, clip } = createRecoverySession();
-        mockAnimationRequest.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-        saveAnimationServiceClipMock.mockRejectedValueOnce(new Error('ENOENT'));
+        saveAnimationServiceClipMock.mockImplementationOnce(
+            jest.requireActual('../scene-process/service/animation/service-save').saveAnimationServiceClip,
+        );
+        (EditorExtends.serialize as jest.Mock).mockReturnValueOnce('edited clip');
+        mockAnimationRequest.mockResolvedValueOnce(true)
+            .mockResolvedValueOnce({ uuid: 'old' })
+            .mockRejectedValueOnce(new Error('ENOENT'))
+            .mockResolvedValueOnce(false);
         await expect(service.save()).rejects.toThrow('ENOENT');
+        expect(mockAnimationRequest).toHaveBeenCalledWith('assetManager', 'saveAsset', [
+            'old', 'edited clip', { requireExisting: true },
+        ]);
         expect(await service.queryState()).toMatchObject({ dirty: true, missingClipSource: true });
         expect(service._animationStates.get('old').clip).toBe(clip);
     });

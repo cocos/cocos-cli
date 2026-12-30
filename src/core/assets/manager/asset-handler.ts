@@ -15,7 +15,7 @@ import { copyPath, createDirectoryPath, writePath } from './filesystem';
 import eol from 'eol';
 import { translateCreateMenuInfo, userTemplateMenu } from '../create-menu';
 import { createAssetPropertySchemaMap } from '../property-schema';
-import type { AssetPropertySchemaMap } from '../@types/public';
+import type { AssetPropertySchemaMap, AssetSaveOptions } from '../@types/public';
 
 interface HandlerInfo extends AssetHandlerInfo {
     pkgName: string;
@@ -448,9 +448,12 @@ class AssetHandlerManager {
         }
     }
 
-    async saveAsset(asset: IAsset, content: string | Buffer) {
+    async saveAsset(asset: IAsset, content: string | Buffer, options?: AssetSaveOptions) {
         const assetHandler = this.name2handler[asset.meta.importer];
         if (assetHandler && assetHandler.createInfo && assetHandler.createInfo.save) {
+            if (options?.requireExisting) {
+                throw new Error(`Custom save handler for ${asset.meta.importer} does not support requireExisting.`);
+            }
             // 优先使用自定义的保存方法
             return await assetHandler.createInfo.save(asset, content);
         }
@@ -458,12 +461,7 @@ class AssetHandlerManager {
         if (typeof content === 'string' && asset.meta.importer === 'text') {
             content = eol.auto(content);
         }
-        // Only explicit creation (Save As / recovery) may create a clip source.
-        if (asset.meta.importer === 'animation-clip') {
-            await writePath(asset.source, content, { create: false, overwrite: true });
-        } else {
-            await writePath(asset.source, content);
-        }
+        await writePath(asset.source, content, options?.requireExisting ? { create: false, overwrite: true } : undefined);
         return true;
     }
 

@@ -3,6 +3,7 @@ import {
     Node,
 } from 'cc';
 import { Rpc } from '../../rpc';
+import type { AssetSaveOptions } from '../../../../assets/@types/public';
 import { isSkeletonClip } from './scene-node';
 import { saveSkeletonAnimationMeta } from './skeleton-meta';
 import type { IAnimationSession } from './types';
@@ -12,6 +13,7 @@ export async function saveAnimationServiceClip(options: {
     rootNode: Node;
     clip: AnimationClip;
     target?: string;
+    sourceOptions?: AssetSaveOptions;
 }): Promise<boolean> {
     const { session, rootNode, clip, target } = options;
     if (target) {
@@ -41,6 +43,8 @@ export async function saveAnimationServiceClip(options: {
     if (!assetInfo) {
         throw new Error(`Animation clip asset not found: ${session.clipUuid}`);
     }
-    await Rpc.getInstance().request('assetManager', 'saveAsset', [assetInfo.uuid, content]);
+    await Rpc.getInstance().request('assetManager', 'saveAsset', options.sourceOptions
+        ? [assetInfo.uuid, content, options.sourceOptions]
+        : [assetInfo.uuid, content]);
     return true;
 }

@@ -674,6 +674,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
                 session,
                 rootNode,
                 clip: state.clip,
+                sourceOptions: { requireExisting: true },
             });
         } catch (error) {
             this._selfSavedClipRefreshes.delete(session.clipUuid);

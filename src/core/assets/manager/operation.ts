@@ -8,7 +8,7 @@ import { isAbsolute, basename, dirname, join, relative, extname, resolve } from 
 import { lstatSync, realpathSync, statSync } from 'fs';
 import { IMoveOptions } from '../@types/private';
 import { IAsset, CreateAssetOptions, IExportOptions, IExportData, CreateAssetByTypeOptions, ICreateMenuInfo } from '../@types/protected';
-import { AssetOperationOption, AssetMoveOptions, IAssetMovePreflightResult, AssetUserDataMap, DeleteAssetOptions, IAssetInfo, IAssetMeta, ISupportCreateType } from '../@types/public';
+import { AssetOperationOption, AssetMoveOptions, AssetSaveOptions, IAssetMovePreflightResult, AssetUserDataMap, DeleteAssetOptions, IAssetInfo, IAssetMeta, ISupportCreateType } from '../@types/public';
 import assetConfig from '../asset-config';
 import { url2path, ensureOutputData, url2uuid, pathToDbUrlIfAssetDBPath, dirnameForDbUrlOrPath } from '../utils';
 import assetDBManager from './asset-db';
@@ -374,7 +374,7 @@ class AssetOperation extends EventEmitter {
         return asset?.meta.userData as AssetUserDataMap[T];
     }
 
-    async saveAsset(uuidOrURLOrPath: string, content: string | Buffer) {
+    async saveAsset(uuidOrURLOrPath: string, content: string | Buffer, options?: AssetSaveOptions) {
         const asset = assetQuery.queryAsset(uuidOrURLOrPath);
         if (!asset) {
             throw new Error(`${i18n.t('assets.save_asset.fail.asset', { asset: uuidOrURLOrPath })}`);
@@ -390,7 +390,7 @@ class AssetOperation extends EventEmitter {
             throw new Error(`${i18n.t('assets.save_asset.fail.uuid')}`);
         }
 
-        return this._runAnimationGraphExternalWrite(asset, () => this._saveAssetContent(asset, content));
+        return this._runAnimationGraphExternalWrite(asset, () => this._saveAssetContent(asset, content, options));
     }
 
     async saveAnimationGraphDocument(uuidOrURLOrPath: string, content: string | Buffer) {
@@ -410,9 +410,9 @@ class AssetOperation extends EventEmitter {
         return this._saveAssetContent(asset, content);
     }
 
-    private async _saveAssetContent(asset: IAsset, content: string | Buffer) {
+    private async _saveAssetContent(asset: IAsset, content: string | Buffer, options?: AssetSaveOptions) {
         this._validateAssetContentBeforeSave(asset, content);
-        const res = await assetHandlerManager.saveAsset(asset, content);
+        const res = await assetHandlerManager.saveAsset(asset, content, options);
         if (res) {
             await asset._assetDB.reimport(asset.uuid);
         }
