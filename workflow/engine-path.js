@@ -196,6 +196,15 @@ function installationPath(directory) {
     return path.join(fs.realpathSync.native(parent), path.relative(parent, directory));
 }
 
+function sameInstallation(left, right) {
+    return !path.relative(left, right) || !path.relative(installationPath(left), installationPath(right));
+}
+
+function sdkDirectory(machine, sdk) {
+    const name = sdk.type === 'custom' ? sdk.dirName : sdk.version;
+    return path.join(engineDirectory(machine, sdk.type), name);
+}
+
 // Preserve custom directory ownership for one-off overrides as well.
 function isConfiguredCustomPath(selected, project) {
     let machine = {};
@@ -207,7 +216,7 @@ function isConfiguredCustomPath(selected, project) {
     return [project, machine].some(sdk => {
         if (sdk?.type !== 'custom' || !isCustomDirectoryName(sdk.dirName)) return false;
         const target = path.join(store, sdk.dirName);
-        return !path.relative(selected, target) || !path.relative(installationPath(selected), installationPath(target));
+        return sameInstallation(selected, target);
     });
 }
 
@@ -226,9 +235,20 @@ function locateEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
     const machine = readGlobalEngineConfig();
     const sdk = project || globalSelection(machine);
     if (sdk) {
-        const store = engineDirectory(machine, sdk.type);
-        const name = sdk.type === 'custom' ? sdk.dirName : sdk.version;
-        return { path: path.join(store, name), source: project ? 'project' : 'global', configured: true, version: sdk.version, type: sdk.type };
+        const selected = sdkDirectory(machine, sdk);
+        // Both stores default to the same root. A version-shaped custom name
+        // must not let an official install overwrite a team's engine.
+        if (project && machine.type && machine.type !== project.type) {
+            let other;
+            try {
+                other = sdkDirectory(machine, globalSelection(machine));
+            } catch { /* An invalid lower-priority default cannot override a project pin. */ }
+            if (other && sameInstallation(selected, other)) {
+                throw new Error(`The official and custom engines resolve to the same directory: ${selected}. `
+                    + 'Use separate officialLocation and customLocation roots or change the custom dirName.');
+            }
+        }
+        return { path: selected, source: project ? 'project' : 'global', configured: true, version: sdk.version, type: sdk.type };
     }
     const cliRoot = path.resolve(root);
     const configured = configuredEnginePath(cliRoot);

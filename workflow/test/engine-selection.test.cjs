@@ -77,6 +77,29 @@ test('explicit > project > global > CLI local > built-in, with independent insta
     assert.throws(() => resolveEngineSelection(root), /Cannot read CLI local configuration/);
 });
 
+test('official and custom pins cannot silently select the same installation', t => {
+    const root = fixture(t);
+    const official = { type: 'official', version: '4.0.0' };
+    const custom = { type: 'custom', version: '4.0.0', dirName: '4.0.0' };
+    const shared = engine(root, 'store/4.0.0');
+    const separate = engine(root, 'official/engines/4.0.0', '4.0.0', 'official');
+    const alias = path.join(root, 'alias');
+    fs.mkdirSync(alias);
+    fs.symlinkSync(path.dirname(shared), path.join(alias, 'engines'), 'junction');
+    const projectRoot = path.join(root, 'game');
+    for (const [project, global] of [[official, custom], [custom, official]]) {
+        write(projectRoot, 'package.json', { engineSdk: project });
+        writeGlobalEngineConfig(global);
+        assert.throws(() => resolveEngineSelection(root, { projectRoot }), /official.*custom.*same directory/i);
+        assert.equal(resolveEngineSelection(root, { projectRoot, explicitPath: separate }).path, separate);
+
+        writeGlobalEngineConfig({ ...global, officialLocation: alias });
+        assert.throws(() => resolveEngineSelection(root, { projectRoot }), /same directory/);
+        writeGlobalEngineConfig({ ...global, officialLocation: path.join(root, 'official') });
+        assert.equal(resolveEngineSelection(root, { projectRoot }).path, project === official ? separate : shared);
+    }
+});
+
 test('only bindings present in package.json are returned for read-modify-write', t => {
     const project = fixture(t);
     write(project, 'package.json', { name: 'game' });

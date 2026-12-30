@@ -258,6 +258,15 @@ describe('starting an engine from parts', () => {
         expect(resolveEngineSelection(root, {})).toMatchObject({ version: '4.0.1', source: 'default' });
     });
 
+    it('does not install an official project version into the global custom directory', async () => {
+        const store = process.env.COCOS_ENGINE_STORE!;
+        const projectRoot = fresh('project');
+        write(projectRoot, 'package.json', { engineSdk: { type: 'official', version: VERSION } });
+        write(store, 'config.json', { engineSdk: { type: 'custom', version: VERSION, dirName: VERSION } });
+        await expect(prepareEngine({ projectRoot })).rejects.toThrow(/official.*custom.*same directory/i);
+        expect(existsSync(join(store, VERSION))).toBe(false);
+    });
+
     it('keeps an explicit path to the configured custom directory out of the official installer', async () => {
         const store = process.env.COCOS_ENGINE_STORE!;
         const customLocation = fresh('custom');

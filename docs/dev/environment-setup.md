@@ -54,6 +54,7 @@ CLI 和 PinK 共用 `workflow/engine-path.js`。运行时按以下顺序选择�
 
 - 官方目录为 `<officialLocation>/engines/<version>`，自定义目录为 `<customLocation>/engines/<dirName>`。上面的项目会使用 `D:/Cocos/cocos-default/engines/4.0.0-beta.3`，换成自定义示例后使用 `E:/Cocos/cocos-custom/engines/team-engine`。
 - 安装根目录应为绝对路径。Windows 请包含盘符或使用 UNC 共享路径。两个安装根目录可分别省略，默认直接在 `~/.cocos/engines` 下按版本或目录名查找。`COCOS_ENGINE_STORE` 可替换这个默认目录和其中的 `config.json`，方便 CI 隔离。只设置目录时省略 `type`、`version` 和 `dirName`。
+- 如果项目和全局分别指定官方与自定义引擎，两个引擎必须位于不同目录。若自定义目录名恰好是官方版本号，可修改 `dirName` 或分开设置 `officialLocation` 和 `customLocation`。
 - 官方版本缺失且配置了下载源时，CLI 按指定版本安装。自定义引擎需事先放到对应目录。请使用完整的自定义引擎目录。如果目录中保留了官方安装器的 `.engine-parts/engine.json`，CLI 会停止选版，避免后续补装分包时覆盖自定义文件。
 
 ### 迁移与集成
