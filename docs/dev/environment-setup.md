@@ -58,6 +58,8 @@ CLI 和 PinK 共用 `workflow/engine-path.js`。运行时按以下顺序选择�
 
 ### 迁移与集成
 
+启动时，若项目设置、开发者本地设置或根目录旧配置无法读取，或内容不是合法的 JSON 对象，CLI 会停止加载。请按报错中的路径修复文件再重试，避免迁移时丢失原有设置。
+
 旧项目请将 `settings/cocos.config.json` 或根目录 `cocos.config.json` 的 `engineSdk` 改写到 `package.json`。旧的 `path` 无法自动判断引擎类型，请根据引擎来源填写类型、实际版本和对应目录名。只有旧路径或版本时，CLI 会保留原配置并提示迁移，避免误用全局默认引擎。项目根目录的旧配置搬到 `settings/` 时也会保留这些字段。写入格式有效的 `package.json` 引擎配置后，CLI 优先使用新配置，并在下次保存工程设置时清除旧字段。若要改用全局默认引擎，请移除旧配置中的 `engineSdk`。CLI 不读取或改写 PinK 的 `cocos.toolchain`。临时使用其他引擎目录可以运行以下命令。
 
 ```sh
@@ -75,7 +77,7 @@ checkEngineCompatibility(selection, cliRoot);
 
 `readProjectEngineConfig(projectRoot)` 返回 `engineSdk` 和 `fallbackCli`。`writeProjectEngineConfig(projectRoot, changes)` 只更新传入的字段，传 `null` 可清除对应字段。`readGlobalEngineConfig()` 和 `writeGlobalEngineConfig(engineSdk)` 读取和替换本机的整个 `engineSdk` 对象。只改版本时需保留现有安装目录。
 
-PinK 和 CLI 应通过共用模块更新项目绑定。`writeProjectEngineConfig` 和 `Project.updateInfo` 在读取项目清单前获取同一把文件锁，写入临时文件后原子替换原文件。不同进程同时修改不同字段时会保留双方的更新。同一字段以最后一次写入为准。锁被占用时同步写入最多等待 5 秒，超时后共用模块抛出错误，`Project.updateInfo` 返回 `false`。直接修改 JSON 文件的其他程序不受这把锁约束。
+PinK 和 CLI 应通过共用模块更新项目绑定。`writeProjectEngineConfig` 和 `Project.updateInfo` 在读取项目清单前获取同一把文件锁，写入临时文件后原子替换原文件。不同进程同时修改不同字段时会保留双方的更新。同一字段以最后一次写入为准。持锁进程短时暂停不会丢失锁。本机进程异常退出后，下一次写入会回收遗留的锁。锁被占用时同步写入最多等待 5 秒，超时后共用模块抛出 `ELOCKED`，`Project.updateInfo` 返回 `false`。直接修改 JSON 文件的其他程序不受这把锁约束。
 
 SDK 自带的 `engine-sdk.json` 仍用于识别制品。该清单须包含 `schemaVersion: 1`、与实际引擎版本匹配的 `engineVersion` 和非空的 `revision`。源码引擎可以没有这份清单。
 
