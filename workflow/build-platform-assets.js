@@ -2,10 +2,10 @@ const fs = require('fs');
 const path = require('path');
 const fse = require('fs-extra');
 
+
 const srcPlatformsDir = path.join(__dirname, '..', 'src', 'core', 'builder', 'platforms');
 const distPlatformsDir = path.join(__dirname, '..', 'dist', 'core', 'builder', 'platforms');
-const assetNames = ['package.json', 'static', 'dist'];
-const retiredViewPlatforms = new Set(['huawei-agc', 'ios', 'mac', 'ohos', 'web-mobile', 'windows']);
+const assetNames = ['package.json', 'package.nls.json', 'package.nls.zh.json', 'static'];
 
 if (!fs.existsSync(srcPlatformsDir)) {
     process.exit(0);
@@ -28,7 +28,9 @@ for (const platformDir of platformDirs) {
     const distPlatformDir = path.join(distPlatformsDir, platformName);
     const copiedAssets = [];
 
-    for (const assetName of assetNames) {
+    const platformAssets = ['android', 'google-play', 'harmonyos-next'].includes(platformName)
+        ? [...assetNames, 'dist'] : assetNames;
+    for (const assetName of platformAssets) {
         const srcPath = path.join(platformDir, assetName);
         if (!fs.existsSync(srcPath)) {
             continue;
@@ -36,17 +38,6 @@ for (const platformDir of platformDirs) {
 
         fse.copySync(srcPath, path.join(distPlatformDir, assetName), {
             overwrite: true,
-            // Exclude stale output for the removed pages. Platforms migrated by
-            // PR #1098 retain their existing build and packaging behavior here.
-            filter(source) {
-                if (!retiredViewPlatforms.has(platformName)) { return true; }
-                const viewDir = path.join(platformDir, 'dist', 'view');
-                const relative = path.relative(viewDir, source);
-                if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
-                    return false;
-                }
-                return true;
-            },
         });
         copiedAssets.push(assetName);
     }

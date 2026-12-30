@@ -1,0 +1,38 @@
+{
+    "name": "native-common",
+    "version": "1.0.0",
+    "publisher": "pink-cli",
+    "description": "Shared native platform settings",
+    "license": "ISC",
+    "type": "commonjs",
+    "engines": {
+        "vscode": "*"
+    },
+    "contributes": {
+        "pinkConfiguration": [
+            {
+                "id": "pinkProgramManagerSettings",
+                "title": "%native-common.program.title%",
+                "group": "general",
+                "order": 1,
+                "properties": {
+                    "programManager.cMake": {
+                        "type": "string",
+                        "default": "",
+                        "title": "%native-common.program.cMake%",
+                        "scope": ["global"],
+                        "order": 140,
+                        "editPresentation": "folderpath",
+                        "editPresentationOptions": {
+                            "placeholder": "%native-common.program.cMakePlaceholder%"
+                        }
+                    }
+                }
+            }
+        ]
+    },
+    "scripts": {
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js native-common",
+        "prepack": "npm run build:nls"
+    }
+}

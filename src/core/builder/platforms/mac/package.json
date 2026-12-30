@@ -20,6 +20,10 @@
             }
         ]
     },
+    "scripts": {
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js mac",
+        "prepack": "npm run build:nls"
+    },
     "publisher": "pink-cli",
     "engines": {
         "vscode": "*"

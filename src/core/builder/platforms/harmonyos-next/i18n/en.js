@@ -1,6 +1,21 @@
 'use strict';
 
 module.exports = {
+    program: {
+        title: 'Program Manager',
+        placeholders: {
+            devEcoStudio: 'Select DevEco Studio executable',
+            harmonyOSNDK: 'Select HarmonyOS NDK directory',
+            harmonyOSSDK: 'Select HarmonyOS SDK directory',
+        },
+        harmonyOSNDKTips: 'Recommended version r21~23',
+        harmonyOSSDKTips: 'Recommended version r21~23',
+        selectFolder: 'Select a folder',
+        selectFile: 'Select an executable file',
+        devEcoStudio: 'DevEco Studio',
+        harmonyOSNDK: 'HarmonyOS NDK',
+        harmonyOSSDK: 'HarmonyOS SDK'
+    },
     title: 'HarmonyOS Next',
     options: {
         package_name: 'Game Package Name',
