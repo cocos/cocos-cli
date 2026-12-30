@@ -234,7 +234,7 @@ describe('cocos agent install', () => {
     it('registers the Agent tools alongside the diagnostic and engine part commands', () => {
         const help = cli(game, '--help');
         expect(help.status).toBe(0);
-        const commands = (help.stdout + help.stderr).split('\n').map(line => line.match(/^  ([\w-]+)\s+/)?.[1]);
+        const commands = (help.stdout + help.stderr).split('\n').map(line => line.match(/^ {2}([\w-]+)\s+/)?.[1]);
         expect(commands).toEqual(expect.arrayContaining(['doctor', 'engine', 'agent', 'tools']));
     }, 15_000);
 
@@ -713,6 +713,42 @@ describe('cocos agent install', () => {
         expectSamePath(sources.engine.root, engine);
         expectSamePath(roots.cli, running);
         expectSamePath(roots.engine, engine);
+    }, 30_000);
+
+    it('keeps --engine-path temporary when inspecting engine sources and capabilities', () => {
+        const { invoke } = unpackedCli();
+        const pinned = join(dir, 'pinned');
+        const temporary = join(dir, 'temporary');
+        writeEngine(pinned);
+        writeEngine(temporary);
+        bindEngine(pinned);
+        const inspect = (...args: string[]) => {
+            const result = invoke(...args, 'tools', 'engine-update', 'sources');
+            if (result.status !== 0) throw new Error(result.stderr + result.stdout);
+            return JSON.parse(result.stdout).observed.sources.engine.root;
+        };
+        expectSamePath(inspect('--engine-path', temporary), temporary);
+        expectSamePath(inspect(), pinned);
+        const capabilities = (...args: string[]) => {
+            const result = invoke(...args, 'tools', 'capabilities', '--project', game, '--json', '--kind', 'feature');
+            if (result.status !== 0) throw new Error(result.stderr + result.stdout);
+            return JSON.parse(result.stdout).roots.engine;
+        };
+        expectSamePath(capabilities('--engine-path', relative(game, temporary)), temporary);
+        expectSamePath(capabilities(), pinned);
+    }, 30_000);
+
+    it('checks the project version before using --engine-path in inspection tools', () => {
+        const { invoke } = unpackedCli();
+        const temporary = join(dir, 'wrong version');
+        writeEngine(temporary);
+        bindEngine(join(dir, 'pinned'), '4.0.0-beta.4');
+        const inspect = (...args: string[]) => invoke('--engine-path', temporary, 'tools', ...args, '--project', game);
+        const results = [inspect('engine-update', 'sources'), inspect('capabilities', '--json', '--kind', 'feature')];
+        for (const result of results) {
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain('engineSdk.version requires 4.0.0-beta.4');
+        }
     }, 30_000);
 
     it('honors engineSdk.version over stale generated declarations during install, inspection and playtest', () => {

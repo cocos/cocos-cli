@@ -358,6 +358,17 @@ const [root, projectRoot, mode, helper, explicitPath] = process.argv.slice(1);
     return selection;
 }
 
+// A CLI --engine-path is a one-shot selection. Only the learning tool's own
+// --engine option should update its saved binding.
+function inspectionEngineOverride(project, args) {
+    const explicit = args['engine-path'];
+    if (explicit === undefined) return undefined;
+    if (args.engine !== undefined) throw new Error('请单独使用 --engine-path 或 --engine。');
+    const sdk = args['default-sdk'] || selectCliSdk(project, { sdk: args.cli })[0];
+    if (!sdk || !explicit.trim()) throw new Error('--engine-path 需要可用的 CLI 和有效的引擎目录。');
+    return selectedEngine(project, sdk, process.execPath, path.resolve(explicit)).path;
+}
+
 // Read the binding without loading an SDK or requiring an installed browser.
 // Prompt and Stop hooks can compare these inputs even before the first build.
 function playtestBinding(project, { tools, engineOverride } = {}) {

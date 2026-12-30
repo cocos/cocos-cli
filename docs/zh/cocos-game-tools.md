@@ -113,6 +113,8 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 
 开工先执行 `cocos tools engine-update check`。它核对项目实际使用的 CLI、Engine SDK、声明和相关文件，记录版本、日期与指纹。版本内容没有变化时复用之前的结果。发现变化时，Agent 根据项目的 Markdown 规则向开发者说明，并遵循本地学习、同步指定 Git 上游或暂缓的选择。
 
+`cocos --engine-path <目录> tools engine-update sources` 和 `cocos --engine-path <目录> tools capabilities --project <项目>` 只在本次检查中使用指定目录。项目指定了版本时，临时引擎的版本必须与之匹配。后续检查仍使用原来的绑定。需要为学习工具保存目录时，单独使用 `cocos tools engine-update --engine <目录> sources`。
+
 开发者批准后，`plan` 和 `diff` 按主题查差异，`apply` 再次核对目标指纹、同意状态和受影响主题，随后一次写入验证过的用法。`notes` 和 `remember` 读写项目经验。原有 `.cocos-agent/engine-state-v1.sqlite3` 持续使用，数据库里的压缩 JSON、主题和文件摘要格式沿用原版。
 
 | 文件 | 职责和调用方式 |

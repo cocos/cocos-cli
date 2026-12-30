@@ -122,6 +122,8 @@ test('changing an implicitly selected CLI drops its learning-only engine in both
         return realpathSync.native(JSON.parse(result.stdout).roots.engine);
     };
     assert.equal(selected('--engine', override), override);
+    assert.equal(selected('--engine-path', engine), engine);
+    assert.equal(selected(), override);
     assert.equal(queried(cli), override);
     assert.equal(queried(other), engine);
     const database = new DatabaseSync(path.join(project, STATE_FILE));
