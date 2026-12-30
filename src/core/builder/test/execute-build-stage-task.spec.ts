@@ -474,6 +474,50 @@ describe('executeBuildStageTask', () => {
         }));
     });
 
+    it('runs Web Mobile with runtime options when the build has no saved compile config', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions: false });
+        mockReadJSONSync.mockImplementationOnce(() => {
+            throw Object.assign(new Error('Missing compile config'), { code: 'ENOENT' });
+        });
+        mockGetHooksInfo.mockReturnValue({
+            pkgNameOrder: ['web-mobile'],
+            infos: { 'web-mobile': { path: 'web-mobile/hooks', internal: true } },
+        });
+
+        const result = await executeBuildStageTask('task-id', 'run', {
+            dest: 'build/web-mobile',
+            platform: 'web-mobile',
+            packages: { 'web-mobile': { customOption: true } },
+        });
+
+        expect(result.code).toBe(0);
+        expect(hookModule.run).toHaveBeenCalledWith('build/web-mobile', expect.objectContaining({
+            platform: 'web-mobile',
+            packages: { 'web-mobile': { customOption: true } },
+        }));
+    });
+
+    it.each([
+        { requiredBuildOptions: true, code: 'ENOENT' },
+        { requiredBuildOptions: false, code: 'EACCES' },
+    ])('reports compile config errors for stage requirements %j', async ({ requiredBuildOptions, code }) => {
+        const { executeBuildStageTask } = await import('../index');
+        mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions });
+        const error = Object.assign(new Error('Cannot read compile config'), { code });
+        mockReadJSONSync.mockImplementationOnce(() => {
+            throw error;
+        });
+
+        const result = await executeBuildStageTask('task-id', 'run', {
+            dest: 'build/web-desktop',
+            platform: 'web-desktop',
+        });
+
+        expect(result).toEqual({ code: 34, reason: error.message });
+        expect(hookModule.run).not.toHaveBeenCalled();
+    });
+
     it('cascades parent stage execution to built sub platforms with their own compile options', async () => {
         const { executeBuildStageTask } = await import('../index');
         const calls: Array<{ root: string; platform: string; token?: string }> = [];

@@ -369,17 +369,23 @@ export async function executeBuildStageTask(taskId: string, stageName: string, o
     let hold: PlatformHold | undefined;
 
     try {
-        // The saved build options are read first: they name the engine the stage will use, and
-        // ensureStageEngineParts installs parts for that engine when the stage task is created.
         options.dest = utils.Path.resolveToRaw(options.dest);
-        const buildOptions = readBuildTaskOptions(options.dest);
+        // Lazy platforms register their stage requirements when first loaded.
+        await ensureStagePlatform(options.platform, stageName);
+        let buildOptions: IBuildTaskOption<any>;
+        try {
+            buildOptions = readBuildTaskOptions(options.dest);
+        } catch (error) {
+            const stage = pluginManager.getBuildStageWithHookTasks(options.platform, stageName);
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || stage?.requiredBuildOptions !== false) {
+                throw error;
+            }
+            buildOptions = { platform: options.platform, packages: {} } as IBuildTaskOption<any>;
+        }
         if (!buildOptions) {
             throw new Error('Build options is not exist!');
         }
         mergeBuildStageRuntimeOptions(buildOptions, options);
-        // The platform is made ready here, before anything is held for it: this is the use that is authorized
-        // for a package with a server-managed key.
-        await ensureStagePlatform(options.platform, stageName);
         // Held while the stage of this platform, and of the child platforms it cascades to, runs.
         hold = await holdPlatform(options.platform, buildOptions.packages?.[options.platform]);
         const result = await hold.run(() => shouldCascadeBuildStage(options, buildOptions)
