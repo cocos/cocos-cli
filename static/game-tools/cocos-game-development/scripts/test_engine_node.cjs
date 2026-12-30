@@ -79,6 +79,51 @@ test('older SDKs cannot silently ignore the engine pinned in package.json', t =>
     assert.equal(selectedEngine(project, cli, process.execPath).path, engine);
 });
 
+test('a legacy SDK cannot silently override a global default with its bundled engine', t => {
+    const { cli, project, engine, put, root } = fixture(t);
+    const previous = process.env.COCOS_ENGINE_STORE;
+    process.env.COCOS_ENGINE_STORE = root;
+    t.after(() => { if (previous === undefined) delete process.env.COCOS_ENGINE_STORE; else process.env.COCOS_ENGINE_STORE = previous; });
+    const bundled = path.join(cli, 'packages/engine');
+    put(bundled, 'package.json', '{"version":"4.0.3"}');
+    const select = explicit => selectedEngine(project, cli, process.execPath, explicit);
+    put(root, 'config.json', JSON.stringify({ engineSdk: { officialLocation: root } }));
+    assert.equal(select().path, bundled);
+    put(root, 'config.json', JSON.stringify({ engineSdk: { type: 'custom', version: '4.0.0', dirName: path.basename(engine) } }));
+    assert.throws(() => select(), /全局.*engineSdk/);
+    assert.equal(select(bundled).path, bundled);
+    put(cli, 'workflow/engine-path.js', 'exports.resolveEngineSelection = (_, r) => ({ path: r.explicitPath || r.projectConfig.path || "ignored" });');
+    assert.throws(() => select(), /全局.*engineSdk/);
+    assert.equal(select(engine).path, engine);
+    put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engine } }));
+    assert.equal(select().path, engine);
+});
+
+test('a stale declaration cannot replace a saved or temporary engine override', t => {
+    const { project, root, cli, engine, copyEngineResolver, put } = fixture(t);
+    copyEngineResolver(cli);
+    put(cli, 'dist/cli.js', '');
+    put(root, 'legacy/dist/cli.js', '');
+    put(root, 'legacy/packages/engine/package.json', '{"version":"4.0.3"}');
+    put(root, 'legacy/packages/engine/cc.d.ts', '');
+    put(project, 'temp/declarations/cc.d.ts', '/// <reference path="../../../legacy/packages/engine/cc.d.ts"/>');
+    const env = { ...process.env, COCOS_ENGINE_STORE: root, COCOS_AGENT_SDK: '', COCOS_CLI_ROOT: '', COCOS_ENGINE_ROOT: '' };
+    const result = spawnSync(process.execPath, ['-e', `
+        const { selectCliSdk } = require('./engine-selection.cjs');
+        const [project, sdk, engine] = process.argv.slice(1);
+        const select = options => selectCliSdk(project, options)[0];
+        const profile = { sdk, sdkSource: 'cli', engine };
+        console.log(JSON.stringify([
+            select({ fallback: sdk, profile: {} }),
+            select({ fallback: sdk, profile: {}, engineOverride: engine }),
+            select({ profile }),
+            select({ sdk: 'manual', profile }),
+        ]));
+    `, project, cli, engine], { cwd: __dirname, encoding: 'utf8', env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), [path.join(root, 'legacy'), cli, cli, 'manual']);
+});
+
 test('a stale declaration cannot mask the global default engine', t => {
     const { project, root, engine, cli, copyEngineResolver, put } = fixture(t);
     copyEngineResolver(cli);

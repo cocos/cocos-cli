@@ -234,7 +234,7 @@ function setup(project, values) {
         node: legacy.tools.node, playwright: legacy.tools.playwright, chrome: legacy.tools.chrome,
         nodeSource: 'explicit', playwrightSource: 'explicit', chromeSource: legacy.tools.chrome ? 'explicit' : undefined,
     } : currentProfile;
-    const [sdk, origin] = engines.selectCliSdk(project, { sdk: values.sdk, fallback: values['default-sdk'], profile: saved });
+    const [sdk, origin] = engines.selectCliSdk(project, { sdk: values.sdk, engineOverride: values.engine, fallback: values['default-sdk'], profile: saved });
     const chosen = toolOverrides(values, sdk);
     if (values.engine && !chosen.sdk) throw new Error('--engine 需要已登记的 CLI，或同时传 --sdk。');
     let explicitEngine;

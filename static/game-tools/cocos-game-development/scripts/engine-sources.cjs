@@ -97,7 +97,7 @@ function discover(project, engine, cli, info, profile = readToolProfile(project)
     const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
     const match = isFile(wrapper) && /<reference\s+path=["']([^"']*cc\.d\.ts)["']/.exec(readFileSync(wrapper, 'utf8'));
     const declared = match ? realPath(path.resolve(path.dirname(wrapper), match[1])) : undefined;
-    [cli] = selectCliSdk(project, { sdk: cli, profile, fallback: profile.sdk ? undefined : fallback });
+    [cli] = selectCliSdk(project, { sdk: cli, profile, engineOverride: engine, fallback: profile.sdk ? undefined : fallback });
     if (cli) {
         cli = realPath(cli);
         if (!isFile(path.join(cli, 'package.json'))) throw new Error(`找不到 CLI package.json: ${cli}`);

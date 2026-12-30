@@ -528,11 +528,12 @@ test('a verification deadline cannot produce a partial reusable SDK identity', t
     assert(!expired.reusable);
 });
 
-function splitFixture(t, { nested = false } = {}) {
+function splitFixture(t, { nested = false, official = false } = {}) {
     const { root: workspace, put } = fixture(t);
     const { root: sdk, put: sdkFile } = fixture(t);
     const root = path.join(workspace, 'games/demo');
-    const firstEngine = nested ? 'node_modules/engine A' : 'engine A';
+    const folder = official ? '4.0.0' : 'engine A';
+    const firstEngine = nested ? path.join('node_modules', folder) : folder;
     const engineA = path.join(workspace, firstEngine);
     const engineB = path.join(workspace, 'engine B');
     for (const dir of [firstEngine, 'engine B']) put(dir + '/package.json', '{"version":"4.0.0"}');
@@ -541,7 +542,7 @@ function splitFixture(t, { nested = false } = {}) {
     }
     fs.cpSync(path.dirname(require.resolve('semver/package.json')), path.join(sdk, 'node_modules/semver'), { recursive: true });
     const config = put('games/demo/package.json', JSON.stringify({ name: 'demo', dependencies: { 'game-rules': '1.0.0' },
-        engineSdk: { type: 'custom', version: '4.0.0', dirName: 'engine A' } }));
+        engineSdk: official ? { type: 'official', version: '4.0.0' } : { type: 'custom', version: '4.0.0', dirName: folder } }));
     put('games/demo/assets/Main.scene', '[]');
     put('games/demo/assets/Main.scene.meta', '{"uuid":"main"}');
     put('games/demo/assets/Rules.js', "module.exports = require('game-rules');");
@@ -589,18 +590,8 @@ function splitFixture(t, { nested = false } = {}) {
             if (process.env.FIXTURE_EDIT_DURING_REPLAY) {
                 require('node:fs').appendFileSync(process.env.FIXTURE_EDIT_DURING_REPLAY, 'changed');
             }
-            const status = body === 'engine A' ? 'PASS' : 'FAIL';
-            const { scene, quality } = JSON.parse(require('node:fs').readFileSync(process.argv[2]));
-            const data = { status, diagnostic: body, localResourcesOnly: true, screenshots: [], scene,
-                launchScenes: Array(2).fill({ name: 'Main', uuid: process.env.FIXTURE_SCENE || process.argv[8] }) };
-            if (process.env.FIXTURE_QUALITY) {
-                data.quality = { status: 'PASS', screenshot: 'game-only.png',
-                    visual: quality.visual.map(target => ({ ...target, tolerance: 12, status, matched: 1, pixels: 2, ratio: 0.5 })) };
-                if (quality.performance) data.quality.performance = { ...quality.performance, status, p95Ms: 16,
-                    intervalsMs: Array(quality.performance.samples).fill(16) };
-                data.screenshots.push('game-only.png');
-                require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'game-only.png'), 'fixture');
-            }
+            const status = body === ${JSON.stringify(folder)} ? 'PASS' : 'FAIL';
+            const data = { status, diagnostic: body, localResourcesOnly: true, screenshots: [] };
             require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'), JSON.stringify(data));
             process.exitCode = status === 'PASS' ? 0 : 1;
         })();
@@ -989,8 +980,21 @@ test('only the author prepares a new engine before matching the host, never the 
     });
 });
 
+test('a custom engine with copied installer state is rejected before Web parts are written', async t => {
+    const { sdkFile, engineA, client } = splitFixture(t);
+    fs.mkdirSync(path.join(engineA, '.engine-parts'));
+    fs.writeFileSync(path.join(engineA, '.engine-parts/engine.json'),
+        JSON.stringify({ schemaVersion: 1, engineVersion: '4.0.0', revision: 'r1' }));
+    sdkFile('dist/core/engine/parts/index.js', 'exports.ensureEnginePlatform = async () => { throw Error("unexpected install"); };');
+    const { output } = await collect(client());
+    const result = JSON.parse(output);
+    assert.equal(result.status, 'UNVERIFIED');
+    assert.match(result.diagnostic, /custom.*\.engine-parts/i);
+    assert(!fs.existsSync(path.join(engineA, 'source')));
+});
+
 test('a full CLI prepares the selected managed engine before the first hosted Web snapshot', async t => {
-    const { sdkFile, engineA, engineB, run, client, withHost } = splitFixture(t);
+    const { sdkFile, engineA, engineB, run, client, withHost } = splitFixture(t, { official: true });
     fs.mkdirSync(path.join(engineA, '.engine-parts'));
     fs.writeFileSync(path.join(engineA, '.engine-parts/engine.json'),
         JSON.stringify({ schemaVersion: 1, engineVersion: '4.0.0', revision: 'r1' }));
