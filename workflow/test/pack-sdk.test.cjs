@@ -49,11 +49,17 @@ test('CLI snapshot omits engine, secrets, test outputs and source lifecycle scri
     write(options.source, 'docs/dev/internal.md', 'internal');
     write(options.source, 'docs/dev/environment-setup.md', 'environment guide');
     write(options.source, 'config.local.example.json', { enginePath: 'packages/engine' });
+    write(options.source, 'workflow/engine-update.js', 'exports.newerDefaultEngine = async () => null;\n');
     const result = await packSdk(options);
     assert.equal(result.version, '4.0.0');
     for (const file of ['packages/engine', 'packages/cc-module/src', 'dist/core/test', 'config.local.json', '.npmrc', 'dist/.npmrc', 'packages/cc-module/.env.local', '.sdk-incomplete', 'docs/dev/internal.md']) assert.equal(fs.existsSync(path.join(options.output, file)), false, file);
     assert.equal(fs.readFileSync(path.join(options.output, 'docs/en/guide.md'), 'utf8'), 'MCP documentation');
     assert.equal(fs.readFileSync(path.join(options.output, 'workflow/engine-path.js'), 'utf8'), 'prepared');
+    assert.equal(typeof require(path.join(options.output, 'workflow/engine-update.js')).newerDefaultEngine, 'function');
+    const rules = fs.readFileSync(path.join(__dirname, '../../.vscodeignore'), 'utf8');
+    const ignore = rules.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+    const release = await require('../release-files').collectReleaseFiles(options.source, ignore);
+    assert.ok(release.files.includes('workflow/engine-update.js'));
     assert.equal(fs.readFileSync(path.join(options.output, 'docs/dev/environment-setup.md'), 'utf8'), 'environment guide');
     assert.equal(JSON.parse(fs.readFileSync(path.join(options.output, 'config.local.example.json'))).enginePath, 'packages/engine');
     assert.equal(JSON.parse(fs.readFileSync(path.join(options.output, 'package.json'))).scripts, undefined);
