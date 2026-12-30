@@ -76,7 +76,9 @@ npm run compile
 npm run build:watch
 ```
 
-This will automatically recompile TypeScript files when you make changes.
+Watch mode compiles TypeScript and rebuilds the browser scene runtime on startup.
+After that, changes to bundled modules or copied browser assets trigger a rebuild.
+Wait for `[Watch] Scene runtime ready` before reloading an open PinK window to pick up the new bundle.
 
 **Clear Build Cache**:
 
@@ -398,7 +400,9 @@ npm run compile
 npm run build:watch
 ```
 
-这会在你修改文件时自动重新编译 TypeScript 文件。
+监听启动时会编译 TypeScript 并重新打包浏览器场景运行时。
+后续修改打包依赖或直接复制的浏览器脚本时会自动重新打包。
+看到 `[Watch] Scene runtime ready` 后，重新加载已打开的 PinK 窗口即可使用新版本。
 
 **清理构建缓存**：
 

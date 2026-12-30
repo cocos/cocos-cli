@@ -183,7 +183,7 @@ Cocos CLI build
 
 `dist` 会在每次 AssetDB 构建前删除并重新生成。不要手工编辑或提交 `dist`。
 
-根 `npm.cmd run build:watch` 目前只监听 CLI 自身的 TypeScript，不监听本包。使用 watch 模式开发时，修改 AssetDB 后仍需另开终端执行 `npm.cmd run build:asset-db`，然后重启使用它的长驻进程。
+根 `npm.cmd run build:watch` 会更新 CLI 的 TypeScript 产物和浏览器场景运行时，不监听本包。使用 watch 模式开发时，修改 AssetDB 后仍需另开终端执行 `npm.cmd run build:asset-db`，然后重启使用它的长驻进程。
 
 ## 开发期间修改 AssetDB 后如何更新
 

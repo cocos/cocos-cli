@@ -488,11 +488,11 @@ async function buildSceneRuntime(options = {}) {
 
     await bundle.close();
     console.log('[Build] Successfully bundled to', bundleOutputFile);
+    return bundle.watchFiles;
 }
 
-async function buildEditorExtends() {
+async function buildEditorExtends(output = path.resolve(__dirname, '../dist/scene-runtime')) {
     const workspaceDir = path.resolve(__dirname, '..');
-    const editorDir = path.join(__dirname, '..');
     const editorExtendsDir = path.join(workspaceDir, 'dist', 'core', 'engine', 'editor-extends').replace(/\\/g, '/');
     const eventsPolyfill = require.resolve('events/');
 
@@ -592,7 +592,7 @@ async function buildEditorExtends() {
         ],
     });
 
-    const outputFile = path.join(editorDir, 'dist', 'scene-runtime', 'editor-extends.bundle.js');
+    const outputFile = path.join(output, 'editor-extends.bundle.js');
     await bundle.write({
         file: outputFile,
         format: 'es',
@@ -603,20 +603,19 @@ async function buildEditorExtends() {
 
     await bundle.close();
     console.log('[Build] Successfully bundled editor-extends to', outputFile);
+    return bundle.watchFiles;
 }
 
-async function main() {
+const browserAssets = ['editor-stub-preload.js', 'module-map-runtime.js', 'runtime-resources.js', 'loader.js', 'host.js'];
+
+async function buildRuntime(out) {
     const root = path.resolve(__dirname, '..');
-    const out = path.join(root, 'dist/scene-runtime');
     const fs = require('fs');
     const { createHash } = require('crypto');
-    if (path.relative(root, out).replace(/\\/g, '/') !== 'dist/scene-runtime') throw new Error('Invalid runtime output directory');
-    fs.rmSync(out, { recursive: true, force: true });
-    fs.mkdirSync(out, { recursive: true });
-    await buildEditorExtends();
-    await buildSceneRuntime();
+    const editorFiles = await buildEditorExtends(out);
+    const sceneFiles = await buildSceneRuntime({ output: out });
     require('./build-scene-polyfills').buildScenePolyfills(out);
-    for (const name of ['editor-stub-preload.js', 'module-map-runtime.js', 'runtime-resources.js', 'loader.js', 'host.js']) {
+    for (const name of browserAssets) {
         fs.copyFileSync(path.join(root, 'src/core/scene/runtime/browser-assets', name), path.join(out, name));
     }
     const files = [];
@@ -629,6 +628,18 @@ async function main() {
     // loadEngine remains API 1. Capability injection is an additive, independently
     // versioned feature so existing protocol 2 extensions can keep using this manifest.
     fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ apiVersion: 1, capabilitiesApiVersion: 1, cliVersion: require('../package.json').version, buildId, loader: './' + buildId + '/loader.js', importMap: './' + buildId + '/import-map.json' }, null, 2));
+    return [...editorFiles, ...sceneFiles];
 }
-module.exports = { createBrowserRuntimeFacade, buildSceneRuntime, buildEditorExtends, main };
+
+async function main() {
+    const fs = require('node:fs');
+    const root = path.resolve(__dirname, '..');
+    const out = path.join(root, 'dist/scene-runtime');
+    if (path.relative(root, out).replace(/\\/g, '/') !== 'dist/scene-runtime') throw new Error('Invalid runtime output directory');
+    fs.rmSync(out, { recursive: true, force: true });
+    fs.mkdirSync(out, { recursive: true });
+    await buildRuntime(out);
+}
+
+module.exports = { createBrowserRuntimeFacade, buildSceneRuntime, buildEditorExtends, browserAssets, buildRuntime, main };
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
