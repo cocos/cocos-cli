@@ -327,29 +327,9 @@ export async function onBeforeMake(this: IBuildStageTask, root: string, options:
  * @param root
  * @param options
  */
-async function resolveRuntimeNativeParams(options: ITaskOption) {
-    // A standalone make stage may reuse parameters saved by an earlier build.
-    const pkg = options.packages?.[options.platform] || {};
-    const params = {
-        ...options.cocosParams,
-        platformParams: { ...options.cocosParams.platformParams },
-    };
-    if (typeof pkg.cmakePath === 'string') {
-        params.cmakePath = pkg.cmakePath || await getCmakePath();
-    }
-    // The native tool consumes platformParams, not packages. Overlay only runtime
-    // tool paths; retain all other parameters saved by the original Build.
-    for (const key of ['sdkPath', 'ndkPath', 'javaHome', 'javaPath'] as const) {
-        if (typeof pkg[key] === 'string') {
-            Object.assign(params.platformParams, { [key]: pkg[key] });
-        }
-    }
-    return params;
-}
-
 export async function make(this: IBuildStageTask, root: string, options: ITaskOption) {
-    const params = await resolveRuntimeNativeParams(options);
-    const tool = await nativePackToolMg.make(params);
+    // PinK prepares tool paths before invoking the stage; consume its final parameters.
+    const tool = await nativePackToolMg.make(options.cocosParams);
     this.buildExitRes.custom.nativePrjDir = tool.paths.nativePrjDir;
     this.buildExitRes.custom.executableFile = await tool.getExecutableFile();
 }
@@ -360,5 +340,5 @@ export async function make(this: IBuildStageTask, root: string, options: ITaskOp
  * @param options
  */
 export async function run(root: string, options: ITaskOption) {
-    await nativePackToolMg.run(await resolveRuntimeNativeParams(options));
+    await nativePackToolMg.run(options.cocosParams);
 }

@@ -16,8 +16,7 @@
             {
                 "platform": "ohos",
                 "config": "./src/pink-config.js",
-                "hooks": "./src/hooks.js",
-                "editorHooks": "./src/editor-hooks.js"
+                "hooks": "./src/hooks.js"
             }
         ]
     },

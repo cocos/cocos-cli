@@ -9,10 +9,6 @@ import { join } from 'path';
  */
 export async function generateOptions(options: IHarmonyOSNextInternalBuildOptions) {
     const ohos = options.packages['harmonyos-next'];
-    // CLI fallbacks have a separate provenance from editor-injected preferences.
-    const toolPaths = ohos as typeof ohos & { __detectedProgramPaths?: Record<string, string> };
-    const automatic = { ...toolPaths.__detectedProgramPaths };
-    const submitted = { sdkPath: ohos.sdkPath, ndkPath: ohos.ndkPath };
     ohos.orientation = ohos.orientation || {};
     if(!ohos.sdkPath) {
         ohos.sdkPath = process.env.HARMONYOS_NEXT_HOME || process.env.HARMONYOS_NEXT_SDK_ROOT || '';
@@ -45,14 +41,6 @@ export async function generateOptions(options: IHarmonyOSNextInternalBuildOption
         console.log('[HarmonyOS Next] The SDK or NDK is not configured.');
     }
     console.log(`[HarmonyOS Next] Using SDK at: ${ohos.sdkPath}, Using NDK at: ${ohos.ndkPath}`);
-    for (const key of ['sdkPath', 'ndkPath'] as const) {
-        if (!submitted[key] || submitted[key] === automatic[key]) {
-            automatic[key] = ohos[key] || '';
-        } else {
-            delete automatic[key];
-        }
-    }
-    toolPaths.__detectedProgramPaths = automatic;
     return ohos;
 }
 
