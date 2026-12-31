@@ -842,7 +842,7 @@ test('the npm release packs every freshly published platform instead of reusing 
     const load = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async options => {
         assert.equal(options.npmReleaseId, expectedReleaseId);
         assert.equal(options.releaseLockSha256, releaseLockSha256);
-        assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/npm/fat/');
+        assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/npm/prod/');
         assert.equal(options.npmComponents, true);
         return { metadata: { installPlatformDependencies: [], platformReleaseLockSha256: releaseLockSha256 }, files: [
             { path: 'packages/platforms/sudv2/package.json', mode: 0o644, content: JSON.stringify({

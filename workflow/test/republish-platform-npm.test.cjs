@@ -21,7 +21,7 @@ test('npm components use only a separate CDN or protection build and require a M
     assert.equal(resolveNpmComponentsSource({ npmPlatforms: false, upload: true }, env, 'darwin'), undefined);
     assert.deepEqual(resolveNpmComponentsSource({}, {
         ...env, COCOS_NPM_COMPONENTS_PLATFORM_URL: 'https://cdn.example.test/existing/',
-    }, 'darwin'), { repository: undefined, environment: 'fat', partners: [{ partner: 'npm', downloadBase: 'https://cdn.example.test/existing/' }],
+    }, 'darwin'), { repository: undefined, environment: 'prod', partners: [{ partner: 'npm', downloadBase: 'https://cdn.example.test/existing/' }],
         identity: undefined, notarize: true, upload: false });
     assert.throws(() => resolveNpmComponentsSource({ upload: true }, env, 'darwin'), /before publishing the macOS npm components ZIP/);
     const signed = { ...env, CODESIGN_IDENTITY: 'fixture' };
@@ -29,14 +29,14 @@ test('npm components use only a separate CDN or protection build and require a M
     const configured = { ...signed, APPLE_ID: 'test', APPLE_PASSWORD: 'test', APPLE_TEAM_ID: 'test' };
     assert.throws(() => resolveNpmComponentsSource({ upload: true, notarize: false }, configured, 'darwin'), /requires notarization/);
     assert.deepEqual(resolveNpmComponentsSource({ upload: true }, configured, 'darwin'), {
-        repository: 'fixture', environment: 'fat', partners: [{ partner: 'npm', downloadBase: 'https://cdn.example.test/npm/v1/npm/fat/' }],
+        repository: 'fixture', environment: 'prod', partners: [{ partner: 'npm', downloadBase: 'https://cdn.example.test/npm/v1/npm/prod/' }],
         identity: 'fixture', notarize: true, upload: true,
     });
 });
 
 test('the partners and the environment of the npm components release are named by the release environment', () => {
     const env = { COCOS_PLATFORM_PROTECTION_REPO: 'fixture', DOWNLOAD_BASE_URL: 'https://cdn.example.test/root' };
-    assert.deepEqual(npmComponentsPartners({}), { partners: ['npm'], environment: 'fat' });
+    assert.deepEqual(npmComponentsPartners({}), { partners: ['npm'], environment: 'prod' });
     assert.throws(() => npmComponentsPartners({ COCOS_NPM_COMPONENTS_PARTNERS: 'npm,cocos-cli' }), /one partner per login channel/);
     const named = { ...env, COCOS_NPM_COMPONENTS_PARTNERS: ' partner-a, partner-b ,partner-a,', COCOS_NPM_COMPONENTS_ENVIRONMENT: ' fat ' };
     assert.deepEqual(npmComponentsPartners(named), { partners: ['partner-a', 'partner-b'], environment: 'fat' });
@@ -269,8 +269,8 @@ test('npm uses the remote key branch and a unique release ID while SDK releases 
         'require("node:assert/strict").deepEqual(process.argv.slice(2), ["--partner", "cocos-cli"]);\n');
     git(repo, 'commit', '-qam', 'Check SDK publisher arguments');
     git(repo, 'switch', '-c', 'remote-key-management');
-    const expected = ['--ref', 'remote-key-management', '--partner', 'npm', '--env', 'fat', '--release-id', npmReleaseId];
-    const downloadBase = 'https://cdn.example.test/npm/v1/npm/fat/';
+    const expected = ['--ref', 'remote-key-management', '--partner', 'npm', '--env', 'prod', '--release-id', npmReleaseId];
+    const downloadBase = 'https://cdn.example.test/npm/v1/npm/prod/';
     const packageUrl = downloadBase + npmReleaseId + '/sudv2/sudv2.tgz';
     await fs.writeFile(join(repo, 'publisher.cjs'), 'require("node:assert/strict").deepEqual(process.argv.slice(2), ' +
         JSON.stringify(expected) + ');\n' +
