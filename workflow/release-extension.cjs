@@ -183,13 +183,19 @@ async function selectReleaseFiles({ root, files, target, releaseType, dryRun = f
         const { preparePlatformNpmFiles, StalePlatformNpmError } = require('./release-platform-npm.cjs');
         const repository = process.env.COCOS_PLATFORM_PROTECTION_REPO?.trim();
         // The engine-bundled CLI and the SDK can point at different partner locks.
-        let releaseLockSha256 = releaseType === 'nodejs' ? process.env.COCOS_NODE_PLATFORM_RELEASE_LOCK_SHA256?.trim() || '' : undefined;
+        const lockVariable = releaseType === 'nodejs' ? 'COCOS_NODE_PLATFORM_RELEASE_LOCK_SHA256' : 'COCOS_PLATFORM_RELEASE_LOCK_SHA256';
+        const pinnedLock = process.env[lockVariable]?.trim() || undefined;
+        let releaseLockSha256 = pinnedLock;
         let forceRebuild = false;
         for (;;) {
             try {
                 return validateResult(await preparePlatformNpmFiles({ files, dryRun, releaseLockSha256, ...source, npmComponents: true, verifyCommits: true }));
             } catch (error) {
-                if (!(error instanceof StalePlatformNpmError) || dryRun || !repository || !publishPlatformNpm) throw error;
+                if (!(error instanceof StalePlatformNpmError)) throw error;
+                if (pinnedLock) {
+                    throw new Error(`The release pinned by ${lockVariable} is stale. Update or clear the pin to continue. ${error.message}`, { cause: error });
+                }
+                if (dryRun || !repository || !publishPlatformNpm) throw error;
                 // Refreshing a stale lock can reuse a package with missing entries.
                 // Only that case can escalate to a rebuild, and a rebuild is always final.
                 if (forceRebuild || (releaseLockSha256 && !error.forceRebuild)) throw error;

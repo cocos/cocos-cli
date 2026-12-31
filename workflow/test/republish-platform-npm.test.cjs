@@ -156,7 +156,8 @@ test('a legacy publisher can acquire the lock while the new publisher is startin
 
 function usePlatformRelease(t, repo) {
     const env = { COCOS_NPM_URL: 'https://packages.example.test/internal/', COCOS_PLATFORM_PROTECTION_REPO: repo,
-        COCOS_SDK_PLATFORM_PARTNER: 'pink', COCOS_NPM_COMPONENTS_ENVIRONMENT: 'fat' };
+        COCOS_SDK_PLATFORM_PARTNER: 'pink', COCOS_NPM_COMPONENTS_ENVIRONMENT: 'fat',
+        COCOS_PLATFORM_RELEASE_LOCK_SHA256: '', COCOS_NODE_PLATFORM_RELEASE_LOCK_SHA256: '' };
     const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
     t.after(() => {
         for (const [key, value] of Object.entries(previous)) {
@@ -166,6 +167,54 @@ function usePlatformRelease(t, repo) {
     });
     Object.assign(process.env, env);
 }
+
+test('an unpinned target reads its own index even if the other target is pinned', async t => {
+    usePlatformRelease(t, 'fixture');
+    process.env.COCOS_NPM_URL = 'https://cdn.example.test/npm/v1/cocos-cli/';
+    const urls = [];
+    t.mock.method(globalThis, 'fetch', async url => {
+        urls.push(url.href);
+        return new Response(null, { status: 404 });
+    });
+    for (const [releaseType, partner, other] of [
+        ['nodejs', 'npm', 'COCOS_PLATFORM_RELEASE_LOCK_SHA256'],
+        ['electron', 'pink', 'COCOS_NODE_PLATFORM_RELEASE_LOCK_SHA256'],
+    ]) {
+        process.env[other] = firstLock;
+        await assert.rejects(prepareReleaseFiles({ root: 'cli', files: [], target: 'release', releaseType, dryRun: true }),
+            /Cannot download the platform release index/);
+        assert.deepEqual(urls.splice(0), [`https://cdn.example.test/npm/v1/${partner}/fat/locks/latest.json`]);
+        delete process.env[other];
+    }
+});
+
+test('a pinned CLI or SDK lock cannot switch to a new publication, including a forced rebuild', async t => {
+    usePlatformRelease(t, 'fixture');
+    process.env.COCOS_NPM_URL = 'https://cdn.example.test/npm/v1/cocos-cli/';
+    process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256 = firstLock;
+    process.env.COCOS_NODE_PLATFORM_RELEASE_LOCK_SHA256 = secondLock;
+    const publish = t.mock.method(require('../republish-platform-npm.cjs'), 'republishPlatformNpm', async () => secondLock);
+    const stale = new platformNpm.StalePlatformNpmError('Stale pin');
+    const seen = [];
+    t.mock.method(platformNpm, 'preparePlatformNpmFiles', async ({ partner, downloadBase, releaseLockSha256 }) => {
+        seen.push([partner, downloadBase, releaseLockSha256]);
+        throw stale;
+    });
+    for (const forceRebuild of [false, true]) {
+        stale.forceRebuild = forceRebuild;
+        for (const [target, releaseType] of [['cli-sdk'], ['release', 'electron'], ['release', 'nodejs']]) {
+            const variable = releaseType === 'nodejs' ? 'COCOS_NODE_PLATFORM_RELEASE_LOCK_SHA256' : 'COCOS_PLATFORM_RELEASE_LOCK_SHA256';
+            await assert.rejects(prepareReleaseFiles({ root: 'cli', files: [], target, releaseType }),
+                error => error.cause === stale && error.message.includes(variable));
+        }
+        assert.equal(publish.mock.callCount(), 0);
+        assert.deepEqual(seen.splice(0), [
+            ['pink', 'https://cdn.example.test/npm/v1/pink/fat/', firstLock],
+            ['pink', 'https://cdn.example.test/npm/v1/pink/fat/', firstLock],
+            ['npm', 'https://cdn.example.test/npm/v1/npm/fat/', secondLock],
+        ]);
+    }
+});
 
 test('a refreshed SDK lock can reuse an old package that needs one forced rebuild', async t => {
     usePlatformRelease(t, 'fixture');

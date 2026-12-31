@@ -59,7 +59,7 @@ SDK 和 npm 发布的外部平台插件统一使用远程密钥，由 `cocos-pla
 
 在打包机配置可读取各平台仓库的 `COCOS_SOURCE_READ_TOKEN`，或使用已登录且有相同读取权限的 GitHub CLI。使用 GitHub Actions 时，将 `COCOS_NPM_URL` 配置为 CLI 仓库的 Actions Secret。自托管打包机已有符合权限的 GitHub CLI 登录时，`COCOS_SOURCE_READ_TOKEN` 可留空。要启用自动跟随 CDN 索引，清除对应的发布锁变量。
 
-在打包机上配置 `COCOS_PLATFORM_PROTECTION_REPO` 后，启用上传的 `npm run release` 和非预演模式的 `npm run pack:cli-sdk` 可以自动补发过期的 SDK 平台包。仅生成本地 ZIP 时，若 SDK 平台包过期，打包会停止。
+在打包机上配置 `COCOS_PLATFORM_PROTECTION_REPO` 后，启用上传的 `npm run release` 和非预演模式的 `npm run pack:cli-sdk` 可以自动补发过期的 SDK 平台包。固定发布锁后，对应产物若校验失败，打包会停止，不会自动补发或切换到其他版本。仅生成本地 ZIP 时也不会补发。
 
 `npm run release` 和 `npm run pack:cli-sdk` 都会按照发布锁下载各平台的 npm `.tgz`，校验 commit、大小与 SHA-256，并仅保留目标系统的原生加载器。下载的插件在打包阶段安装运行时依赖，已构建的 CLI 可以直接使用这些产物，无需检出 `cocos-platform-protection` 或平台插件仓库。
 

@@ -32,7 +32,7 @@ function platformReleaseLockDirectory(base) {
 
 function platformReleaseLockUrl(base, sha256) {
     if (typeof sha256 !== 'string' || !digestPattern.test(sha256)) {
-        throw new Error('Expected a full SHA-256 in COCOS_PLATFORM_RELEASE_LOCK_SHA256');
+        throw new Error('Expected a full SHA-256 for the platform release lock');
     }
     return new URL(sha256 + '.json', platformReleaseLockDirectory(base));
 }

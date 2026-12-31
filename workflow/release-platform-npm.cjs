@@ -63,8 +63,8 @@ async function downloadPlatformReleaseLock(downloadBase, sha256, fetcher) {
                 await downloadFromMirror(directory.href, 'latest.json', latest, (url, options) =>
                     fetcher(url, { ...options, headers: { 'Cache-Control': 'no-cache' } }));
             } catch (error) {
-                throw new Error('Cannot download the platform release index. Publish a platform release or set ' +
-                    'COCOS_PLATFORM_RELEASE_LOCK_SHA256. ' + error.message, { cause: error });
+                throw new Error('Cannot download the platform release index. Publish a platform release or pin the lock for this target. ' +
+                    error.message, { cause: error });
             }
             if ((await fs.stat(latest)).size > maxLockBytes) throw new Error('Oversized platform release index');
             const index = JSON.parse(await fs.readFile(latest, 'utf8'));
@@ -233,7 +233,7 @@ async function readPlatformNpm(archive, workspace, plugin, record, target, keyId
 
 async function preparePlatformNpmFiles({ files, dryRun, downloadBase = process.env.COCOS_NPM_URL,
     target = process.platform + '-' + process.arch, fetcher = fetch,
-    releaseLockSha256 = process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256, npmReleaseId, npmComponents = Boolean(npmReleaseId), verifyCommits = !npmComponents,
+    releaseLockSha256, npmReleaseId, npmComponents = Boolean(npmReleaseId), verifyCommits = !npmComponents,
     partner = npmComponentsDefaults.partner, environment = npmComponentsDefaults.environment,
     sourceToken = process.env.COCOS_SOURCE_READ_TOKEN, sourceFetcher = fetch }) {
     if (!downloadBase?.trim()) throw new Error('Set COCOS_NPM_URL to the platform npm download directory');
