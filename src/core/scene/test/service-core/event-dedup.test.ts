@@ -163,6 +163,32 @@ describe('场景事件契约测试', () => {
         ServiceEvents.clear();
     });
 
+    it('delivers selection deltas exactly once and clears remaining nodes locally before broadcasting clear', () => {
+        const { SelectionService } = require('../../scene-process/service/selection') as typeof import('../../scene-process/service/selection');
+        const selection = new SelectionService();
+        const local = collectAllEvents(['selection:select', 'selection:unselect', 'selection:clear']);
+        const broadcast = jest.spyOn(selection, 'broadcast');
+
+        selection.select('A');
+        selection.select('B');
+        selection.unselect('A');
+        selection.clear();
+
+        expect(local).toEqual([
+            { event: 'selection:select', args: ['A', ['A']] },
+            { event: 'selection:select', args: ['B', ['B', 'A']] },
+            { event: 'selection:unselect', args: ['A', ['B']] },
+            { event: 'selection:unselect', args: ['B', []] },
+            { event: 'selection:clear', args: [] },
+        ]);
+        expect(broadcast.mock.calls.map(([event]) => event)).toEqual([
+            'selection:select', 'selection:changed',
+            'selection:select', 'selection:changed',
+            'selection:unselect', 'selection:changed',
+            'selection:clear', 'selection:changed',
+        ]);
+    });
+
     // ==================== CompManager ====================
 
     describe('CompManager', () => {
@@ -765,48 +791,6 @@ describe('场景事件契约测试', () => {
                 expect(body.length).toBeGreaterThan(0);
                 expect(body).toMatch(/this\.broadcast\(\s*['"]editor:reload['"]/);
                 expect(body).not.toMatch(/this\.emit\(\s*['"]editor:reload['"]/);
-            });
-        });
-
-        // ---------- SelectionService ----------
-
-        describe('SelectionService (selection.ts)', () => {
-            const source = readSourceFile('selection.ts');
-
-            it('select 应 broadcast selection:select 1 次', () => {
-                const body = extractMethodBody(source, /select\(path: string\)/);
-                expect(body.length).toBeGreaterThan(0);
-                expect(body).toMatch(/this\.broadcast\(\s*['"]selection:select['"]/);
-                expect(countEmitCalls(body, /this\.broadcast\(\s*['"]selection:select['"]/g)).toBe(1);
-            });
-
-            it('select 不应同时 emit selection:select（broadcast 已包含本地 emit）', () => {
-                const body = extractMethodBody(source, /select\(path: string\)/);
-                expect(body).not.toMatch(/this\.emit\(\s*['"]selection:select['"]/);
-            });
-
-            it('unselect 应 broadcast selection:unselect 1 次', () => {
-                const body = extractMethodBody(source, /unselect\(path: string\)/);
-                expect(body.length).toBeGreaterThan(0);
-                expect(body).toMatch(/this\.broadcast\(\s*['"]selection:unselect['"]/);
-                expect(countEmitCalls(body, /this\.broadcast\(\s*['"]selection:unselect['"]/g)).toBe(1);
-            });
-
-            it('unselect 不应同时 emit selection:unselect', () => {
-                const body = extractMethodBody(source, /unselect\(path: string\)/);
-                expect(body).not.toMatch(/this\.emit\(\s*['"]selection:unselect['"]/);
-            });
-
-            it('clear 应 broadcast selection:clear 1 次', () => {
-                const body = extractMethodBody(source, /clear\(\): void/);
-                expect(body.length).toBeGreaterThan(0);
-                expect(body).toMatch(/this\.broadcast\(\s*['"]selection:clear['"]/);
-                expect(countEmitCalls(body, /this\.broadcast\(\s*['"]selection:clear['"]/g)).toBe(1);
-            });
-
-            it('clear 中对每个已选项 emit selection:unselect（与 broadcast selection:clear 是不同事件，不构成重复）', () => {
-                const body = extractMethodBody(source, /clear\(\): void/);
-                expect(body).toMatch(/this\.emit\(\s*['"]selection:unselect['"]/);
             });
         });
 

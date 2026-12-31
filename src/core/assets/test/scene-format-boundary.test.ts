@@ -42,7 +42,7 @@ describe('scene format boundaries on a temporary database', () => {
             name: 'assets', target, library: join(root, 'library'), temp: join(root, 'temp'),
             readonly: false, level: 0, ignoreFiles: [],
         });
-        database.importerManager.add(EventImporter, ['.tscene', '.scene', '.fbx', '.prefab', '.tprefab']);
+        database.importerManager.add(EventImporter, ['.tscene', '.scene', '.fire', '.fbx', '.prefab', '.tprefab']);
         jest.replaceProperty(assetDBManager, 'assetDBMap', { assets: database });
         jest.replaceProperty(assetDBManager, 'assetDBInfo', {
             assets: { ...database.options, state: 'startup', visible: true, preImportExtList: [] },
@@ -108,7 +108,7 @@ describe('scene format boundaries on a temporary database', () => {
             writeFileSync(old, 'old');
             await check();
             const id = database.path2asset.get(old)!.uuid;
-            for (const lookup of [id, old, 'db://assets/Old.scene']) {
+            for (const lookup of [id, old, 'db://assets/Old.scene', 'assets/Old.scene']) {
                 expect(await Assets.queryAssetInfo(lookup)).toMatchObject({ uuid: id, url: 'db://assets/Old.scene' });
             }
 
@@ -153,6 +153,35 @@ describe('scene format boundaries on a temporary database', () => {
             unsubscribe.forEach(off => off());
             rawEvents.forEach((name, i) => assetManager.removeListener(name, listeners[i]));
         }
+    });
+
+    it('scopes single lookups to the same sources as the project tree only when requested', async () => {
+        const files = ['Old.scene', 'Old.fire', 'Other.prefab', 'Start.tscene', 'Other.tprefab'];
+        for (const name of files) writeFileSync(join(target, name), name);
+        await database.refresh(target, { ignoreSelf: true });
+        const options = { compatibleFormat: true };
+        for (const mode of ['text', 'json']) {
+            setMode(mode);
+            const tree = await Assets.queryAssetInfos();
+            const visible = mode === 'text' ? ['Start.tscene', 'Other.tprefab'] : ['Old.scene', 'Old.fire', 'Other.prefab'];
+            for (const name of files) {
+                const file = join(target, name);
+                const asset = (await Assets.queryAssetInfo(file))!;
+                const expected = visible.includes(name) ? asset.uuid : null;
+                expect(tree.find(row => row.url === asset.url)?.uuid ?? null).toBe(expected);
+                for (const id of [asset.uuid, asset.url, file, `assets/${name}`]) {
+                    const info = await Assets.queryAssetInfo(id, ['uuid', 'type'], options);
+                    expect(info?.uuid ?? null).toBe(expected);
+                }
+                if (name.startsWith('Other')) {
+                    const [child] = Object.values(asset.subAssets!);
+                    const info = await Assets.queryAssetInfo(child.uuid, undefined, options);
+                    expect(info?.uuid ?? null).toBe(expected ? child.uuid : null);
+                }
+            }
+        }
+        expect(await Assets.queryAssetInfo('db://assets', undefined, options)).toMatchObject({ type: 'cce.Database' });
+        expect(await Assets.queryAssetInfo('db://assets/Absent.scene', undefined, options)).toBeNull();
     });
 
     it('suppresses only same-URL public build reimports, preserving raw events and visibility flips', async () => {
@@ -245,6 +274,8 @@ describe('scene format boundaries on a temporary database', () => {
         const model = await Assets.queryAssetInfo(modelFile);
         const child = Object.values(model!.subAssets!)[0];
         expect(child.url).toBe('db://assets/Hero.fbx/Hero.prefab');
+        expect(await Assets.queryAssetInfo(child.uuid, ['type'], { compatibleFormat: true }))
+            .toMatchObject({ uuid: child.uuid, url: child.url, type: child.type });
         const removed = jest.fn();
         const changed = jest.fn();
         const remove = Assets.onAssetDeleted(removed);

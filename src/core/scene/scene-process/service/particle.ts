@@ -1,131 +1,108 @@
 'use strict';
 
-import { Component, Node } from 'cc';
+import type { Component, Node, ParticleSystem } from 'cc';
 import { BaseService, register } from './core';
 import { INodeEvents, IParticleService, NodeEventType } from '../../common';
+import { getEditorNodeByUuid } from './utils/editor-node';
 
 function getNodeByPath(path: string): Node | null {
     const EditorExtends = (cc as any).EditorExtends || (globalThis as any).EditorExtends;
     return EditorExtends?.Node?.getNodeByPath?.(path) ?? null;
 }
 
-function getNodeByUuid(uuid: string): Node | null {
-    const EditorExtends = (cc as any).EditorExtends || (globalThis as any).EditorExtends;
-    return EditorExtends?.Node?.getNode?.(uuid) ?? null;
+function isParticleSystem3D(component: Component): component is ParticleSystem {
+    return cc.js.getClassName(component) === 'cc.ParticleSystem';
 }
 
-// 与 cocos-editor ParticleManager 一致：只处理 3D ParticleSystem
-function isParticleSystem(comp: Component): boolean {
-    return cc.js.getClassName(comp) === 'cc.ParticleSystem';
-}
+// A 3D emitter selects the subtree of its highest consecutive emitter ancestor.
+function getSelectedParticleSystems(uuids: readonly string[]): Set<ParticleSystem> {
+    const roots = new Set<Node>();
+    for (const uuid of uuids) {
+        let root = getEditorNodeByUuid(uuid);
+        if (!root?.components?.some(isParticleSystem3D)) continue;
+        while (root.parent?.components?.some(isParticleSystem3D)) {
+            root = root.parent;
+        }
+        roots.add(root);
+    }
 
-function getParticleSystemsInChildren(node: Node): Component[] {
-    const result: Component[] = [];
-    const components = node.components;
-    if (components) {
-        for (const comp of components) {
-            if (isParticleSystem(comp)) {
-                result.push(comp);
-            }
+    const systems = new Set<ParticleSystem>();
+    function collect(node: Node): void {
+        for (const component of node.components ?? []) {
+            if (isParticleSystem3D(component) && component.enabled) systems.add(component);
         }
+        for (const child of node.children ?? []) collect(child);
     }
-    const children = node.children;
-    if (children) {
-        for (const child of children) {
-            result.push(...getParticleSystemsInChildren(child));
-        }
-    }
-    return result;
+    for (const root of roots) collect(root);
+    return systems;
 }
 
 // 与 cocos-editor ParticleManager 一致：管理粒子系统在编辑模式下的播放
 @register('Particle')
 export class ParticleService extends BaseService<Pick<INodeEvents, 'node:change'>> implements IParticleService {
     private _selectedUUIDs: string[] = [];
-    private _stoppedSet = new WeakSet<Component>();
+    private _previews = new Set<ParticleSystem>();
 
-    // 与 cocos-editor ParticleManager.getSelectedParticleSystemComponents 一致：
-    // 递归查找父节点直到找到非粒子组件的节点，然后收集所有子粒子组件
-    private _getSelectedParticleSystemComponents(): Component[] {
-        const result: Component[] = [];
-
-        function addUnique(comps: Component[]) {
-            for (const comp of comps) {
-                if (!result.includes(comp)) {
-                    result.push(comp);
-                }
-            }
-        }
-
-        function recursivelyAdd(node: Node) {
-            const hasParticle = node.components?.some((c: Component) => isParticleSystem(c));
-            if (hasParticle) {
-                const parent = node.parent;
-                if (parent && parent.components?.some((c: Component) => isParticleSystem(c))) {
-                    recursivelyAdd(parent);
-                } else {
-                    addUnique(getParticleSystemsInChildren(node));
-                }
-            }
-        }
-
-        for (const uuid of this._selectedUUIDs) {
-            const node = getNodeByUuid(uuid);
-            if (node) {
-                recursivelyAdd(node);
-            }
-        }
-
-        return result.filter((comp: any) => comp.enabled);
+    private _getSelectedParticleSystemComponents(): ParticleSystem[] {
+        return [...getSelectedParticleSystems(this._selectedUUIDs)];
     }
 
     /** A selected particle system is playing in the editor. */
     public get isPlaying(): boolean {
-        return this._getSelectedParticleSystemComponents().some((ps: any) => !!ps.isPlaying);
+        return this._getSelectedParticleSystemComponents().some(system => system.isPlaying);
     }
 
     onSelectionSelect(path: string, paths: string[]) {
-        this._selectedUUIDs = paths.map(p => getNodeByPath(p)?.uuid).filter(Boolean) as string[];
-        const components = this._getSelectedParticleSystemComponents();
-        const willPlay = components.some(item => !this._stoppedSet.has(item));
-        if (willPlay) {
-            components.forEach(item => this._stoppedSet.delete(item));
-        }
-        components.forEach((ps: any) => {
-            if (!ps.isPlaying && !this._stoppedSet.has(ps)) {
-                ps.play();
-            }
-        });
+        this._updateParticleSelection(paths);
     }
 
     onSelectionUnselect(path: string, paths: string[]) {
-        const remainingUuids = paths.map(p => getNodeByPath(p)?.uuid).filter(Boolean) as string[];
-        this._getSelectedParticleSystemComponents().forEach((ps: any) => {
-            if (!remainingUuids.includes(ps.node.uuid) && ps.isPlaying) {
-                ps.pause();
-            }
-        });
-        this._selectedUUIDs = remainingUuids;
+        this._updateParticleSelection(paths);
+    }
+
+    private _updateParticleSelection(paths: string[]): void {
+        const uuids = paths.map(p => getNodeByPath(p)?.uuid).filter(Boolean) as string[];
+        // The hierarchy and enabled flags may have changed since the last selection.
+        // Keep the actual previous emitters so retained previews keep their playback state.
+        const previous = this._previews;
+        this._selectedUUIDs = uuids;
+        this._previews = getSelectedParticleSystems(uuids);
+        for (const system of previous) {
+            if (!this._previews.has(system) && system.isValid && system.isPlaying) system.pause();
+        }
+        for (const system of this._previews) {
+            if (!previous.has(system) && !system.isPlaying) system.play();
+        }
     }
 
     onSelectionClear() {
-        this._getSelectedParticleSystemComponents().forEach((ps: any) => {
-            if (ps.isPlaying) {
-                ps.stop();
-            }
-        });
+        for (const system of this._previews) {
+            if (system.isValid && system.isPlaying) system.stop();
+        }
+        this._previews.clear();
         this._selectedUUIDs = [];
     }
 
     onComponentAdded(comp: Component) {
-        if (isParticleSystem(comp) && this._getSelectedParticleSystemComponents().includes(comp)) {
-            if (!(comp as any).isPlaying) {
-                (comp as any).play();
-            }
+        if (isParticleSystem3D(comp) && this._getSelectedParticleSystemComponents().includes(comp)) {
+            this._previews.add(comp);
+            if (!comp.isPlaying) comp.play();
+        }
+    }
+
+    onComponentRemoved(comp: Component) {
+        if (isParticleSystem3D(comp)) this._previews.delete(comp);
+    }
+
+    onEditorOpened() {
+        // Reload can replace the component index without removal events, or leave the old scene live.
+        for (const system of this._previews) {
+            if (!system.isValid) this._previews.delete(system);
         }
     }
 
     onEditorDisposed() {
+        this._previews.clear();
         this._selectedUUIDs = [];
     }
 
@@ -173,15 +150,20 @@ export class ParticleService extends BaseService<Pick<INodeEvents, 'node:change'
         });
     }
 
-    /**
-     * 这个播放的行为会将递归找当前选中节点的父节点，直到找到非包含粒子组件的节点为止，将找到的父节点一起播放。
-     * 与 cocos-editor ParticleManager.play 一致。
-     */
+    // A control can reach newly enabled or reparented emitters before the next
+    // selection event. Include them in the next playback comparison.
+    private _controlSelected(action: (system: ParticleSystem) => void): void {
+        for (const system of this._getSelectedParticleSystemComponents()) {
+            this._previews.add(system);
+            action(system);
+        }
+    }
+
+    /** Play the selected particle groups. */
     public play() {
-        this._getSelectedParticleSystemComponents().forEach((comp: any) => {
+        this._controlSelected(comp => {
             if (!comp.isPlaying) {
                 comp.play();
-                this._stoppedSet.delete(comp);
             }
         });
     }
@@ -191,10 +173,9 @@ export class ParticleService extends BaseService<Pick<INodeEvents, 'node:change'
      * 与 cocos-editor ParticleManager.stop 一致。
      */
     public stop() {
-        this._getSelectedParticleSystemComponents().forEach((comp: any) => {
+        this._controlSelected(comp => {
             if (!comp.isStopped) {
                 comp.stop();
-                this._stoppedSet.add(comp);
             }
         });
     }
@@ -204,10 +185,9 @@ export class ParticleService extends BaseService<Pick<INodeEvents, 'node:change'
      * 与 cocos-editor ParticleManager.pause 一致。
      */
     public pause() {
-        this._getSelectedParticleSystemComponents().forEach((comp: any) => {
+        this._controlSelected(comp => {
             if (!comp.isPaused) {
                 comp.pause();
-                this._stoppedSet.add(comp);
             }
         });
     }
@@ -216,13 +196,12 @@ export class ParticleService extends BaseService<Pick<INodeEvents, 'node:change'
      * 重新开始播放选中的粒子，与 cocos-editor ParticleManager.restart 一致。
      */
     public restart() {
-        this._getSelectedParticleSystemComponents().forEach((comp: any) => {
+        this._controlSelected(comp => {
             if (!comp.isStopped) {
                 comp.stop();
             }
             if (!comp.isPlaying) {
                 comp.play();
-                this._stoppedSet.delete(comp);
             }
         });
     }
@@ -239,7 +218,7 @@ export class ParticleService extends BaseService<Pick<INodeEvents, 'node:change'
         const ComponentManager = EditorExtends?.Component;
         if (ComponentManager?.getComponent) {
             const comp = ComponentManager.getComponent(uuid);
-            if (comp && isParticleSystem(comp)) {
+            if (comp && isParticleSystem3D(comp)) {
                 return comp;
             }
         }

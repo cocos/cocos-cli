@@ -2,7 +2,7 @@ import { ANIMATION_MASK_ASSET_TYPE, ANIMATION_MASK_TYPE } from '../animation-mas
 import { queryUUID, queryAsset, VirtualAsset, AssetDB, queryUrl, Asset, forEach, queryPath } from '@cocos/asset-db';
 import { isAbsolute, basename, extname } from 'path';
 import { QueryAssetType, IAsset } from '../@types/protected';
-import { AssetHandlerType, IAssetInfo, IAssetMeta, QueryAssetsOption } from '../@types/public';
+import { AssetHandlerType, IAssetInfo, IAssetMeta, QueryAssetInfoOptions, QueryAssetsOption } from '../@types/public';
 import { FilterPluginOptions, IPluginScriptInfo } from '../../scripting/interface';
 import { url2uuid, libArr2Obj, getExtendsFromCCType, url2path, pathToDbUrlIfAssetDBPath } from '../utils';
 import assetDBManager from './asset-db';
@@ -157,7 +157,11 @@ class AssetQueryManager {
         return null;
     }
 
-    queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo)[]): IAssetInfo | null {
+    queryAssetInfo(
+        urlOrUUIDOrPath: string,
+        dataKeys?: readonly (keyof IAssetInfo)[],
+        options?: QueryAssetInfoOptions,
+    ): IAssetInfo | null {
         if (!urlOrUUIDOrPath || typeof urlOrUUIDOrPath !== 'string') {
             throw new Error('parameter error');
         }
@@ -189,7 +193,7 @@ class AssetQueryManager {
             return null;
         }
 
-        return this.queryAssetInfoByUUID(uuid, dataKeys);
+        return this.queryAssetInfoByUUID(uuid, dataKeys, options);
     }
 
     /**
@@ -197,13 +201,17 @@ class AssetQueryManager {
      * @param uuid 资源的唯一标识符
      * @param dataKeys 资源输出可选项
      */
-    queryAssetInfoByUUID(uuid: string, dataKeys?: readonly (keyof IAssetInfo)[]): IAssetInfo | null {
+    queryAssetInfoByUUID(
+        uuid: string,
+        dataKeys?: readonly (keyof IAssetInfo)[],
+        options?: QueryAssetInfoOptions,
+    ): IAssetInfo | null {
         if (!uuid) {
             return null;
         }
         // 查询资源
         const asset = queryAsset(uuid);
-        if (!asset) {
+        if (!asset || (options?.compatibleFormat && !isAssetFormatCompatible(asset))) {
             return null;
         }
 

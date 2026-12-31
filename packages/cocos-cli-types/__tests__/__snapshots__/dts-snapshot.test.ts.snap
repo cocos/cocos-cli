@@ -54,6 +54,7 @@ import { MetaManager } from './builder';
 import { MissingAssetInfo } from './builder';
 import { ParallelQueue } from './builder';
 import { ProjectFormatMode } from './tscene';
+import { QueryAssetInfoOptions as QueryAssetInfoOptions_2 } from './assets';
 import { QueryAssetsOption as QueryAssetsOption_2 } from './assets';
 import { QueryAssetType as QueryAssetType_2 } from './assets';
 import { ReloadAnimationGraphOptions as ReloadAnimationGraphOptions_2 } from './assets';
@@ -931,8 +932,8 @@ declare class AssetManager extends EventEmitter {
     queryAssetDependencies: (uuidOrURL: string, type?: QueryAssetType_2) => Promise<string[]>;
     queryAssetUsers: (uuidOrURL: string, type?: QueryAssetType_2) => Promise<string[]>;
     queryAsset: (uuidOrURLOrPath: string) => IAsset | null;
-    queryAssetInfo: (urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo_2)[]) => IAssetInfo_2 | null;
-    queryAssetInfoByUUID: (uuid: string, dataKeys?: readonly (keyof IAssetInfo_2)[]) => IAssetInfo_2 | null;
+    queryAssetInfo: (urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo_2)[], options?: QueryAssetInfoOptions_2) => IAssetInfo_2 | null;
+    queryAssetInfoByUUID: (uuid: string, dataKeys?: readonly (keyof IAssetInfo_2)[], options?: QueryAssetInfoOptions_2) => IAssetInfo_2 | null;
     queryAssetInfos: (options?: QueryAssetsOption_2, dataKeys?: readonly (keyof IAssetInfo_2)[]) => IAssetInfo_2[];
     querySortedPlugins: (filterOptions?: FilterPluginOptions_2) => IPluginScriptInfo_2[];
     queryUUID: (urlOrPath: string) => string | null;
@@ -1137,8 +1138,8 @@ declare class AssetQueryManager {
     queryAssetDependencies(uuidOrURL: string, type?: QueryAssetType_2): Promise<string[]>;
     queryAssetUsers(uuidOrURL: string, type?: QueryAssetType_2): Promise<string[]>;
     queryAsset(uuidOrURLOrPath: string): IAsset | null;
-    queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo_2)[]): IAssetInfo_2 | null;
-    queryAssetInfoByUUID(uuid: string, dataKeys?: readonly (keyof IAssetInfo_2)[]): IAssetInfo_2 | null;
+    queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo_2)[], options?: QueryAssetInfoOptions_2): IAssetInfo_2 | null;
+    queryAssetInfoByUUID(uuid: string, dataKeys?: readonly (keyof IAssetInfo_2)[], options?: QueryAssetInfoOptions_2): IAssetInfo_2 | null;
     queryAssetInfos(options?: QueryAssetsOption_2, dataKeys?: readonly (keyof IAssetInfo_2)[]): IAssetInfo_2[];
     queryAssets(options?: QueryAssetsOption_2): IAsset[];
     querySortedPlugins(filterOptions?: FilterPluginOptions_2): IPluginScriptInfo_2[];
@@ -2075,7 +2076,10 @@ declare function queryAsset(uuid_url_path: string): Asset | VirtualAsset_2 | nul
 export declare function queryAssetConfigMap(): Promise<Record<string, IAssetConfig>>;
 export declare function queryAssetDBInfos(): Promise<Record<string, IAssetDBInfo>>;
 export declare function queryAssetDependencies(uuidOrUrl: string, type?: QueryAssetType): Promise<string[]>;
-export declare function queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: string[] | undefined): Promise<IAssetInfo | null>;
+export declare function queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: string[], options?: QueryAssetInfoOptions): Promise<IAssetInfo | null>;
+export declare interface QueryAssetInfoOptions {
+    compatibleFormat?: boolean;
+}
 export declare function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (keyof IAssetInfo)[]): Promise<IAssetInfo[]>;
 export declare function queryAssetMeta(urlOrUUIDOrPath: string): Promise<IAssetMeta<'unknown'> | null>;
 export declare interface QueryAssetsOption {
@@ -10136,6 +10140,7 @@ export declare interface IScriptService extends IServiceEvents {
 }
 export declare interface ISelectionService {
     select(path: string): void;
+    replace(paths: readonly string[]): void;
     unselect(path: string): void;
     clear(): void;
     query(): string[];
@@ -12795,6 +12800,7 @@ export declare namespace Assets {
         AnimationMaskChange,
         AssetInfo,
         IRedirectInfo,
+        QueryAssetInfoOptions,
         QueryAssetsOption,
         CreateAssetByTypeOptions,
         AssetDBOptions_2 as AssetDBOptions,
@@ -14466,7 +14472,10 @@ export declare interface QuantizeReport {
 export declare function queryAssetConfigMap(): Promise<Record<string, IAssetConfig>>;
 export declare function queryAssetDBInfos(): Promise<Record<string, IAssetDBInfo>>;
 export declare function queryAssetDependencies(uuidOrUrl: string, type?: QueryAssetType): Promise<string[]>;
-export declare function queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: string[] | undefined): Promise<IAssetInfo | null>;
+export declare function queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: string[], options?: QueryAssetInfoOptions): Promise<IAssetInfo | null>;
+export declare interface QueryAssetInfoOptions {
+    compatibleFormat?: boolean;
+}
 export declare function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (keyof IAssetInfo)[]): Promise<IAssetInfo[]>;
 export declare function queryAssetMeta(urlOrUUIDOrPath: string): Promise<IAssetMeta<'unknown'> | null>;
 export declare interface QueryAssetsOption {
@@ -15436,6 +15445,7 @@ import { PrefabCanvasHandling } from './cli';
 import { PrefabState } from './cli';
 import { PreviewPlayState } from './cli';
 import { ProjectFormatMode } from './tscene';
+import { QueryAssetInfoOptions } from './assets';
 import { QueryAssetsOption } from './assets';
 import { QueryAssetType } from './assets';
 import { readSaveAsReopenFailure as readSaveAsReopenFailure_2 } from './scene';
@@ -15810,8 +15820,8 @@ declare class AssetManager extends EventEmitter {
     queryAssetDependencies: (uuidOrURL: string, type?: QueryAssetType) => Promise<string[]>;
     queryAssetUsers: (uuidOrURL: string, type?: QueryAssetType) => Promise<string[]>;
     queryAsset: (uuidOrURLOrPath: string) => IAsset | null;
-    queryAssetInfo: (urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo)[]) => IAssetInfo | null;
-    queryAssetInfoByUUID: (uuid: string, dataKeys?: readonly (keyof IAssetInfo)[]) => IAssetInfo | null;
+    queryAssetInfo: (urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo)[], options?: QueryAssetInfoOptions) => IAssetInfo | null;
+    queryAssetInfoByUUID: (uuid: string, dataKeys?: readonly (keyof IAssetInfo)[], options?: QueryAssetInfoOptions) => IAssetInfo | null;
     queryAssetInfos: (options?: QueryAssetsOption, dataKeys?: readonly (keyof IAssetInfo)[]) => IAssetInfo[];
     querySortedPlugins: (filterOptions?: FilterPluginOptions) => IPluginScriptInfo[];
     queryUUID: (urlOrPath: string) => string | null;
@@ -16000,8 +16010,8 @@ declare class AssetQueryManager {
     queryAssetDependencies(uuidOrURL: string, type?: QueryAssetType): Promise<string[]>;
     queryAssetUsers(uuidOrURL: string, type?: QueryAssetType): Promise<string[]>;
     queryAsset(uuidOrURLOrPath: string): IAsset | null;
-    queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo)[]): IAssetInfo | null;
-    queryAssetInfoByUUID(uuid: string, dataKeys?: readonly (keyof IAssetInfo)[]): IAssetInfo | null;
+    queryAssetInfo(urlOrUUIDOrPath: string, dataKeys?: readonly (keyof IAssetInfo)[], options?: QueryAssetInfoOptions): IAssetInfo | null;
+    queryAssetInfoByUUID(uuid: string, dataKeys?: readonly (keyof IAssetInfo)[], options?: QueryAssetInfoOptions): IAssetInfo | null;
     queryAssetInfos(options?: QueryAssetsOption, dataKeys?: readonly (keyof IAssetInfo)[]): IAssetInfo[];
     queryAssets(options?: QueryAssetsOption): IAsset[];
     querySortedPlugins(filterOptions?: FilterPluginOptions): IPluginScriptInfo[];
@@ -17140,8 +17150,6 @@ declare class EngineService extends BaseService<IEngineEvents> implements IEngin
     private geometryRenderer;
     private _sceneTick;
     private _nodeChangeTimer;
-    private _particleSelectedUUIDs;
-    private _stoppedParticleSet;
     init(): Promise<void>;
     setTimeout(callback: any, time: number): void;
     clearTimeout(): void;
@@ -17172,7 +17180,6 @@ declare class EngineService extends BaseService<IEngineEvents> implements IEngin
     get capture(): boolean;
     set capture(b: boolean);
     private _getNodeByPath;
-    private _getNodeByUuid;
     onEditorOpened(): void;
     onEditorClosed(): void;
     onEditorReload(): void;
@@ -17185,11 +17192,6 @@ declare class EngineService extends BaseService<IEngineEvents> implements IEngin
     onSelectionSelect(path: string, paths: string[]): void;
     onSelectionUnselect(path: string, paths: string[]): void;
     onSelectionClear(): void;
-    private _playParticlesOnSelect;
-    private _pauseParticlesOnUnselect;
-    private _stopAllParticles;
-    private _getSelectedParticleSystems;
-    private _isParticleSystem3D;
 }
 declare enum EventSourceType {
     EDITOR = "editor",
@@ -18099,6 +18101,7 @@ declare interface ISelectionEvents {
     'selection:select': [path: string, paths: string[]];
     'selection:unselect': [path: string, paths: string[]];
     'selection:clear': [];
+    'selection:changed': [paths: readonly string[]];
 }
 declare interface IServiceEvents {
     onEditorOpened?(): void;
@@ -18608,13 +18611,16 @@ declare enum OptimizationPolicy {
 }
 declare class ParticleService extends BaseService<Pick<INodeEvents, 'node:change'>> implements IParticleService {
     private _selectedUUIDs;
-    private _stoppedSet;
+    private _previews;
     private _getSelectedParticleSystemComponents;
     get isPlaying(): boolean;
     onSelectionSelect(path: string, paths: string[]): void;
     onSelectionUnselect(path: string, paths: string[]): void;
+    private _updateParticleSelection;
     onSelectionClear(): void;
     onComponentAdded(comp: Component): void;
+    onComponentRemoved(comp: Component): void;
+    onEditorOpened(): void;
     onEditorDisposed(): void;
     queryPlayInfo(uuid: string): {
         speed: any;
@@ -18623,6 +18629,7 @@ declare class ParticleService extends BaseService<Pick<INodeEvents, 'node:change
         isPlaying: boolean;
     } | null;
     setPlaySpeed(uuid: string, speed: number): void;
+    private _controlSelected;
     play(): void;
     stop(): void;
     pause(): void;
@@ -19972,12 +19979,20 @@ declare class ScriptService extends BaseService<IScriptEvents> implements IScrip
 }
 declare class SelectionService extends BaseService<ISelectionEvents> implements ISelectionService {
     private _selections;
+    private _dispatch?;
     private _onNodeChangedHandler?;
     init(): void;
     destroy(): void;
     select(path: string): void;
+    private _select;
+    replace(paths: readonly string[]): void;
+    private _write;
+    private _attempt;
+    private _replace;
     unselect(path: string): void;
+    private _unselect;
     clear(): void;
+    private _clear;
     query(): string[];
     isSelect(path: string): boolean;
     reset(): void;

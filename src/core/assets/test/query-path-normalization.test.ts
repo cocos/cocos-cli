@@ -110,26 +110,6 @@ describe('asset query path normalization', () => {
         expect(assetQuery.queryAssets({ ccType: 'cc.AnimationClip' })).toEqual([]);
     });
 
-    it('queryAssetInfo should normalize a database-name relative asset path', () => {
-        const assetQuery = require('../manager/query').default as typeof import('../manager/query').default;
-        const assetInfo = {
-            url: 'db://assets/resources/Image/snake_head.png',
-        };
-
-        mockQueryUUID.mockReturnValue('snake-head-uuid');
-        mockQueryAsset.mockReturnValue({
-            uuid: 'snake-head-uuid',
-            isDirectory: () => false,
-        });
-        const queryByUUID = jest.spyOn(assetQuery, 'queryAssetInfoByUUID').mockReturnValue(assetInfo as any);
-
-        const result = assetQuery.queryAssetInfo('assets/resources/Image/snake_head.png');
-
-        expect(mockQueryUUID).toHaveBeenCalledWith('db://assets/resources/Image/snake_head.png');
-        expect(queryByUUID).toHaveBeenCalledWith('snake-head-uuid', undefined);
-        expect(result).toBe(assetInfo);
-    });
-
     it('queryPath should normalize a database-name relative asset path', () => {
         const assetQuery = require('../manager/query').default as typeof import('../manager/query').default;
 

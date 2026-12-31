@@ -43,12 +43,17 @@ function mockCreateNode(components: any[] = [], parent?: any): any {
 
 jest.mock('cc', () => ({ __esModule: true, ParticleSystem2D: mockParticleSystem2D }));
 jest.mock('../scene-process/service/core/decorator', () => ({ register: () => () => undefined }));
+const mockNodes = new Map<string, any>();
 jest.mock('../scene-process/service/utils/editor-node', () => ({
-    getEditorNodeUuidByPath: () => 'particle-node',
-    getEditorNodeByUuid: () => mockNode,
-    getEditorNodePath: () => 'Canvas/Particle',
+    getEditorNodeUuidByPath: (path: string) => mockNodes.has(path) ? path : '',
+    getEditorNodeByUuid: (uuid: string) => mockNodes.get(uuid),
+    getEditorNodePath: (node: any) => node.path,
 }));
-let mockNode: any;
+
+function indexNode(path: string, node: any) {
+    node.path = path;
+    mockNodes.set(path, node);
+}
 
 describe('SelectionService particle preview', () => {
     let selection: any;
@@ -58,7 +63,8 @@ describe('SelectionService particle preview', () => {
         selection = new SelectionService();
         jest.spyOn(selection, 'broadcast').mockImplementation(() => undefined);
         particle = new mockParticleSystem2D();
-        mockNode = mockCreateNode([particle]);
+        mockNodes.clear();
+        indexNode('Canvas/Particle', mockCreateNode([particle]));
     });
 
     it('starts an idle preview-enabled emitter on first selection', () => {
@@ -101,7 +107,7 @@ describe('SelectionService particle preview', () => {
         const childNode = mockCreateNode([child], parentNode);
         const sibling = new mockParticleSystem2D();
         mockCreateNode([sibling], container);
-        mockNode = selected === 'parent' ? parentNode : childNode;
+        indexNode('Canvas/Particle', selected === 'parent' ? parentNode : childNode);
         selection.select('Canvas/Particle');
         for (const emitter of [particle, child, sibling]) {
             expect(emitter.active).toBe(true);
@@ -111,6 +117,55 @@ describe('SelectionService particle preview', () => {
         for (const emitter of [particle, child, sibling]) expect(emitter.resetSystem).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['replace', 'unselect'])('keeps a retained sibling preview active after %s without refocusing', method => {
+        const root = mockCreateNode();
+        const sibling = new mockParticleSystem2D();
+        const unrelated = new mockParticleSystem2D();
+        indexNode('A', mockCreateNode([particle], root));
+        indexNode('B', mockCreateNode([sibling], root));
+        indexNode('C', mockCreateNode([unrelated]));
+        selection.replace(['A', 'B', 'C']);
+        expect(sibling.active).toBe(true);
+        unrelated.active = false;
+
+        if (method === 'replace') selection.replace(['B', 'C']);
+        else selection.unselect('A');
+
+        expect(selection.query()).toEqual(['C', 'B']);
+        expect(sibling.active).toBe(true);
+        expect(sibling.onFocusInEditor).toHaveBeenCalledTimes(1);
+        expect(unrelated.active).toBe(false);
+        selection.replace(['C']);
+        expect(sibling.active).toBe(false);
+    });
+
+    it.each(['replace', 'unselect'])('restores the overlap of nested preview groups after %s', method => {
+        const root = mockCreateNode();
+        const group = mockCreateNode([], root);
+        const inner = new mockParticleSystem2D();
+        const sibling = new mockParticleSystem2D();
+        indexNode('A', mockCreateNode([particle], root));
+        indexNode('Group/B', mockCreateNode([inner], group));
+        mockCreateNode([sibling], group);
+
+        selection.replace(['A', 'Group/B']);
+        expect(sibling.active).toBe(true);
+        if (method === 'replace') selection.replace(['Group/B']);
+        else selection.unselect('A');
+
+        expect(particle.active).toBe(false);
+        expect(inner.active).toBe(true);
+        expect(sibling.active).toBe(true);
+
+        selection.replace(['A', 'Group/B']);
+        if (method === 'replace') selection.replace(['A']);
+        else selection.unselect('Group/B');
+
+        expect(particle.active).toBe(true);
+        expect(inner.active).toBe(true);
+        expect(sibling.active).toBe(true);
+    });
+
     it('keeps the enabled, preview and active guards across descendant emitters', () => {
         const disabled = new mockParticleSystem2D();
         disabled.enabledInHierarchy = false;
@@ -118,7 +173,7 @@ describe('SelectionService particle preview', () => {
         running.active = true;
         const oneShot = new mockParticleSystem2D();
         oneShot.preview = false;
-        for (const emitter of [disabled, running, oneShot]) mockCreateNode([emitter], mockNode);
+        for (const emitter of [disabled, running, oneShot]) mockCreateNode([emitter], particle.node);
         selection.select('Canvas/Particle');
         expect(disabled.resetSystem).not.toHaveBeenCalled();
         expect(running.resetSystem).not.toHaveBeenCalled();
@@ -131,7 +186,7 @@ describe('SelectionService particle preview', () => {
         const ancestor = mockCreateNode([particle]);
         const boundary = mockCreateNode([], ancestor);
         const child = new mockParticleSystem2D();
-        mockNode = mockCreateNode([child], boundary);
+        indexNode('Canvas/Particle', mockCreateNode([child], boundary));
         selection.select('Canvas/Particle');
         expect(child.active).toBe(true);
         expect(particle.resetSystem).not.toHaveBeenCalled();
@@ -139,7 +194,7 @@ describe('SelectionService particle preview', () => {
 
     it('does not reset unrelated components with similar properties', () => {
         const component = { enabledInHierarchy: true, preview: true, active: false, resetSystem: jest.fn() };
-        mockNode = mockCreateNode([component]);
+        indexNode('Canvas/Particle', mockCreateNode([component]));
         selection.select('Canvas/Particle');
         expect(component.resetSystem).not.toHaveBeenCalled();
     });
