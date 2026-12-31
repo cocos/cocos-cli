@@ -17,9 +17,43 @@ function uuidToPath(uuid: string): string {
     return getEditorNodePath(node);
 }
 
+// ParticleSystem2D focuses all emitters below the first non-emitter ancestor.
+function particleGroupRoot(emitter: ParticleSystem2D): Node {
+    let root = emitter.node;
+    while (root.parent && root.getComponent(ParticleSystem2D)) {
+        root = root.parent;
+    }
+    return root;
+}
+
+function resumeParticlePreview(root: Node): void {
+    for (const emitter of root.getComponentsInChildren(ParticleSystem2D)) {
+        if (emitter.enabledInHierarchy && emitter.preview && !emitter.active) {
+            emitter.resetSystem();
+        }
+    }
+}
+
 interface SelectionEntry {
     path: string;
     uuid: string;
+}
+
+// Losing focus stops the entire group. Resume each affected group once, without
+// invoking unrelated focus hooks on retained nodes.
+function resumeRetainedParticlePreviews(stopped: Set<Node>, retained: Iterable<SelectionEntry>): void {
+    for (const entry of retained) {
+        if (!stopped.size) break;
+        if (!entry.uuid) continue;
+        try {
+            const emitter = getEditorNodeByUuid(entry.uuid)?.getComponent(ParticleSystem2D);
+            if (!emitter) continue;
+            const root = particleGroupRoot(emitter);
+            if (stopped.delete(root)) resumeParticlePreview(root);
+        } catch (e) {
+            console.error('[Selection] particle preview error:', e);
+        }
+    }
 }
 
 interface SelectionDispatch {
@@ -181,9 +215,7 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         }
 
         this._selections = next;
-        for (const entry of removed) {
-            if (entry.uuid) this._callLostFocusInEditor(entry.uuid);
-        }
+        this._callLostFocusInEditor(removed, retained);
         for (const entry of added) {
             if (entry.uuid) this._callFocusInEditor(entry.uuid);
         }
@@ -215,9 +247,7 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         if (index === -1) return;
         const entry = this._selections[index];
         this._selections.splice(index, 1);
-        const paths = this._recordSelection(() => {
-            if (entry.uuid) this._callLostFocusInEditor(entry.uuid);
-        });
+        const paths = this._recordSelection(() => this._callLostFocusInEditor([entry], this._selections));
         this.broadcast('selection:unselect', this._getPath(entry), paths.slice());
     }
 
@@ -230,9 +260,7 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         while (this._selections.length > 0) {
             const entry = this._selections.shift();
             if (entry) {
-                if (entry.uuid) {
-                    this._callLostFocusInEditor(entry.uuid);
-                }
+                this._callLostFocusInEditor([entry]);
                 this._attempt(() => this.emit('selection:unselect', this._getPath(entry), this._getPaths()));
             }
         }
@@ -293,17 +321,7 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
                 if (comp?.onFocusInEditor) {
                     comp.onFocusInEditor();
                     if (comp instanceof ParticleSystem2D) {
-                        // Match ParticleSystem2D's focus group: climb through emitter nodes,
-                        // then include every emitter below the first non-emitter ancestor.
-                        let root = comp.node;
-                        while (root.parent && root.getComponent(ParticleSystem2D)) {
-                            root = root.parent;
-                        }
-                        for (const emitter of root.getComponentsInChildren(ParticleSystem2D)) {
-                            if (emitter.enabledInHierarchy && emitter.preview && !emitter.active) {
-                                emitter.resetSystem();
-                            }
-                        }
+                        resumeParticlePreview(particleGroupRoot(comp));
                     }
                 }
             }
@@ -312,17 +330,24 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         }
     }
 
-    private _callLostFocusInEditor(uuid: string): void {
-        try {
-            const node = getEditorNodeByUuid(uuid) as any;
-            if (!node?._components) return;
-            for (const comp of node.components) {
-                if (comp?.onLostFocusInEditor) {
+    private _callLostFocusInEditor(removed: readonly SelectionEntry[], retained?: Iterable<SelectionEntry>): void {
+        let stopped: Set<Node> | undefined;
+        for (const entry of removed) {
+            if (!entry.uuid) continue;
+            try {
+                const node = getEditorNodeByUuid(entry.uuid) as any;
+                if (!node?._components) continue;
+                for (const comp of node.components) {
+                    if (!comp?.onLostFocusInEditor) continue;
+                    if (retained && comp instanceof ParticleSystem2D) {
+                        (stopped ??= new Set()).add(particleGroupRoot(comp));
+                    }
                     comp.onLostFocusInEditor();
                 }
+            } catch (e) {
+                console.error('[Selection] onLostFocusInEditor error:', e);
             }
-        } catch (e) {
-            console.error('[Selection] onLostFocusInEditor error:', e);
         }
+        if (stopped && retained) resumeRetainedParticlePreviews(stopped, retained);
     }
 }
