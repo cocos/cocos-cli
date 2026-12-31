@@ -283,6 +283,42 @@ test('adding a custom directory cannot disable an existing official installation
     assert.deepEqual(api.listCustomEngines(), []);
 });
 
+test('a registration overlapping the new official root can be unregistered but cannot be pinned to a project or trashed', async t => {
+    const api = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const projectRoot = path.join(root, 'game');
+    const pkg = write(projectRoot, 'package.json', { name: 'game', engineSdk: { selection: { type: 'official', version: '4.0.1' } } });
+    const original = fs.readFileSync(pkg);
+    const dir = engine(root, 'official/engines/4.0.0');
+    api.addCustomEngine(dir);
+    api.writeGlobalEngineConfig({ selection: { type: 'official', version: '4.0.0' } });
+    api.writeGlobalEngineConfig({ officialLocation: path.join(root, 'official') });
+
+    const selector = api.createEngineSelector({ projectRoot });
+    assert.throws(() => selector.activateCustomEngine(dir), { code: 'ENGINE_TYPE_MISMATCH' });
+    assert.deepEqual(fs.readFileSync(pkg), original);
+    const [entry] = selector.listCustomEngines();
+    assert.equal(entry.status, 'incompatible');
+    assert.equal(entry.code, 'ENGINE_TYPE_MISMATCH');
+    await assert.rejects(selector.removeCustomEngine(dir, { trashItem: () => assert.fail('must not trash the official engine') }), /record only/);
+    assert.deepEqual(api.readGlobalEngineConfig().customEngines, [dir]);
+    await selector.removeCustomEngine(dir);
+    assert.equal(api.selectEngine().path, dir);
+});
+
+test('removing a registration prefers its exact path after it becomes a directory alias', async t => {
+    const api = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const dir = engine(root, 'original');
+    const alias = path.join(root, 'alias');
+    api.writeGlobalEngineConfig({ customEngines: [dir, alias] });
+    api.activateCustomEngine(dir);
+    fs.symlinkSync(dir, alias, 'junction');
+    await api.removeCustomEngine(alias);
+    assert.deepEqual(api.readGlobalEngineConfig().customEngines, [dir]);
+    assert.equal(api.selectEngine().path, dir);
+});
+
 test('PinK explains incompatible and missing registrations and refuses to activate them', async t => {
     const api = require('cocos-cli/engine-selection');
     const root = fixture(t);

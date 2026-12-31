@@ -39,7 +39,9 @@ function selectEngine(options = {}) {
 
 function registeredPath(settings, directory) {
     if (absoluteDirectory(directory)) {
-        const entry = customPaths(settings).find(value => sameInstallation(value, directory));
+        // Two previously distinct registrations can later point to the same installation.
+        const paths = customPaths(settings);
+        const entry = paths.find(value => !path.relative(value, directory)) ?? paths.find(value => sameInstallation(value, directory));
         if (entry) return entry;
     }
     throw Object.assign(new Error(`Custom engine is not registered: ${directory}`), { code: 'ENGINE_NOT_REGISTERED', path: directory });
@@ -66,6 +68,17 @@ function inspectCustomEngine(directory, options) {
     return validateEngineDirectory(directory, { ...options, type: 'custom' });
 }
 
+function inspectRegistration(settings, directory, { projectRoot, cliRoot, version }) {
+    // A project pin leaves the global official binding in place. Global activation replaces it.
+    if (projectRoot && isDefaultOfficialPath(directory, settings)) {
+        return {
+            path: directory, status: 'incompatible', code: 'ENGINE_TYPE_MISMATCH',
+            reason: 'Cannot use the global official installation as a custom project engine: ' + directory,
+        };
+    }
+    return inspectCustomEngine(directory, { cliRoot, version });
+}
+
 function selectedPath(settings, active, options) {
     if (active?.type !== 'custom') return undefined;
     const candidates = customCandidates(settings, active, options);
@@ -79,7 +92,7 @@ function listCustomEngines({ projectRoot, cliRoot } = {}) {
     const current = selectedPath(settings, active, { exact: !!project });
     const entries = customPaths(settings).map(directory => {
         const selected = directory === current;
-        return { ...inspectCustomEngine(directory, { cliRoot, version: selected ? active.version : undefined }), selected };
+        return { ...inspectRegistration(settings, directory, { projectRoot, cliRoot, version: selected ? active.version : undefined }), selected };
     });
     for (const entry of entries) {
         if (entry.status !== 'ready') continue;
@@ -115,7 +128,7 @@ function activateCustomEngine(directory, { projectRoot, cliRoot, version } = {})
     const active = (projectRoot && readProjectEngineConfig(projectRoot).selection) || settings.selection;
     // An explicit panel choice can replace a stale pin. Otherwise guard against unnoticed version changes.
     const expected = version ?? (selectedPath(settings, active) === target ? active.version : undefined);
-    const result = inspectCustomEngine(target, { cliRoot, version: expected });
+    const result = inspectRegistration(settings, target, { projectRoot, cliRoot, version: expected });
     if (result.status !== 'ready') throw Object.assign(new Error(result.reason), result);
     const selection = { type: 'custom', dirName: path.basename(target), version: result.version };
     if (projectRoot) {
@@ -140,7 +153,7 @@ async function removeCustomEngine(directory, { trashItem } = {}) {
     if (trashItem !== undefined) {
         if (typeof trashItem !== 'function' || path.relative(directory, entry) || !fs.lstatSync(entry).isDirectory()
             || !fs.existsSync(path.join(entry, 'cc.config.json')) || !fs.existsSync(path.join(entry, 'package.json'))
-            || readManagedEngine(entry)) {
+            || isDefaultOfficialPath(entry, original) || readManagedEngine(entry)) {
             throw new Error(`Cannot move this directory to trash. Remove the record only: ${entry}`);
         }
         await trashItem(entry);

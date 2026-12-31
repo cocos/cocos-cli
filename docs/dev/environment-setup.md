@@ -178,6 +178,7 @@ if (item.status === 'ready') {
 ```
 
 - `inspectCustomEngine(directory)` 只检查目录。列表还带有 `selected`。目录失效时状态为 `missing`，构建产物缺失、元数据错误、版本不匹配或 CLI 不兼容时为 `incompatible`，两者都提供 `reason`。仅 `ready` 可启用。重复添加同一目录会抛出 `EEXIST`。不同路径的同名同版本引擎会触发 `ENGINE_SELECTION_AMBIGUOUS`。
+- 如果调整官方安装目录后，某条自定义记录指向全局默认的官方引擎，项目列表会将其标为 `incompatible`。尝试在项目中启用时会返回 `ENGINE_TYPE_MISMATCH`，原有项目绑定保持不变。此时可以移除登记记录，但不能通过 `trashItem` 删除官方引擎。
 - 当项目绑定的版本已移除，同名的其他版本不会被标记为选中。用户确认切换后，调用 `activateCustomEngine` 时传入列表项的 `version`，模块会在写入前重新校验该版本。
 - `await engines.removeCustomEngine(directory)` 只移除本机记录并清除匹配的全局默认值，保留磁盘文件和项目绑定。依赖该记录的项目需要重新登记引擎后才能选版。用户确认同时移除文件后，宿主可传入第二个参数 `{ trashItem: dir => shell.trashItem(dir) }`。回收失败时保留记录。
 - `readProjectEngineConfig(projectRoot)` 仅返回已设置的 `selection`，`readGlobalEngineConfig()` 返回本机的 `engineSdk` 对象。`writeProjectEngineConfig(projectRoot, changes)` 和 `writeGlobalEngineConfig(changes)` 只更新传入字段。传入 `{ selection: null }` 可清除绑定。
