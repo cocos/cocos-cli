@@ -4,6 +4,7 @@ import { assetManager } from '../../assets';
 import { ICreateByAssetParams, NodeType } from '../common';
 import { sceneWorker } from '../main-process/scene-worker';
 import { Rpc } from '../main-process/rpc';
+import { AssetProxy } from '../main-process/proxy/asset-proxy';
 import { EditorProxy } from '../main-process/proxy/editor-proxy';
 import { NodeProxy } from '../main-process/proxy/node-proxy';
 import { ComponentProxy } from '../main-process/proxy/component-proxy';
@@ -2093,9 +2094,22 @@ describe('Animation Service 场景进程测试', () => {
         expect((await request('queryClip', [{}])).speed).toBe(4);
     });
 
-    it('切换片段后保留工作副本，恢复非默认片段不改变原默认绑定', async () => {
-        const { nodePath: rootPath, clipUuid: uuid } = await createIsolatedAnimationNode('MultipleClips');
-        const other = await assetManager.createAssetByType('animation-clip', SceneTestEnv.targetDirectoryURL, 'OtherDefault', {
+    // AssetDB may finish before the Scene has handled the notification.
+    async function waitForClipNotification(method: keyof typeof AssetProxy, uuid: string, update: () => Promise<unknown>) {
+        const notify = jest.spyOn(AssetProxy, method);
+        try {
+            await update();
+            const index = notify.mock.calls.findIndex(([id]) => id === uuid);
+            expect(index).toBeGreaterThanOrEqual(0);
+            await notify.mock.results[index].value;
+        } finally {
+            notify.mockRestore();
+        }
+    }
+
+    async function openMultipleClips(name: string) {
+        const { nodePath: rootPath, clipUuid: uuid } = await createIsolatedAnimationNode(name);
+        const other = await assetManager.createAssetByType('animation-clip', SceneTestEnv.targetDirectoryURL, name + 'Default', {
             content: createAnimationClipContent(),
         });
         await requestService('Node', 'setProperty', [{
@@ -2104,19 +2118,66 @@ describe('Animation Service 场景进程测试', () => {
         }]);
         expect((await request('queryClips', [{ rootPath }])).defaultClip).toBe(other.uuid);
         await request('enter', [{ rootPath, clipUuid: uuid }]);
+        return { rootPath, uuid, other };
+    }
+
+    it.each([true, false])('切换后删除未保存片段，恢复时保留默认绑定（删除时已切回：%s）', async active => {
+        const { rootPath, uuid, other } = await openMultipleClips('MultipleClips' + active);
         await request('applyOperations', [{ operations: [{ type: 'changeSpeed', clipUuid: uuid, speed: 6 }] }]);
         await request('changeEditClip', [{ clipUuid: other.uuid }]);
-        await request('changeEditClip', [{ clipUuid: uuid }]);
+        if (active) {
+            await request('changeEditClip', [{ clipUuid: uuid }]);
+        }
+        await waitForClipNotification('assetDeleted', uuid, () => assetManager.removeAsset(uuid, { useTrash: false }));
+        if (!active) {
+            expect(await request('queryState')).toMatchObject({ clipUuid: other.uuid, dirty: false });
+            expect((await request('queryClips', [{ rootPath }])).clipsMenu).toContainEqual(expect.objectContaining({ uuid }));
+            await request('changeEditClip', [{ clipUuid: uuid }]);
+        }
+        expect(await request('queryState')).toMatchObject({ clipUuid: uuid, dirty: true, missingClipSource: true });
         expect((await request('queryClip', [{}])).speed).toBe(6);
-        const deleted = utils.once<Record<'animation:state-changed', any>>(sceneWorker, 'animation:state-changed');
-        await assetManager.removeAsset(uuid, { useTrash: false });
-        expect((await deleted).state.missingClipSource).toBe(true);
-        const recoverTo = join(SceneTestEnv.cacheDirectory, 'RecoveredSecondary.anim');
+        const recoverTo = join(SceneTestEnv.cacheDirectory, `RecoveredSecondary${active}.anim`);
         await request('save', [{ recoverTo }]);
         const recovered = await request('queryState');
         const bindings = await request('queryClips', [{ rootPath }]);
         expect(bindings.clipsMenu.map((item: any) => item.uuid)).toEqual([recovered.clipUuid, other.uuid]);
         expect(bindings.defaultClip).toBe(other.uuid);
+    });
+
+    it('保存 B 不会清除 A 的修改，删除并还原 A 后可切回保存', async () => {
+        const { rootPath, uuid, other } = await openMultipleClips('RestoredInactive');
+        const file = assetManager.queryAssetInfo(uuid)!.file;
+        const meta = await readFile(file + '.meta');
+        const source = await readFile(file);
+        await request('applyOperations', [{ operations: [{ type: 'changeSpeed', clipUuid: uuid, speed: 6 }] }]);
+        await request('changeEditClip', [{ clipUuid: other.uuid }]);
+        await request('applyOperations', [{ operations: [{ type: 'changeSpeed', clipUuid: other.uuid, speed: 2 }] }]);
+        await request('save');
+        await waitForClipNotification('assetDeleted', uuid, () => assetManager.removeAsset(uuid, { useTrash: false }));
+        await writeFile(file + '.meta', meta);
+        await writeFile(file, source);
+        await waitForClipNotification('assetAdded', uuid, () => assetManager.refreshAsset(file));
+        await request('changeEditClip', [{ clipUuid: uuid }]);
+        expect((await request('queryClip', [{}])).speed).toBe(6);
+        expect((await request('queryState')).dirty).toBe(true);
+        expect((await request('queryState')).missingClipSource).toBeFalsy();
+        await request('save');
+        await request('exit', [{ save: false }]);
+        await request('enter', [{ rootPath, clipUuid: uuid }]);
+        expect((await request('queryClip', [{}])).speed).toBe(6);
+    });
+
+    it('切走后重新导入干净片段，切回添加事件并保存时保留外部速度', async () => {
+        const { uuid, other } = await openMultipleClips('ReimportInactive');
+        await request('changeEditClip', [{ clipUuid: other.uuid }]);
+        await waitForClipNotification('assetChanged', uuid, () =>
+            assetManager.saveAsset(uuid, JSON.stringify({ ...JSON.parse(createAnimationClipContent()), speed: 9 })));
+        await request('changeEditClip', [{ clipUuid: uuid }]);
+        expect((await request('queryClip', [{}])).speed).toBe(9);
+        await request('applyOperations', [{ operations: [{ type: 'addEvent', clipUuid: uuid, frame: 0, func: 'step' }] }]);
+        await request('save');
+        const saved = JSON.parse(await readFile(assetManager.queryAssetInfo(uuid)!.file, 'utf8'));
+        expect(saved[0]).toMatchObject({ speed: 9, _events: [expect.objectContaining({ func: 'step' })] });
     });
 
     it('保存后立即接受外部更新，后续未保存的编辑只在当前节点可见', async () => {

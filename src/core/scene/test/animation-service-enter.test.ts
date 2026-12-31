@@ -225,7 +225,7 @@ describe('AnimationService enter', () => {
         const { service, source, component, other, assetManager } = createRecoverySession();
         const recovered = Object.assign(new (require('cc').AnimationClip)(), { _uuid: 'new', name: 'Copy' });
         service.onAssetDeleted('other');
-        expect(service._session.missingClipSource).toBeUndefined();
+        expect((await service.queryState()).missingClipSource).toBeUndefined();
         service.onAssetDeleted('old');
         mockAnimationRequest.mockResolvedValueOnce(null);
         await expect(service.save()).rejects.toThrow('asset not found');
@@ -235,7 +235,7 @@ describe('AnimationService enter', () => {
         mockAnimationRequest.mockRejectedValueOnce(new Error('occupied'));
         await expect(service.save({ recoverTo })).rejects.toThrow('occupied');
         expect(component.defaultClip).toBe(source);
-        expect(service._session.missingClipSource).toBe(true);
+        expect((await service.queryState()).missingClipSource).toBe(true);
         mockAnimationRequest.mockResolvedValueOnce({ uuid: 'new' });
         assetManager.assets.get.mockReturnValue(recovered);
         (EditorExtends.serialize as jest.Mock).mockReturnValueOnce('edited clip');
@@ -245,7 +245,8 @@ describe('AnimationService enter', () => {
         }]);
         expect(component.clips).toEqual([recovered, other]);
         expect(component.defaultClip).toBe(recovered);
-        expect(service._session).toMatchObject({ clipUuid: 'new', missingClipSource: false });
+        expect((await service.queryState()).clipUuid).toBe('new');
+        expect((await service.queryState()).missingClipSource).toBeFalsy();
         expect(service._animationStates.get('new').clip).not.toBe(recovered);
         expect(service._animationStates.get('new').clip.name).toBe('Copy');
         expect(mockService.Undo.endRecording).toHaveBeenCalledWith('rebind');
@@ -316,13 +317,13 @@ describe('AnimationService enter', () => {
         if (mode === 'refresh') {
             await service._refreshCurrentClipAsset('old');
             expect(await service.queryState()).toMatchObject({ dirty: true });
-            expect(service._session.missingClipSource).toBeFalsy();
+            expect((await service.queryState()).missingClipSource).toBeFalsy();
         }
         await expect(service.save()).resolves.toBe(true);
         expect(mockAnimationRequest).toHaveBeenCalledTimes(1);
         expect(mockAnimationRequest).toHaveBeenCalledWith('assetManager', 'queryAssetInfo', ['old']);
         expect(saveAnimationServiceClipMock).toHaveBeenCalledWith(expect.objectContaining({ clip }));
-        expect(service._session.missingClipSource).toBeFalsy();
+        expect((await service.queryState()).missingClipSource).toBeFalsy();
         await service.exit({ save: false });
     });
 
@@ -333,7 +334,7 @@ describe('AnimationService enter', () => {
         const refresh = service._refreshCurrentClipAsset('old');
         service.onAssetDeleted('old');
         await refresh;
-        expect(service._session.missingClipSource).toBe(true);
+        expect((await service.queryState()).missingClipSource).toBe(true);
         await service.exit({ save: false });
     });
 
@@ -404,7 +405,7 @@ describe('AnimationService enter', () => {
         const { service } = createRecoverySession();
         saveAnimationServiceClipMock.mockRejectedValueOnce(new Error('read only'));
         await expect(service.save()).rejects.toThrow('read only');
-        expect(service._session.missingClipSource).toBeUndefined();
+        expect((await service.queryState()).missingClipSource).toBeUndefined();
         await expect(service.save({ recoverTo: '/assets/Foo.anim' })).rejects.toThrow('Only a missing');
     });
 
@@ -414,9 +415,39 @@ describe('AnimationService enter', () => {
         service._isAnimationSessionDirty.mockReturnValue(false);
         service.onAssetDeleted('old');
         service._session.clipUuid = 'model@walk';
+        service._animationStates.create('model@walk', new (require('cc').AnimationClip)());
         service._isAnimationSessionDirty.mockReturnValue(true);
         service.onAssetDeleted('model@walk');
         expect(service.exit).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps unsaved inactive edits on reimport and ignores an obsolete restoration', async () => {
+        const { service, clip, source } = createRecoverySession();
+        await service.changeEditClip({ clipUuid: 'other' });
+        source.speed = 9;
+        await service._refreshCurrentClipAsset('old');
+        expect(service._animationStates.get('old').clip).toBe(clip);
+        service._broadcastStateChanged.mockClear();
+        service.onAssetDeleted('old');
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'old' });
+        const refresh = service._refreshCurrentClipAsset('old');
+        service.onAssetDeleted('old');
+        await refresh;
+        expect(service._broadcastStateChanged).not.toHaveBeenCalled();
+        await service.changeEditClip({ clipUuid: 'old' });
+        expect(await service.queryState()).toMatchObject({ clipUuid: 'old', dirty: true, missingClipSource: true });
+        expect(service._animationStates.get('old').clip.speed).toBe(3);
+    });
+
+    it('removes a clean inactive clip without exiting or touching the active clip', async () => {
+        const { service } = createRecoverySession();
+        service._isAnimationSessionDirty.mockReturnValue(false);
+        await service.changeEditClip({ clipUuid: 'other' });
+        const active = service._animationStates.get('other');
+        service.onAssetDeleted('old');
+        expect(service._animationStates.get('old')).toBeUndefined();
+        expect(service._animationStates.get('other')).toBe(active);
+        expect(await service.queryState()).toMatchObject({ active: true, clipUuid: 'other', dirty: false });
     });
 
     it('saving a clip copy preserves the source session dirty state', async () => {

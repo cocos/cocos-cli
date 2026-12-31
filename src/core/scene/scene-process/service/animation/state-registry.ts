@@ -3,17 +3,39 @@ import {
     AnimationState,
     Node,
 } from 'cc';
+import type { IUndoCheckpoint } from '../../../common';
 import { ensureClipEvents } from './utils';
+
+interface ClipEntry {
+    clip: AnimationClip;
+    state?: AnimationState;
+    undoBaseline?: IUndoCheckpoint;
+    missingClipSource?: boolean;
+    sourceRevision: number;
+    saving?: boolean;
+}
 
 export class AnimationStateRegistry {
     // Keep the working clip across evaluator rebuilds, including intermediate
     // frame queries in a batch of operations. Never reload it from a component.
-    private readonly _entries = new Map<string, { clip: AnimationClip; state?: AnimationState }>();
+    private readonly _entries = new Map<string, ClipEntry>();
 
     constructor(private readonly _getRootNode: () => Node) {}
 
     get(uuid: string): AnimationState | undefined {
         return this._entries.get(uuid)?.state;
+    }
+
+    getEntry(uuid: string): ClipEntry | undefined {
+        return this._entries.get(uuid);
+    }
+
+    *missingClips() {
+        for (const [uuid, entry] of this._entries) {
+            if (entry.missingClipSource) {
+                yield { uuid, name: entry.clip.name };
+            }
+        }
     }
 
     getOrCreate(uuid: string): AnimationState {
@@ -24,12 +46,17 @@ export class AnimationStateRegistry {
         return entry.state ?? this.create(uuid, entry.clip);
     }
 
-    create(uuid: string, clip: AnimationClip): AnimationState {
+    create(uuid: string, clip: AnimationClip, undoBaseline?: IUndoCheckpoint): AnimationState {
         this.reset(uuid);
         ensureClipEvents(clip);
         const state = new AnimationState(clip);
         state.initialize(this._getRootNode());
-        this._entries.set(uuid, { clip, state });
+        const entry = this._entries.get(uuid);
+        if (entry?.clip === clip) {
+            entry.state = state;
+        } else {
+            this._entries.set(uuid, { clip, state, undoBaseline, sourceRevision: 0 });
+        }
         return state;
     }
 

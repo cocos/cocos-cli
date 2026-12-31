@@ -19,7 +19,4 @@ export interface IAnimationSession {
     sampledRootState: IAnimationSampledNodeState | null;
     undoBaseline: IUndoCheckpoint;
     globalDirtyAtEnter: boolean;
-    missingClipSource?: boolean;
-    sourceRevision?: number;
-    saving?: boolean;
 }
