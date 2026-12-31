@@ -354,3 +354,15 @@ test('SDK selects a remote CDN by partner and environment', () => {
     assert.deepEqual(sdkPlatformSource({ COCOS_NPM_URL: url }), { partner: 'npm', environment: 'prod', downloadBase: url });
     assert.throws(() => sdkPlatformSource({ ...env, COCOS_SDK_PLATFORM_PARTNER: '../invalid' }));
 });
+
+test('standard CDN paths resolve a single placeholder without mixing SDK and CLI channels', () => {
+    const base = 'https://cdn.example.test/npm/v1/';
+    const byPartner = { COCOS_NPM_URL: base + '{partner}/fat/' };
+    assert.deepEqual(sdkPlatformSource(byPartner, 'electron'),
+        { partner: 'pink', environment: 'fat', downloadBase: base + 'pink/fat/' });
+    const byEnvironment = { COCOS_NPM_URL: base + 'pink/{environment}', COCOS_NPM_COMPONENTS_ENVIRONMENT: 'dev' };
+    assert.deepEqual(sdkPlatformSource(byEnvironment, 'nodejs'),
+        { partner: 'npm', environment: 'dev', downloadBase: base + 'npm/dev/' });
+    assert.deepEqual(sdkPlatformSource({ COCOS_NPM_URL: base + 'opengame/{environment}/' }),
+        { partner: 'opengame', environment: 'prod', downloadBase: base + 'opengame/prod/' });
+});

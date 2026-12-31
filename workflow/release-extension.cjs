@@ -54,11 +54,14 @@ function usesPlatformReleaseLock() {
 // The SDK ships one platform variant. Legacy CDN roots pointed at the embedded cocos-cli folder.
 function sdkPlatformSource(env = process.env, releaseType) {
     const url = env.COCOS_NPM_URL?.trim();
-    const standard = /\/npm\/v1\/([^/]+)(?:\/(dev|fat|prod))?\/?$/;
+    const standard = /\/npm\/v1\/([^/]+)(?:\/(dev|fat|prod|\{environment\}))?\/?$/;
     const match = url?.match(standard);
+    // Only literal path segments supply defaults. A placeholder still identifies a standard two-segment path.
+    const urlPartner = match?.[2] && match[1] !== '{partner}' ? match[1] : undefined;
+    const urlEnvironment = match?.[2] === '{environment}' ? undefined : match?.[2];
     const partner = releaseType === 'nodejs' ? npmComponentsDefaults.partner
-        : env.COCOS_SDK_PLATFORM_PARTNER?.trim() || (match?.[2] && match[1]) || 'pink';
-    const environment = env.COCOS_NPM_COMPONENTS_ENVIRONMENT?.trim() || match?.[2] || npmComponentsDefaults.environment;
+        : env.COCOS_SDK_PLATFORM_PARTNER?.trim() || urlPartner || 'pink';
+    const environment = env.COCOS_NPM_COMPONENTS_ENVIRONMENT?.trim() || urlEnvironment || npmComponentsDefaults.environment;
     if (!partnerName.test(partner) || !['dev', 'fat', 'prod'].includes(environment)) {
         throw new Error('Invalid SDK platform partner or environment');
     }
