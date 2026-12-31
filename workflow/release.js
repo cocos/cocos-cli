@@ -362,6 +362,11 @@ async function installDeps() {
         await withTemporaryCcDeclaration(context.rootDir, () => runCommand(process.execPath, [
             path.join(__dirname, 'setup-dev.js'), '--skip-engine', '--engine-path', context.engine.snapshot,
         ], { cwd: context.rootDir, env, shell: false }));
+        if (context.partsSource) {
+            await runCommand(process.execPath, [
+                path.join(__dirname, 'build-component-manifest.js'), '--engine-path', context.partsSource,
+            ], { cwd: context.rootDir, shell: false });
+        }
     } else {
         await runCommand('npm', ['run', 'install:engine'], { cwd: context.rootDir });
         await runCommand('npm', ['run', 'setup:dev', '--', '--force'], { cwd: context.rootDir, env });

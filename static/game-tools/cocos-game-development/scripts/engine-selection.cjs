@@ -2,7 +2,7 @@
 
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { accessSync, closeSync, constants, openSync, readFileSync, readSync, realpathSync, statSync } = require('node:fs');
+const { accessSync, closeSync, constants, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } = require('node:fs');
 const { homedir } = require('node:os');
 const path = require('node:path');
 
@@ -176,6 +176,34 @@ function mergeSection(previous, next) {
     return merged;
 }
 
+function nonDirectoryAncestor(project, relativePath) {
+    const parts = relativePath.split('/').slice(0, -1);
+    let current = project;
+    for (const part of parts) {
+        current = path.join(current, part);
+        try {
+            if (!statSync(current).isDirectory()) return current;
+        } catch (error) {
+            if (error?.code === 'ENOENT') {
+                // Distinguish a dangling symlink from a genuinely absent directory.
+                try {
+                    lstatSync(current);
+                    return current;
+                } catch {
+                    return null;
+                }
+            }
+            return current;
+        }
+    }
+    return null;
+}
+
+function isDanglingSymlink(file) {
+    try { return lstatSync(file).isSymbolicLink(); }
+    catch { return false; }
+}
+
 function projectConfigSection(project, section, { local = false, onSection } = {}) {
     let value = {};
     let mtimeMs;
@@ -183,8 +211,18 @@ function projectConfigSection(project, section, { local = false, onSection } = {
     if (local) sources.push('profiles/cocos.config.json');
     for (const name of sources) {
         const file = path.join(project, name);
-        const info = statIfPresent(file);
-        if (!info) continue;
+        let info;
+        try { info = statSync(file); }
+        catch (error) {
+            if (error?.code === 'ENOENT') {
+                const blocked = nonDirectoryAncestor(project, name);
+                if (!blocked) continue;
+                const notDir = new Error(`ENOTDIR: not a directory, stat '${file}' (${blocked})`);
+                notDir.code = 'ENOTDIR';
+                throw notDir;
+            }
+            throw error;
+        }
         const config = readJson(file);
         if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`项目配置需要 JSON 对象：${file}`);
         if (Object.hasOwn(config, section)) {
@@ -200,6 +238,44 @@ function projectConfigSection(project, section, { local = false, onSection } = {
 
 function projectEngineConfig(project) {
     return projectConfigSection(project, 'engineSdk').value;
+}
+
+// Mirror core/tscene/format-registry. The legacy root config is pending migration.
+function projectSceneFormat(project, { strict = false } = {}) {
+    let resolved;
+    for (const name of ['settings/cocos.config.json', 'settings/v2/packages/project.json']) {
+        let config;
+        const file = path.join(project, name);
+        try { config = readJson(file); }
+        catch (error) {
+            if (strict) {
+                if (error?.code !== 'ENOENT') throw new Error(`无法读取场景格式配置 ${file}：${error.message}`, { cause: error });
+                const blocked = nonDirectoryAncestor(project, name);
+                if (blocked) throw new Error(`无法读取场景格式配置 ${file}：父路径不可用或不是目录（${blocked}）`, { cause: error });
+                if (isDanglingSymlink(file)) throw new Error(`无法读取场景格式配置 ${file}：符号链接目标不存在`, { cause: error });
+            }
+            continue;
+        }
+        if (!config || typeof config !== 'object' || Array.isArray(config)) {
+            if (strict) throw new Error(`无效的场景格式配置 ${file}：配置文件根节点需要 JSON 对象。`);
+            continue;
+        }
+        const candidates = [];
+        if (Object.hasOwn(config, 'sceneFormat')) candidates.push(['sceneFormat', config.sceneFormat]);
+        if (config.project && typeof config.project === 'object' && !Array.isArray(config.project)
+            && Object.hasOwn(config.project, 'sceneFormat')) {
+            candidates.push(['project.sceneFormat', config.project.sceneFormat]);
+        }
+        for (const [field, mode] of candidates) {
+            if (mode === 'text' || mode === 'json') {
+                if (!strict) return mode;
+                resolved ??= mode;
+            } else if (strict) {
+                throw new Error(`无效的场景格式配置 ${file}：${field}=${JSON.stringify(mode)}（仅支持 "json" 或 "text"）。`);
+            }
+        }
+    }
+    return resolved ?? 'json';
 }
 
 function engineOverrideFor(sdk, explicit, saved) {
@@ -310,6 +386,7 @@ function matchesPlaytestEngine(result, resolved) {
 
 module.exports = {
     engineOverrideFor, matchesPlaytestEngine, playtestBinding, resolvePlaytestEngine,
-    environmentCliSdk, findCli, mergeSection, missing, projectConfigSection, projectEngineConfig, readJson, readToolProfile, realPath, resolveExecutable,
+    environmentCliSdk, findCli, mergeSection, missing, projectConfigSection, projectEngineConfig, projectSceneFormat,
+    readJson, readToolProfile, realPath, resolveExecutable,
     sameSdk, sdkComponentManagerPath, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
 };

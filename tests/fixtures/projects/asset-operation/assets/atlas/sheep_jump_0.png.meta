@@ -36,8 +36,8 @@
   },
   "userData": {
     "type": "texture",
-    "redirect": "136b8d3a-f230-49aa-8c8e-105d1a789657@6c48a",
     "hasAlpha": true,
-    "fixAlphaTransparencyArtifacts": false
+    "fixAlphaTransparencyArtifacts": false,
+    "redirect": "136b8d3a-f230-49aa-8c8e-105d1a789657@6c48a"
   }
 }

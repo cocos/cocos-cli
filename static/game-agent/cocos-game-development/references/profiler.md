@@ -33,4 +33,4 @@ Profiler 提供本地 **stdio MCP**。使用 Node.js 22+ 执行已安装插件�
 2. `profiler_query_frames` 传 `{"captureId":"<采集 ID>","limit":20}` 分页查帧。对目标 `frameId` 调 `profiler_query_cpu`，需要渲染细节时查 `profiler_query_draw_calls`。只有当时抓取到的 Draw 才能用 `profiler_get_draw_call` 取得详情。记录数据缺失、丢弃和时间覆盖范围。
 3. 交付时附录制文件或其可复查位置、buildId、帧号、触发动作及前后值。将源码映射到文件/行、对象归属到哪个批次、修复后普通包的实际表现分别写清楚。
 
-随包手册位于插件根目录的 `USER-GUIDE.md`、`PLATFORMS.md`。核对手头版本实现时，从 `extension/build-hooks.js` 查诊断构建入口，从 `runtime/draw-capture.js`、`runtime/webgpu-draw.js`、`runtime/webgpu-memory.js` 查本包的图形探针，从 `lib/mcp.cjs` 查查询字段。运行时显隐、材质等临时修改如需交付给游戏，再用场景服务保存并重开核对。
+随包手册位于插件根目录的 `USER-GUIDE.md`、`PLATFORMS.md`。核对手头版本实现时，从 `extension/build-hooks.js` 查诊断构建入口，从 `runtime/draw-capture.js`、`runtime/webgpu-draw.js`、`runtime/webgpu-memory.js` 查本包的图形探针，从 `lib/mcp.cjs` 查查询字段。运行时显隐、材质等临时修改如需交付给游戏，按当前工程场景格式保存并回读变更。

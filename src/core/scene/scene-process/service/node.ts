@@ -1,5 +1,6 @@
 import get from 'lodash/get';
 import { PropertyPreviewStore, PropertyPreviewError } from './core/property-preview';
+import { canvasRevision } from './core/canvas-revision';
 import type { IPropertyPreviewTarget, IPreviewSetPropertyOptions, IPropertyPreviewResult } from '../../common/node';
 import type { IProperty } from '../../@types/public';
 import { SnapshotCommand } from './undo/commands/snapshot-command';
@@ -1385,7 +1386,12 @@ export class NodeService extends BaseService<INodeEvents> implements INodeServic
         const node = NodeMgr.getNodeByPath(options.nodePath);
         if (!node) return false;
         this._propertyPreviews.assertAvailable(node.uuid, options.path);
-        return nodeMgr.previewSetNodeProperty(node.uuid, options.path, options.dump);
+        canvasRevision.bump();
+        try {
+            return await nodeMgr.previewSetNodeProperty(node.uuid, options.path, options.dump);
+        } finally {
+            canvasRevision.bump();
+        }
     }
 
     public cancelPreviewSetProperty(options: IPropertyPreviewTarget): Promise<IPropertyPreviewResult>;
@@ -1398,7 +1404,12 @@ export class NodeService extends BaseService<INodeEvents> implements INodeServic
         const node = NodeMgr.getNodeByPath(options.nodePath);
         if (!node) return false;
         this._propertyPreviews.assertAvailable(node.uuid, options.path);
-        return nodeMgr.cancelPreviewSetNodeProperty(node.uuid, options.path);
+        canvasRevision.bump();
+        try {
+            return await nodeMgr.cancelPreviewSetNodeProperty(node.uuid, options.path);
+        } finally {
+            canvasRevision.bump();
+        }
     }
 
     public async commitPreviewSetProperty(options: IPropertyPreviewTarget): Promise<IPropertyPreviewResult> {
@@ -1608,29 +1619,36 @@ export class NodeService extends BaseService<INodeEvents> implements INodeServic
     }
 
     public async setNodeAndChildrenLayer(options: ISetPropertyOptions): Promise<void> {
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
         const node = NodeMgr.getNodeByPath(options.nodePath);
         if (!node) {
             return;
         }
-        const nodes = this._undo.collectNodeTree(node);
-        if (
-            options.record === false ||
-            Service.Undo?.isApplying?.() ||
-            this._undo.hasActiveRecordingForNodes(nodes)
-        ) {
-            return await nodeMgr.setNodeAndChildrenLayer(node.uuid, options.dump);
-        }
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const nodes = this._undo.collectNodeTree(node);
+            if (
+                options.record === false ||
+                Service.Undo?.isApplying?.() ||
+                this._undo.hasActiveRecordingForNodes(nodes)
+            ) {
+                return await nodeMgr.setNodeAndChildrenLayer(node.uuid, options.dump);
+            }
 
-        const before = this._undo.captureNodeSnapshots(nodes);
-        await nodeMgr.setNodeAndChildrenLayer(node.uuid, options.dump);
-        const afterNodes = this._undo.findSnapshotNodes(before);
-        const after = this._undo.captureNodeSnapshots(afterNodes);
-        this._undo.pushNodeSnapshotCommand(
-            'node:set-node-and-children-layer',
-            'Set Node And Children Layer',
-            before,
-            after,
-        );
+            const before = this._undo.captureNodeSnapshots(nodes);
+            await nodeMgr.setNodeAndChildrenLayer(node.uuid, options.dump);
+            const afterNodes = this._undo.findSnapshotNodes(before);
+            const after = this._undo.captureNodeSnapshots(afterNodes);
+            this._undo.pushNodeSnapshotCommand(
+                'node:set-node-and-children-layer',
+                'Set Node And Children Layer',
+                before,
+                after,
+            );
+        } finally {
+            endWrite();
+        }
     }
 
     public getPathByUuid(uuid: string): string {

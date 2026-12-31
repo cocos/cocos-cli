@@ -107,9 +107,17 @@ cocos start-mcp-server --project <project-path> [options]
 - `-p, --port <number>` - Port of the MCP server. Default: `9527`
 - `--scene-session-file <path>` - Write the connection details of the shared scene session to this file, for a separate editor process
 - `--scene-session-origin <origin>` - Allow an editor WebView with this origin to connect to the shared scene session
+- `--scene-worker <auto|eager|lazy>` - When the scene worker process runs (default: `auto`; env: `COCOS_SCENE_WORKER`)
+  - `auto` - start it on demand for a text-format project (`sceneFormat: "text"`) that is not shared with an editor; start it with the server otherwise
+  - `eager` - always start it with the server and keep it running
+  - `lazy` - always start it on the first call that needs it, and stop it when idle
+- `--scene-idle-ms <ms>` - Idle time before an on-demand scene worker is stopped; `0` never stops it (default: 180000; maximum: 2147483647; env: `COCOS_SCENE_IDLE_MS`)
+
+An on-demand worker is only stopped when nothing would be lost: no unsaved changes, no undo history, nothing running in the editor and no attached editor client. The scene that was open is reopened by the next call that needs it. Set `COCOS_SCENE_WORKER_EVENT_LOG=<file>` to record every worker fork and exit.
 
 ```bash
 cocos start-mcp-server --project /path/to/project --port 9527
+cocos start-mcp-server --project /path/to/project --scene-worker eager
 ```
 
 ### `cocos doctor`

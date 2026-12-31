@@ -107,9 +107,17 @@ cocos start-mcp-server --project <project-path> [options]
 - `-p, --port <number>` - MCP 服务的端口，默认 `9527`
 - `--scene-session-file <path>` - 把共享场景会话的连接信息写到这个文件，给单独的编辑器进程使用
 - `--scene-session-origin <origin>` - 允许这个来源的编辑器 WebView 连接共享场景会话
+- `--scene-worker <auto|eager|lazy>` - 场景 Worker 进程的启动方式 (默认: `auto`；环境变量: `COCOS_SCENE_WORKER`)
+  - `auto` - 文本格式项目 (`sceneFormat: "text"`) 且未与编辑器共享场景时按需启动，其余情况随服务器启动
+  - `eager` - 始终随服务器启动并保持运行
+  - `lazy` - 始终在第一次需要场景的调用时启动，空闲后停止
+- `--scene-idle-ms <ms>` - 按需启动的场景 Worker 空闲多久后停止；`0` 表示不停止 (默认: 180000；最大: 2147483647；环境变量: `COCOS_SCENE_IDLE_MS`)
+
+按需启动的 Worker 只在不会丢失任何内容时停止：没有未保存修改、没有撤销历史、编辑器内没有正在进行的操作，也没有已连接的编辑器客户端。停止前打开的场景会在下一次需要它的调用时重新打开。设置 `COCOS_SCENE_WORKER_EVENT_LOG=<文件>` 可记录每次 Worker 启动与退出。
 
 ```bash
 cocos start-mcp-server --project /path/to/project --port 9527
+cocos start-mcp-server --project /path/to/project --scene-worker eager
 ```
 
 ### `cocos doctor`

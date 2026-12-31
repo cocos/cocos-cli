@@ -7,13 +7,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
-const { matchesPlaytestEngine, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
+const { matchesPlaytestEngine, mergeSection, projectSceneFormat, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
 const { buildPlatform, projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
 const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
 const { locateBrowser } = require('./portable-tools.cjs');
-const { assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
+const { assertUnlinked, fileInfo, openState, playtestGuide, sha, sourceFingerprint } = require('./web-source.cjs');
 
 const CODE = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 const GUIDE = '.cocos-agent/web-playtest.md';
@@ -293,16 +293,82 @@ function replayTimeout(minimumMs, remainingMs) {
     return Math.min(available, Math.max(110000, 45000 + 2 * minimumMs));
 }
 
+function unmigratedRootSceneFormat(root, activeFormat) {
+    const rootFile = path.join(root, 'cocos.config.json');
+    const isPlain = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+    let rootConfig;
+    try {
+        rootConfig = JSON.parse(fs.readFileSync(rootFile, 'utf8').replace(/^\uFEFF/, ''));
+    } catch (error) {
+        if (error?.code === 'ENOENT') return null;
+        return 'corrupt';
+    }
+    if (!isPlain(rootConfig)) return 'corrupt';
+    const hasRootFormat = Object.hasOwn(rootConfig, 'sceneFormat')
+        || (isPlain(rootConfig.project) && Object.hasOwn(rootConfig.project, 'sceneFormat'));
+    if (!hasRootFormat) return null;
+    let settingsConfig = {};
+    const settingsFile = path.join(root, 'settings/cocos.config.json');
+    try {
+        const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''));
+        if (!isPlain(parsed)) return 'corrupt';
+        settingsConfig = parsed;
+    } catch (error) {
+        if (error?.code !== 'ENOENT') return 'corrupt';
+    }
+    const merged = mergeSection(rootConfig, settingsConfig);
+    const mergedCandidates = [];
+    if (Object.hasOwn(merged, 'sceneFormat')) mergedCandidates.push(merged.sceneFormat);
+    if (isPlain(merged.project) && Object.hasOwn(merged.project, 'sceneFormat')) {
+        mergedCandidates.push(merged.project.sceneFormat);
+    }
+    if (!mergedCandidates.length) return null;
+    for (const candidate of mergedCandidates) {
+        if (candidate !== 'text' && candidate !== 'json') return 'corrupt';
+    }
+    const effective = mergedCandidates[0];
+    return effective === activeFormat ? null : effective;
+}
+
+// Check both sides of the host queue before selecting or preparing an SDK.
+function readPlan({ root, planPath }) {
+    const invalid = message => ({ error: receipt('UNVERIFIED', 'plan', message) });
+    let format;
+    try {
+        format = projectSceneFormat(root, { strict: true });
+    } catch (error) {
+        return invalid(error.message);
+    }
+    const legacyFormat = unmigratedRootSceneFormat(root, format);
+    if (legacyFormat) {
+        return invalid(legacyFormat === 'corrupt'
+            ? '检测到根目录 cocos.config.json 含无效或无法解析的 sceneFormat 配置。请先修复或迁移到 settings/cocos.config.json 后再运行试玩。'
+            : `检测到根目录 cocos.config.json 含未迁移的 sceneFormat=${legacyFormat}（与当前 settings 配置 ${format} 不一致）。请先将根目录 cocos.config.json 迁移到 settings/cocos.config.json 后再运行试玩。`);
+    }
+    const info = fs.statSync(planPath, { throwIfNoEntry: false });
+    if (!info?.isFile()) return {};
+    if (info.size > 128000) return invalid('验收方案超过 128 KB');
+    const planBytes = fs.readFileSync(planPath);
+    let plan;
+    try { plan = JSON.parse(planBytes.toString('utf8')); }
+    catch { return invalid(`请核对 ${path.relative(root, planPath)} 的 JSON 格式。`); }
+    const extension = format === 'text' ? '.tscene' : '.scene';
+    const matches = name => typeof name === 'string' && path.extname(name).toLowerCase() === extension;
+    if (!matches(plan?.scene) || (plan.extraScenes !== undefined &&
+        (!Array.isArray(plan.extraScenes) || !plan.extraScenes.every(matches)))) {
+        return invalid(`sceneFormat=${format}，scene 和 extraScenes 必须使用 ${extension} 场景路径。`);
+    }
+    return { plan, planBytes };
+}
+
 async function run(context, signal) {
     const deadline = context.deadline ?? performance.now() + requestTimeoutMs;
     const { root, planPath, artifacts, clientFile } = context;
-    const info = fs.statSync(planPath, { throwIfNoEntry: false });
-    if (!info?.isFile()) {
-        return receipt('UNVERIFIED', 'plan', `请根据用户原需求编写 ${path.relative(root, planPath)}，逐项核对玩家输入和可观察变化。格式见 ${GUIDE}。`);
+    const { plan, planBytes, error } = readPlan(context);
+    if (error) return error;
+    if (!plan) {
+        return receipt('UNVERIFIED', 'plan', `请根据用户原需求编写 ${path.relative(root, planPath)}，逐项核对玩家输入和可观察变化。${playtestGuide(root).note}`);
     }
-    if (info.size > 128000) throw new Error('验收方案超过 128 KB');
-    const planBytes = fs.readFileSync(planPath);
-    const plan = JSON.parse(planBytes.toString('utf8'));
     const planDigest = sha(planBytes);
     let resolved;
     try { resolved = resolvePlaytestEngine(root, context, { prepare: context.prepareEngine }); }
@@ -325,7 +391,13 @@ async function run(context, signal) {
         fs.writeFileSync(localPlan, planBytes);
         const validation = await capture(node, [runner, localPlan], { timeout: 15000, deadline, signal });
         if (validation.code !== 0) {
-            return receipt('UNVERIFIED', 'plan', `请核对 ${path.relative(root, planPath)} 和 ${GUIDE}。${validation.stderr.trim().slice(0, 500)}`);
+            const guideInfo = playtestGuide(root);
+            const hint = guideInfo.guide
+                ? (guideInfo.conflicting
+                    ? `和 ${guideInfo.guide}（sceneFormat=${guideInfo.format}，需使用 ${guideInfo.extension}）`
+                    : `和 ${guideInfo.guide}`)
+                : `（${guideInfo.note}）`;
+            return receipt('UNVERIFIED', 'plan', `请核对 ${path.relative(root, planPath)} ${hint}。${validation.stderr.trim().slice(0, 500)}`);
         }
         const minimumMs = Number(validation.stdout) || 0;
         if (!replayTimeout(minimumMs, deadline - performance.now())) return receipt('UNVERIFIED', 'plan', splitPlan);
@@ -605,7 +677,9 @@ async function requestOrRun(context) {
         // Check the effective SDK as well as the option. The two processes can
         // see different profiles, COCOS_ENGINE_ROOT values or CLI installations.
         const deadline = performance.now() + requestTimeoutMs;
-        const selected = fileInfo(context.planPath)
+        const { plan, error } = readPlan(context);
+        if (error) return error;
+        const selected = plan
             ? resolvePlaytestEngine(context.root, context, { prepare: context.prepareEngine }) : undefined;
         request = (selected?.engineKey ?? '') + ':' + randomUUID();
         db.prepare('INSERT INTO requests VALUES (?,?,?,NULL)').run(request, owner.owner, now());
@@ -659,4 +733,4 @@ async function main(args, options) {
     process.exitCode = result.exit_code;
 }
 
-module.exports = { main, buildDiagnostic, copyProject, effectImportError, prepareWebBuild, pruneRuns, receipt, replayTimeout };
+module.exports = { main, buildDiagnostic, copyProject, effectImportError, prepareWebBuild, pruneRuns, readPlan, receipt, replayTimeout, unmigratedRootSceneFormat };

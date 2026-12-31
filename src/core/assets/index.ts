@@ -4,6 +4,7 @@
 import { newConsole } from '../base/console';
 import assetDBManager from './manager/asset-db';
 import assetManager from './manager/asset';
+import { resetAssetImportPlans } from './manager/asset-copy';
 import assetConfig from './asset-config';
 import { getRawInstanceFromImportFile } from './utils';
 import { registerEngineAssetSource } from '../engine/asset-source';
@@ -58,6 +59,7 @@ export function initAssetDB(options?: AssetInitializationOptions): Promise<void>
 
 async function initialize(options?: AssetInitializationOptions): Promise<void> {
     assetManager.resetMovePreflights();
+    resetAssetImportPlans();
     // @ts-ignore HACK 目前引擎有在一些资源序列化会调用的接口里使用这个变量，没有合理的传参之前需要临时设置兼容
     globalThis.Build = true;
     const { scriptConfig } = await import('../scripting/shared/query-shared-settings');
@@ -141,8 +143,29 @@ async function startRegisteredAssets(): Promise<void> {
 export async function stopAssetDB() {
     assertAssetOperationAllowed('stop');
     assetManager.resetMovePreflights();
+    resetAssetImportPlans();
     await assetDBManager.stop();
 }
 
 export { default as assetManager } from './manager/asset';
 export { default as assetDBManager } from './manager/asset-db';
+
+/** @internal Direct host imports only. */
+export {
+    planAssetImportRemap,
+    applyAssetImportRemap,
+    resetAssetImportPlans,
+    type AssetImportPlanResult,
+    type AssetImportPlanSnapshot,
+    type AssetImportSelection,
+    type AssetImportRemapOptions,
+    type AssetImportConflictCode,
+    type AssetImportConflict,
+    type AssetImportPlannedFile,
+    type AssetImportExternalRef,
+    type AssetImportApplyOptions,
+    type AssetImportRefreshFailure,
+    type AssetImportApplyResult,
+    type AssetImportRemapPlan,
+    type AssetImportPreflight,
+} from './manager/asset-copy';

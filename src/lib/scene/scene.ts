@@ -1,4 +1,4 @@
-import { init as sceneInit, Scene } from '../../core/scene';
+import { init as sceneInit } from '../../core/scene';
 import { GlobalPaths } from '../../global';
 import { Rpc } from '../../core/scene/main-process/rpc';
 import type {
@@ -22,7 +22,7 @@ export type { SceneSessionServerOptions, SceneSessionServer } from '../../core/s
 
 /** Call after startupWorker/CocosAPI.startup. The descriptor can be passed to another process over IDE IPC. */
 export async function startSessionServer(options: import('../../core/scene/session/server').SceneSessionServerOptions) {
-    if (!Rpc.isConnect()) throw new Error('Start the authoritative scene worker before starting a shared scene session');
+    if (!Rpc.isConnect() && !Rpc.canStartWorker()) throw new Error('Start the authoritative scene worker before starting a shared scene session');
     const { ensureOwnedSceneSession } = await import('../../core/scene/session/owned-session');
     const server = await ensureOwnedSceneSession(options);
     const { currentProjectOwnership } = await import('../../core/project-backend/ownership');
@@ -46,8 +46,15 @@ export async function init(): Promise<void> {
 export async function startupWorker(projectPath: string): Promise<void> {
     const { ensureProjectOwnership } = await import('../../core/project-backend/ownership');
     await ensureProjectOwnership(projectPath);
-    const { sceneWorker } = await import('../../core/scene/main-process/scene-worker');
-    if (!await sceneWorker.start(GlobalPaths.enginePath, projectPath)) throw new Error('Scene worker startup failed');
+    Rpc.startHost();
+    const { ensureSceneWorkerLifecycle } = await import('../../core/scene/main-process/lifecycle');
+    // An explicit start asks for an always-on worker. A worker already started on demand is kept and promoted.
+    const lifecycle = ensureSceneWorkerLifecycle({ enginePath: GlobalPaths.enginePath, projectPath, requested: 'eager', mode: 'eager', idleMs: 0 });
+    try {
+        await lifecycle.launch();
+    } catch (error) {
+        throw new Error('Scene worker startup failed', { cause: error });
+    }
 }
 
 /** Installs a Scene command provider and returns an ownership-bound registration. */

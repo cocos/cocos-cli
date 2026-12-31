@@ -1,5 +1,17 @@
 # Light Probe 与 Lightmap 烘焙
 
+
+## 文本场景工程
+
+`sceneFormat` 为 `text` 时，scene-bake-lightmap、scene-bake-light-probes 等 LightFX 工具通过必填的 `scenePath`（例如 `db://assets/Main.tscene`）指定场景文件，不需要也不提供 `scene-open` / `scene-close`。工具自行读取最新文件、加载、执行、写回并关闭：
+
+- 只写回本次改动的字段，注释、键顺序和显式默认值保持原样；`sourceChange` 列出改动的字段。
+- 执行期间文件被修改时不写入，返回 `SAVE_CONFLICT`，重新调用即可。
+- 编辑器中该场景有未保存的修改，或打开的是其他场景时，返回 `SCENE_IN_USE`，不会替用户保存或切换。
+- 烘焙运行时，其他场景工具返回 `SCENE_TOOL_BUSY`。
+
+JSON 工程的参数和行为不变，仍作用于当前打开的场景，传入 `scenePath` 会被拒绝。
+
 ## 功能概览
 
 Cocos CLI 通过 Creator 随附的 LightFX 工具提供离线光照烘焙能力：

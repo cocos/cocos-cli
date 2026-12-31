@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { SchemaAssetDbUrl } from '../base/schema-asset-db-url';
 
 const FILE_EXTENSIONS = ['js', 'ts', 'jsx', 'tsx', 'json',
-    'txt', 'md', 'xml', 'html', 'css'] as const;
+    'txt', 'md', 'xml', 'html', 'css', 'tscene', 'tprefab'] as const;
 
 // Information for inserting content at line n of the file // 在文件第 n 行插入内容的信息
 export const SchemaInsertTextAtLineInfo = z.object({

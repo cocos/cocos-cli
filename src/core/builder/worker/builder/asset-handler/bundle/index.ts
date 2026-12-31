@@ -1,3 +1,5 @@
+import project from '../../../../../project';
+import { resolveFreshProjectFormatMode } from '../../../../../tscene/format-registry';
 import { readJSON, existsSync, copy, emptyDirSync } from 'fs-extra';
 import { dirname, join, relative } from 'path';
 
@@ -30,6 +32,7 @@ import builderConfig from '../../../../share/builder-config';
 import { IPluginScriptInfo } from '../../../../../scripting/interface';
 import assetQuery from '../../../../../assets/manager/query';
 import { BuildGlobalInfo } from '../../../../share/global';
+import { assertCompatibleBuildAsset, isCompatibleBuildAsset } from '../../../../share/scene-format';
 
 const { MAIN, START_SCENE, INTERNAL, RESOURCES } = BuiltinBundleName;
 const scriptAssetConstructors = new Map([
@@ -253,13 +256,26 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
     public async run() {
         // A Bundle nested in BuildTask shares its parent's lifecycle and error notification.
         if (this._task) { return this.runTask(); }
-        return this.withHookLifecycle(() => this.runTask());
+        if (this.options.preview) return this.withHookLifecycle(() => this.runTask());
+        const { resolveConfiguredBundleRoots, runTsceneBuildGate } = await import('../../../../tscene-gate');
+        const gate = await runTsceneBuildGate({
+            bundleOnly: true, bundleRoots: resolveConfiguredBundleRoots(this.options.bundleConfigs),
+        });
+        try {
+            return await this.withHookLifecycle(() => this.runTask());
+        } finally {
+            gate.releaseOverlay();
+        }
     }
 
     private async runTask() {
         try {
             // 独立构建 Bundle 时，不能抽取公共脚本到 src
             this.options.bundleCommonChunk = true;
+            if (!this._task) {
+                cc.assetManager?.releaseAll?.();
+                await this.cache.init();
+            }
             await this.runAllTask();
             return true;
         } finally {
@@ -502,6 +518,11 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
             });
         }
         const launchBundle = this.bundleMap[START_SCENE] || this.bundleMap[MAIN];
+        const sceneEditor = this.options.preview && (this.options as any).sceneEditor;
+        const selected = new Set(this.options.scenes?.map(scene => scene.uuid));
+        if (this.options.startScene) selected.add(this.options.startScene);
+        const projectPath = project.path;
+        const mode = projectPath && !sceneEditor ? resolveFreshProjectFormatMode(projectPath) : 'json';
         const assets = buildAssetLibrary.assets;
         for (let i = 0; i < assets.length; i++) {
             const assetInfo = assets[i];
@@ -525,7 +546,10 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
             }
 
             // 场景作为特殊资源管理: 只要包含在 bundle 内默认参与构建 > 没有指定 scenes 的情况下默认参与 > 指定 scenes 按照此名单
-            if (assetType === 'cc.SceneAsset' && (bundleWithAsset || !this.options.scenes || this.options.scenes.find(item => item.uuid === assetInfo.uuid))) {
+            const explicit = selected.has(assetInfo.uuid);
+            if (!sceneEditor && !explicit && !isCompatibleBuildAsset(mode, projectPath, assetInfo)) continue;
+            if (assetType === 'cc.SceneAsset' && (bundleWithAsset || !this.options.scenes || explicit)) {
+                if (this.options.preview && !sceneEditor && !explicit) continue;
                 // 初始场景加入到初始场景 bundle 内
                 if (launchBundle && this.options.startScene === assetInfo.uuid) {
                     launchBundle.addRootAsset(assetInfo);
@@ -661,6 +685,27 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
                     }
                 });
             });
+        }
+        // Redirects can cross bundle boundaries. Recheck actual output dependencies after deserialization,
+        // visiting selected scenes before shared dynamic roots so diagnostics keep the referring scene.
+        const projectPath = project.path;
+        const mode = projectPath ? resolveFreshProjectFormatMode(projectPath) : 'json';
+        const roots = new Set(this.bundles.filter(bundle => bundle.output).flatMap(bundle => bundle.rootAssets));
+        const selected = this.options.scenes?.map(scene => scene.uuid).filter(uuid => roots.has(uuid)) || [];
+        const visited = new Set<string>();
+        for (const root of [...selected, ...roots]) {
+            if (visited.has(root)) continue;
+            const rootUrl = buildAssetLibrary.getAsset(root)?.url;
+            const pending = [root];
+            while (pending.length) {
+                const uuid = pending.pop()!;
+                if (visited.has(uuid)) continue;
+                visited.add(uuid);
+                const asset = buildAssetLibrary.getAsset(uuid);
+                if (!asset) continue;
+                assertCompatibleBuildAsset(mode, projectPath, asset, rootUrl);
+                for (const dependency of await buildAssetLibrary.getDependUuids(uuid)) pending.push(dependency);
+            }
         }
         this.updateProcess('Init bundle share assets success...');
     }

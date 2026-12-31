@@ -1,7 +1,13 @@
-import type { AnimationGraphChangedEvent, AnimationGraphExpectedVersion, AnimationGraphInspectorPropertyOperationRequest, AnimationGraphInspectorSnapshot, AnimationGraphMotionPreviewData, AnimationGraphPoseGraphAssetDragHandlersEntry, AnimationGraphSnapshot, AnimationGraphTarget, AssetOperationOption, AssetMoveOptions, IAssetMovePreflightResult, AssetPropertySchemaMap, CreateAssetByTypeOptions, DeleteAssetOptions, ExecuteAnimationGraphCommandRequest, IAssetFileSystemProvider, IAssetInfo, IAssetMeta, ISupportCreateType, MaterialDump, MaterialEffectInfo, MaterialTechniqueDump, QueryAssetsOption, ReloadAnimationGraphOptions, SerializedAssetPatch, SerializedAssetQueryResult, SetAnimationGraphInspectorPropertyRequest, AnimationMaskChange, AnimationMaskDump } from '../../core/assets/@types/public';
+import type { AnimationGraphChangedEvent, AnimationGraphExpectedVersion, AnimationGraphInspectorPropertyOperationRequest, AnimationGraphInspectorSnapshot, AnimationGraphMotionPreviewData, AnimationGraphPoseGraphAssetDragHandlersEntry, AnimationGraphSnapshot, AnimationGraphTarget, AssetOperationOption, AssetMoveOptions, IAssetMovePreflightResult, AssetPropertySchemaMap, CreateAssetByTypeOptions, DeleteAssetOptions, ExecuteAnimationGraphCommandRequest, IAssetFileSystemProvider, IAssetInfo, IAssetMeta, ISupportCreateType, MaterialDump, MaterialEffectInfo, MaterialTechniqueDump, QueryAssetsOption, ReloadAnimationGraphOptions, SaveAssetOptions, SerializedAssetPatch, SerializedAssetQueryResult, SetAnimationGraphInspectorPropertyRequest, AnimationMaskChange, AnimationMaskDump } from '../../core/assets/@types/public';
 import type { CreateAssetOptions, IAssetConfig, IAssetDBInfo, ICreateMenuInfo, IUerDataConfigItem, QueryAssetType, ThumbnailInfo, ThumbnailSize } from '../../core/assets/@types/protected';
 import type { FilterPluginOptions, IPluginScriptInfo } from '../../core/scripting/interface';
-import { assetDBManager, assetManager } from '../../core/assets';
+import {
+    assetDBManager, assetManager, planAssetImportRemap as planImport, applyAssetImportRemap as applyImport,
+} from '../../core/assets';
+import type {
+    AssetImportRemapOptions, AssetImportPlanResult, AssetImportApplyOptions, AssetImportApplyResult,
+} from '../../core/assets/@types/public';
+import { isPathAllowedByProjectFormat, isTextSceneFile, resolveFreshProjectFormatMode } from '../../core/tscene/format-registry';
 import type { AnimGraphVariantDump } from '../../core/assets/animation-graph-variant';
 import { createReadStream, createWriteStream, existsSync, promises as fs, realpathSync } from 'fs';
 import { dirname, extname, isAbsolute, normalize, relative, resolve, sep } from 'path';
@@ -175,7 +181,8 @@ export async function queryCreateMap(): Promise<ICreateMenuInfo[]> {
  * Batch Query Asset Info // 批量查询资源信息
  */
 export async function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (keyof IAssetInfo)[]): Promise<IAssetInfo[]> {
-    return await assetManager.queryAssetInfos(options, dataKeys);
+    const query = options?.compatibleFormat === undefined ? { ...options, compatibleFormat: true } : options;
+    return await assetManager.queryAssetInfos(query, dataKeys);
 }
 
 /**
@@ -183,6 +190,18 @@ export async function queryAssetInfos(options?: QueryAssetsOption, dataKeys?: (k
  */
 export async function queryAssetDBInfos(): Promise<Record<string, IAssetDBInfo>> {
     return assetDBManager.assetDBInfo;
+}
+
+/**
+ * Resolve a db:// target without writing or reserving it. With rename, targetUrl
+ * is the available name. exists always describes the original aligned name.
+ */
+export async function resolveCreateTarget(url: string, options?: { rename?: boolean }): Promise<{
+    targetUrl: string;
+    exists: boolean;
+    availableUrl: string;
+}> {
+    return assetManager.resolveCreateTarget(url, options);
 }
 
 /**
@@ -215,6 +234,19 @@ export async function importAsset(
     options?: AssetOperationOption
 ): Promise<IAssetInfo[]> {
     return await assetManager.importAsset(source, target, options);
+}
+
+/** Stage a remapped import on the host and return a serializable, single-use plan. */
+export async function planAssetImportRemap(options: AssetImportRemapOptions): Promise<AssetImportPlanResult> {
+    const result = await planImport(options);
+    if (!result.ok) return result;
+    const { apply: _apply, ...plan } = result.plan;
+    return { ok: true, planToken: plan.planToken, plan };
+}
+
+/** Apply a plan in the same host session before it expires. */
+export function applyAssetImportRemap(planToken: string, options?: AssetImportApplyOptions): Promise<AssetImportApplyResult> {
+    return applyImport(planToken, options);
 }
 
 /**
@@ -262,7 +294,9 @@ export async function exportAssetPackage(urls: string[], destination: string, in
         throw new Error('Export the ZIP outside the project assets directory.');
     }
 
-    const allAssets = assetManager.queryAssetInfos().filter(info => info.url.startsWith('db://assets/'));
+    const projectPath = dirname(root);
+    const mode = resolveFreshProjectFormatMode(projectPath);
+    const allAssets = assetManager.queryAssetInfos({ compatibleFormat: true }).filter(info => info.url.startsWith('db://assets/'));
     const children = new Map<string, IAssetInfo[]>();
     for (const info of allAssets) {
         const parent = info.url.slice(0, info.url.lastIndexOf('/'));
@@ -272,18 +306,24 @@ export async function exportAssetPackage(urls: string[], destination: string, in
     }
 
     const resolveMainAsset = (info: IAssetInfo | null): IAssetInfo | null => {
-        if (info?.file) {
-            return info;
-        }
-        return info?.uuid.includes('@') ? assetManager.queryAssetInfo(info.uuid.split('@')[0]) : null;
+        const main = info?.uuid.includes('@') ? assetManager.queryAssetInfo(info.uuid.split('@')[0]) : info;
+        return main?.file && (main.url === 'db://assets' || main.url.startsWith('db://assets/')) ? main : null;
+    };
+    const isCompatible = (main: IAssetInfo) => main.isDirectory || isPathAllowedByProjectFormat(mode, projectPath, main.file, main.url);
+    const assertCompatible = (main: IAssetInfo, referrer?: IAssetInfo) => {
+        if (isCompatible(main)) return;
+        const actual = isTextSceneFile(main.file) ? 'text' : 'json';
+        const reference = referrer ? `, referenced by ${referrer.url}` : '';
+        throw new Error(`[ASSET_FORMAT_MISMATCH] ${main.url} is incompatible with sceneFormat=${mode} (asset format=${actual}${reference})`);
     };
     const pending: IAssetInfo[] = [];
     for (const url of urls) {
         const selectedInfo = assetManager.queryAssetInfo(url);
         const info = resolveMainAsset(selectedInfo);
-        if (!selectedInfo || !info || (info.url !== 'db://assets' && !info.url.startsWith('db://assets/'))) {
+        if (!selectedInfo || !info) {
             throw new Error(`Cannot export an unknown or non-project asset: ${url}`);
         }
+        assertCompatible(info);
         pending.push(selectedInfo);
     }
 
@@ -305,7 +345,8 @@ export async function exportAssetPackage(urls: string[], destination: string, in
         }
         visited.add(referenceInfo.uuid);
         const info = resolveMainAsset(referenceInfo);
-        if (!info || (info.url !== 'db://assets' && !info.url.startsWith('db://assets/'))) {
+        // Folder members are optional. Explicit selections and references are checked before enqueueing.
+        if (!info || !isCompatible(info)) {
             continue;
         }
 
@@ -326,6 +367,7 @@ export async function exportAssetPackage(urls: string[], destination: string, in
                 const dependencyInfo = assetManager.queryAssetInfo(uuid);
                 const dependency = resolveMainAsset(dependencyInfo);
                 if (dependencyInfo && dependency?.url.startsWith('db://assets/')) {
+                    assertCompatible(dependency, info);
                     pending.push(dependencyInfo);
                 }
             }
@@ -401,9 +443,10 @@ export async function reimportAsset(pathOrUrlOrUUID: string): Promise<IAssetInfo
  */
 export async function saveAsset(
     pathOrUrlOrUUID: string,
-    data: string | Buffer
+    data: string | Buffer,
+    options?: SaveAssetOptions,
 ): Promise<IAssetInfo> {
-    return await assetManager.saveAsset(pathOrUrlOrUUID, data);
+    return await assetManager.saveAsset(pathOrUrlOrUUID, data, options);
 }
 
 export const animationGraphVariant = {
@@ -794,4 +837,9 @@ export function onAssetChanged(listener: (info: IAssetInfo) => void): () => void
  */
 export function onAssetRemoved(listener: (info: IAssetInfo) => void): () => void {
     return assetManager.onAssetRemoved(listener);
+}
+
+/** Alias for onAssetRemoved. Includes assets that leave the compatible project tree. */
+export function onAssetDeleted(listener: (info: IAssetInfo) => void): () => void {
+    return assetManager.onAssetDeleted(listener);
 }

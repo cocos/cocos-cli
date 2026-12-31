@@ -1,4 +1,5 @@
 import { BaseService } from './core';
+import { canvasRevision } from './core/canvas-revision';
 import { register } from './core/decorator';
 import { SceneUndoManager } from './undo/scene-undo-manager';
 import { EventSourceType, NodeEventType, type IUndoService, type IUndoEvents, type IUndoBeginOptions, type IUndoCheckpoint, type IUndoCommand, type IUndoGroupOptions, type IUndoOperationOptions, type IUndoPushWithPreviousOptions, type IUndoRedoResult, type IUndoScope } from '../../common';
@@ -9,6 +10,7 @@ import { restoreComponentSnapshotDump, restoreNodeSnapshotDump, snapshotMapsEqua
 import dumpUtil from './dump';
 import { beginLightProbeRestore, captureLightProbeData, captureLightProbeGroup, getLightProbeSnapshotScenes, restoreLightProbeData, restoreLightProbeGroup, type LightProbeDataSnapshot, type LightProbeGroupSnapshot } from './scene/light-probe-snapshot';
 import { deletedLightmapAssets } from './baking/lightfx/deleted-lightmap-assets';
+import { captureTsceneExtras, restoreTsceneExtras, type TsceneComponentExtras } from './component/explicit-state';
 
 interface IRecordingComponentSnapshot {
     uuid: string;
@@ -53,6 +55,7 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
         super();
         this._undoMgr = new SceneUndoManager({
             snapshotAdapter: this._createSceneSnapshotAdapter(),
+            onChange: () => canvasRevision.bump(),
         });
     }
 
@@ -91,35 +94,49 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
     }
 
     async undo(options?: IUndoOperationOptions): Promise<IUndoRedoResult> {
-        const wasDirty = this._undoMgr.isDirty();
-        const result = await this._undoMgr.undo(options);
-        if (result.success) {
-            try {
-                const { Service } = require('./core/decorator');
-                Service.Engine?.repaintInEditMode?.();
-            } catch (e) {
-                // Engine 可能还没初始化完成。
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const wasDirty = this._undoMgr.isDirty();
+            const result = await this._undoMgr.undo(options);
+            if (result.success) {
+                try {
+                    const { Service } = require('./core/decorator');
+                    Service.Engine?.repaintInEditMode?.();
+                } catch {
+                    // Engine 可能还没初始化完成。
+                }
+                this._emitDirtyIfChanged(wasDirty);
             }
-            this._emitDirtyIfChanged(wasDirty);
+            this.broadcast('undo:changed');
+            return result;
+        } finally {
+            endWrite();
         }
-        this.broadcast('undo:changed');
-        return result;
     }
 
     async redo(options?: IUndoOperationOptions): Promise<IUndoRedoResult> {
-        const wasDirty = this._undoMgr.isDirty();
-        const result = await this._undoMgr.redo(options);
-        if (result.success) {
-            try {
-                const { Service } = require('./core/decorator');
-                Service.Engine?.repaintInEditMode?.();
-            } catch (e) {
-                // Engine 可能还没初始化完成。
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const wasDirty = this._undoMgr.isDirty();
+            const result = await this._undoMgr.redo(options);
+            if (result.success) {
+                try {
+                    const { Service } = require('./core/decorator');
+                    Service.Engine?.repaintInEditMode?.();
+                } catch {
+                    // Engine 可能还没初始化完成。
+                }
+                this._emitDirtyIfChanged(wasDirty);
             }
-            this._emitDirtyIfChanged(wasDirty);
+            this.broadcast('undo:changed');
+            return result;
+        } finally {
+            endWrite();
         }
-        this.broadcast('undo:changed');
-        return result;
     }
 
     reset(): void {
@@ -157,13 +174,20 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
     }
 
     async discardScopedChangesAfterCheckpoint(checkpoint: IUndoCheckpoint, scope: Partial<IUndoScope>): Promise<IUndoRedoResult> {
-        const wasDirty = this._undoMgr.isDirty();
-        const result = await this._undoMgr.discardScopedChangesAfterCheckpoint(checkpoint, scope);
-        if (result.success) {
-            this._emitDirtyIfChanged(wasDirty);
+        const gate = canvasRevision.swapGate();
+        if (gate) await gate;
+        const endWrite = canvasRevision.beginWrite();
+        try {
+            const wasDirty = this._undoMgr.isDirty();
+            const result = await this._undoMgr.discardScopedChangesAfterCheckpoint(checkpoint, scope);
+            if (result.success) {
+                this._emitDirtyIfChanged(wasDirty);
+            }
+            this.broadcast('undo:changed');
+            return result;
+        } finally {
+            endWrite();
         }
-        this.broadcast('undo:changed');
-        return result;
     }
 
     hasDifferenceOutsideScope(checkpoint: IUndoCheckpoint, scope: Partial<IUndoScope>): boolean {
@@ -214,10 +238,22 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
         this.broadcast('undo:changed');
     }
 
-    markSaved(): void {
+    markSaved(): void;
+    markSaved(checkpoint?: IUndoCheckpoint): void;
+    markSaved(checkpoint?: IUndoCheckpoint): void {
         const wasDirty = this._undoMgr.isDirty();
-        this._undoMgr.markSaved();
+        this._undoMgr.markSaved(checkpoint);
         this._emitDirtyIfChanged(wasDirty);
+    }
+
+    /** @internal */
+    getHistoryRevision(): number {
+        return this._undoMgr.getHistoryRevision();
+    }
+
+    /** @internal */
+    hasOnlyActiveRecording(commandId: string): boolean {
+        return this._undoMgr.hasOnlyActiveRecording(commandId);
     }
 
     hasActiveRecording(uuid?: string): boolean {
@@ -290,6 +326,7 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
         }
 
         const lightProbeGroup = captureLightProbeGroup(component);
+        const tsceneExtras = captureTsceneExtras(component);
         return {
             uuid: component.uuid,
             path: this._getComponentPath(component),
@@ -299,6 +336,7 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
             type: this._getComponentType(component),
             dump: lightProbeGroup ? null : deletedLightmapAssets.capture(component.node.scene, this._cloneDump(dumpUtil.dumpComponent(component))),
             ...(lightProbeGroup ? { lightProbeGroup } : {}),
+            ...(tsceneExtras ? { tsceneExtras } : {}),
         };
     }
 
@@ -380,9 +418,10 @@ export class UndoService extends BaseService<IUndoEvents> implements IUndoServic
         ServiceEvents.emit('node:change', node, { source: EventSourceType.UNDO, type: NodeEventType.SET_PROPERTY });
     }
 
-    private async _restoreComponentSnapshot(component: Component, snapshot: IRecordingComponentSnapshot): Promise<void> {
+    private async _restoreComponentSnapshot(component: Component, snapshot: IRecordingComponentSnapshot & { tsceneExtras?: TsceneComponentExtras }): Promise<void> {
         if (snapshot.lightProbeGroup) restoreLightProbeGroup(component, snapshot.lightProbeGroup);
         else await this._restoreComponentDump(component, snapshot.dump);
+        restoreTsceneExtras(component, snapshot.tsceneExtras);
     }
 
     private async _restoreNodeDump(node: Node, dump: any): Promise<void> {

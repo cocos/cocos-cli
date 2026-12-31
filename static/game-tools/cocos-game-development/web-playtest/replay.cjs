@@ -41,8 +41,8 @@ function actionIdentity(step) {
 }
 
 function planOf(raw) {
-    const assetScene = name => text(name) && /^assets\/.+\.scene$/.test(name) && !name.includes('\\') && name.split('/').every(part => part && part !== '..' && part !== '.');
-    check(assetScene(raw.scene), 'scene must be an assets/*.scene path');
+    const assetScene = name => text(name) && name.startsWith('assets/') && /\.t?scene$/i.test(name) && !name.includes('\\') && name.split('/').every(part => part && part !== '..' && part !== '.');
+    check(assetScene(raw.scene), 'scene must be an assets/*.scene or assets/*.tscene path');
     check(raw.extraScenes === undefined || (Array.isArray(raw.extraScenes) && raw.extraScenes.length <= 128 && raw.extraScenes.every(assetScene)), 'Invalid extraScenes');
     check(text(raw.intent) && Array.isArray(raw.steps) && raw.steps.length > 0 && raw.steps.length <= 32, 'Set original intent and 1–32 player steps');
     const proven = new Set();
@@ -96,25 +96,30 @@ function planOf(raw) {
     return {...raw, viewport: {width:size[0], height:size[1]}};
 }
 
-function sceneField(p) {
+function sceneField(p, resolveNode) {
     const cc = globalThis.cc || globalThis.cclegacy;
     const scene = cc?.director?.getScene();
     if (!scene) return null;
-    let node = scene;
-    for (const name of p.node.split('/')) node = node?.getChildByName(name);
-    let obj = p.component ? node?.getComponent(p.component) : node;
+    const resolved = resolveNode(scene, p.node);
+    if (!resolved.ok) {
+        return resolved.reason === 'ambiguous' || resolved.reason === 'unmapped'
+            ? { __unverified: resolved.diagnostic } : null;
+    }
+    let obj = p.component ? resolved.node?.getComponent(p.component) : resolved.node;
     for (const name of p.field.split('.')) obj = obj?.[name];
     return typeof obj === 'string' || typeof obj === 'boolean' || Number.isFinite(obj) ? obj : null;
 }
 
-function meshBindings({spec, expected}) {
+function meshBindings({spec, expected}, resolveNode) {
     const cc = globalThis.cc || globalThis.cclegacy;
     const scene = cc?.director?.getScene();
     const seen = new Map();
     const targets = spec.nodes.map(name => {
-        let node = scene;
-        for (const part of name.split('/')) node = node?.getChildByName(part);
-        const renderer = node?.getComponent('cc.MeshRenderer');
+        const resolved = resolveNode(scene, name);
+        if (!resolved.ok && (resolved.reason === 'ambiguous' || resolved.reason === 'unmapped')) {
+            return {node: name, active: false, material: null, effect: null, name: null, passes: 0, unverified: resolved.diagnostic};
+        }
+        const renderer = resolved.node?.getComponent('cc.MeshRenderer');
         // Reading the actual render material must not create an instance or change the scene.
         const material = renderer?.getRenderMaterial(spec.slot ?? 0);
         if (material && !seen.has(material)) seen.set(material, seen.size);
@@ -122,7 +127,7 @@ function meshBindings({spec, expected}) {
                 effect: material?.effectAsset?.uuid ?? null, name: material?.effectName ?? null,
                 passes: material?.passes?.length ?? 0};
     });
-    const bound = targets.every(row => row.active && row.effect === expected && row.passes > 0);
+    const bound = targets.every(row => !row.unverified && row.active && row.effect === expected && row.passes > 0);
     const independent = !spec.independent || seen.size === targets.length;
     return {expected, targets, bound, independent};
 }
@@ -159,7 +164,7 @@ async function main() {
             target.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0,1500)); });
             await target.goto(url, {waitUntil:'domcontentloaded', timeout:20000});
             const deadline = Date.now()+25000;
-            const expected = path.basename(plan.scene, '.scene');
+            const expected = path.basename(plan.scene, path.extname(plan.scene));
             let actual;
             do {
                 healthy();
@@ -187,10 +192,17 @@ async function main() {
             const end = Date.now() + 3000;
             do {
                 healthy();
-                report.meshEffect = await page.evaluate(meshBindings, {spec, expected: expectedEffect});
+                report.meshEffect = await page.evaluate(hud.withNodeResolver(meshBindings), {spec, expected: expectedEffect});
+                const unverified = report.meshEffect.targets.find(row => row.unverified);
+                if (unverified) {
+                    status = 'UNVERIFIED';
+                    throw new Error(unverified.unverified);
+                }
                 if (report.meshEffect.bound && report.meshEffect.independent) {
                     status = 'UNVERIFIED';
-                    const reference = await control.evaluate(meshBindings, {spec, expected:expectedEffect});
+                    const reference = await control.evaluate(hud.withNodeResolver(meshBindings), {spec, expected:expectedEffect});
+                    const refUnverified = reference.targets.find(row => row.unverified);
+                    if (refUnverified) throw new Error(refUnverified.unverified);
                     check(reference.bound && reference.independent, '无法在对照页复现目标 MeshRenderer 和材质绑定');
                     await withoutStats(control, () => hud.inspectMeshes(referenceGame, decoder, report.meshEffect.targets));
                     return;
@@ -229,9 +241,17 @@ async function main() {
             const step = plan.steps[index];
             const observed = {requirement:step.requirement, observe:step.observe, inputs:[]};
             if (idleGame) report.steps.push(observed);
-            const sample = async g => step.observe.pixel
-                ? decoder.evaluate(samplePixel, {png:(await g.canvas.screenshot()).toString('base64'), pos:step.observe.pixel})
-                : g.page.evaluate(sceneField, step.observe);
+            const sample = async g => {
+                if (step.observe.pixel) {
+                    return decoder.evaluate(samplePixel, {png:(await g.canvas.screenshot()).toString('base64'), pos:step.observe.pixel});
+                }
+                const value = await g.page.evaluate(hud.withNodeResolver(sceneField), step.observe);
+                if (value && typeof value === 'object' && value.__unverified) {
+                    status = 'UNVERIFIED';
+                    throw new Error(value.__unverified);
+                }
+                return value;
+            };
             const matches = (v,wanted) => step.observe.pixel
                 ? Array.isArray(v) && v.every((n,i) => Math.abs(n-wanted[i]) <= (step.observe.tolerance ?? 12))
                 : v === wanted;
@@ -347,4 +367,7 @@ async function main() {
     process.exitCode = status === 'PASS' ? 0 : status === 'FAIL' ? 1 : 2;
 }
 
-main().catch(e => { console.error(e.message); process.exitCode=2; });
+module.exports = { main, planOf, sceneField, meshBindings };
+if (require.main === module) {
+    main().catch(e => { console.error(e.message); process.exitCode=2; });
+}

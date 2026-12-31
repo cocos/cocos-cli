@@ -10,6 +10,13 @@ export interface StartProjectBackendOptions {
     startupTimeoutMs?: number;
     /** Defaults to true. Existing owners without MCP are not silently replaced. */
     requireMcp?: boolean;
+    /**
+     * Scene worker policy of a backend this call starts; an existing backend keeps its own.
+     * `auto` (default) starts the worker on demand for a text-format project without `allowedOrigins`.
+     */
+    sceneWorker?: 'auto' | 'eager' | 'lazy';
+    /** Idle time in milliseconds before an on-demand scene worker is stopped; 0 never stops it. */
+    sceneIdleMs?: number;
 }
 const pause = () => new Promise<void>(resolve => setTimeout(resolve, 100));
 const pendingStarts = new Map<string, Promise<ProjectBackendDescriptor>>();
@@ -42,7 +49,13 @@ export async function startProjectBackend(project: string, options: StartProject
     project = await canonicalProject(project);
     const { default: i18n } = await import('../base/i18n');
     // Only seed a new owner. Connecting to a running backend must not change its language.
-    const startup = { port: options.port, allowedOrigins: options.allowedOrigins, language: i18n._lang };
+    const startup = {
+        port: options.port,
+        allowedOrigins: options.allowedOrigins,
+        language: i18n._lang,
+        sceneWorker: options.sceneWorker,
+        sceneIdleMs: options.sceneIdleMs,
+    };
     // Launch the built entry even when the SDK caller itself is running TypeScript sources.
     const entry = join(__dirname, '../../../dist/core/project-backend/entry.js');
     const child = spawn(options.executable ?? process.execPath, [entry, project, JSON.stringify(startup)], {
