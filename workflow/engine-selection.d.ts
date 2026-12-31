@@ -9,6 +9,12 @@ export interface SelectionOptions {
     /** Defaults to the SDK containing this module. */
     cliRoot?: string;
 }
+export interface ConfiguredEngine {
+    source: 'project' | 'global';
+    type: EngineBinding['type'];
+    version: string;
+    path: string;
+}
 export interface EngineLocation {
     path: string;
     source: 'explicit' | 'project' | 'global' | 'default';
@@ -55,6 +61,7 @@ export function validateEngineDirectory(directory: string, options?: EngineDirec
 export interface EngineSelector {
     getDefaultEngineInstallPath: typeof getDefaultEngineInstallPath;
     getEngineInstallPath: typeof getEngineInstallPath;
+    resolveConfiguredEngine(): ConfiguredEngine | undefined;
     locateEngine(options?: Pick<SelectionOptions, 'explicitPath'>): EngineLocation;
     selectEngine(options?: Pick<SelectionOptions, 'explicitPath'>): EngineSelection;
     validateEngineDirectory(directory: string, options?: Omit<EngineDirectoryOptions, 'cliRoot'>): EngineDirectoryStatus;
@@ -66,6 +73,8 @@ export interface EngineSelector {
 }
 export function createEngineSelector(options?: Pick<SelectionOptions, 'cliRoot' | 'projectRoot'>): EngineSelector;
 
+/** Read only the project and machine bindings, without inspecting installations or applying CLI defaults. */
+export function resolveConfiguredEngine(options?: Pick<SelectionOptions, 'projectRoot'>): ConfiguredEngine | undefined;
 export function locateEngine(options?: SelectionOptions): EngineLocation;
 export function selectEngine(options?: SelectionOptions): EngineSelection;
 export function globalEngineConfigPath(): string;

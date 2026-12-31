@@ -212,8 +212,12 @@ function installationPath(directory) {
     return path.join(fs.realpathSync.native(parent), path.relative(parent, directory));
 }
 
+function samePath(left, right) {
+    return !path.relative(left, right);
+}
+
 function sameInstallation(left, right) {
-    return !path.relative(left, right) || !path.relative(installationPath(left), installationPath(right));
+    return samePath(left, right) || !path.relative(installationPath(left), installationPath(right));
 }
 
 function customPackageVersion(directory) {
@@ -221,17 +225,20 @@ function customPackageVersion(directory) {
     catch { return undefined; } // Broken registrations remain visible in the panel.
 }
 
-// A unique name is enough for startup to report the actual missing path or version mismatch.
-// Project panels need exact matches: the same name may belong to a different installed version.
+function registeredDirectories(machine, sdk) {
+    return customPaths(machine).filter(dir => path.basename(dir) === sdk.dirName);
+}
+
+// Startup keeps a unique match for missing-path diagnostics. The panel also checks its version.
 function customCandidates(machine, sdk, { exact = false } = {}) {
-    const named = customPaths(machine).filter(dir => path.basename(dir) === sdk.dirName);
+    const named = registeredDirectories(machine, sdk);
     if (!exact && named.length <= 1) return named;
     return named.filter(dir => customPackageVersion(dir) === sdk.version);
 }
 
-function sdkDirectory(machine, sdk) {
+function sdkDirectory(machine, sdk, candidatesFor = customCandidates) {
     if (sdk.type === 'official') return path.join(officialStore(machine), sdk.version);
-    const candidates = customCandidates(machine, sdk);
+    const candidates = candidatesFor(machine, sdk);
     if (candidates.length !== 1) {
         const reason = candidates.length ? 'Multiple registered custom engines match' : 'No registered custom engine matches';
         throw Object.assign(new Error(`${reason} ${sdk.dirName} @ ${sdk.version} in ${globalEngineConfigPath()}. Check engineSdk.customEngines.`),
@@ -268,23 +275,55 @@ function uniqueCustomPaths(paths) {
     return result;
 }
 
-function isDefaultOfficialPath(selected, machine) {
+function isDefaultOfficialPath(selected, machine, matches = sameInstallation) {
     return machine.selection?.type === 'official' && typeof machine.selection.version === 'string'
-        && sameInstallation(selected, sdkDirectory(machine, machine.selection));
+        && matches(selected, sdkDirectory(machine, machine.selection));
 }
 
-function isCustomPath(selected, config = readGlobalEngineConfig()) {
-    return customPaths(config).some(entry => sameInstallation(selected, entry));
+function isCustomPath(selected, config = readGlobalEngineConfig(), matches = sameInstallation) {
+    return customPaths(config).some(entry => matches(selected, entry));
 }
 
-/** Select a directory without loading the engine. An explicit path is a one-off override of the project and global selections. */
-function locateEngine(root, options) {
+function withConfigErrors(resolve) {
     try {
-        return locateConfiguredEngine(root, options);
+        return resolve();
     } catch (error) {
         error.code ??= 'ENGINE_CONFIG_INVALID';
         throw error;
     }
+}
+
+// The runtime may inspect directory aliases and installed versions. The editor's
+// configuration-only query must give the same answer before and after installation.
+function configuredTarget(project, machine, { configOnly = false } = {}) {
+    const sdk = project ?? (machine.selection === undefined ? undefined : validateEngineSdk(machine.selection, globalEngineConfigPath()));
+    if (!sdk) return undefined;
+    const selected = sdkDirectory(machine, sdk, configOnly ? registeredDirectories : customCandidates);
+    const matches = configOnly ? samePath : sameInstallation;
+    const conflict = sdk.type === 'official' ? isCustomPath(selected, machine, matches)
+        : isDefaultOfficialPath(selected, machine, matches);
+    if (conflict) {
+        throw new Error(`The official and custom engines resolve to the same directory: ${selected}. `
+            + 'Change officialLocation or select a different custom engine path.');
+    }
+    return { source: project ? 'project' : 'global', type: sdk.type, version: sdk.version, path: selected };
+}
+
+/** Resolve just the two portable bindings. PinK owns all unconfigured defaults. */
+function resolveConfiguredEngine({ projectRoot } = {}) {
+    return withConfigErrors(() => {
+        const project = projectRoot === undefined ? undefined : readProjectEngineConfig(projectRoot).selection;
+        const machine = readGlobalEngineConfig();
+        // Invalid directory settings are configuration errors even without a default selection.
+        officialStore(machine);
+        customPaths(machine);
+        return configuredTarget(project, machine, { configOnly: true });
+    });
+}
+
+/** Select a directory without loading the engine. An explicit path overrides both bindings. */
+function locateEngine(root, options) {
+    return withConfigErrors(() => locateConfiguredEngine(root, options));
 }
 
 function locateConfiguredEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
@@ -301,18 +340,8 @@ function locateConfiguredEngine(root, { explicitPath, projectRoot, projectConfig
         : projectConfig === undefined ? undefined : validateEngineSdk(projectConfig, 'project configuration');
     if (projectRoot && !project) checkLegacyEngineSettings(projectRoot);
     const machine = readGlobalEngineConfig();
-    const sdk = project ?? (machine.selection === undefined ? undefined : validateEngineSdk(machine.selection, globalEngineConfigPath()));
-    if (sdk) {
-        const selected = sdkDirectory(machine, sdk);
-        // Registered custom directories remain protected even while inactive.
-        const conflict = sdk.type === 'official' ? isCustomPath(selected, machine)
-            : isDefaultOfficialPath(selected, machine);
-        if (conflict) {
-            throw new Error(`The official and custom engines resolve to the same directory: ${selected}. `
-                + 'Change officialLocation or select a different custom engine path.');
-        }
-        return { path: selected, source: project ? 'project' : 'global', configured: true, version: sdk.version, type: sdk.type };
-    }
+    const target = configuredTarget(project, machine);
+    if (target) return { ...target, configured: true };
     const cliRoot = path.resolve(root);
     const configured = configuredEnginePath(cliRoot);
     if (configured) return { path: configured, source: 'default', configured: true, type: isCustomPath(configured, machine) ? 'custom' : undefined };
@@ -386,7 +415,7 @@ function readEngineInstallation({ path: located, source, type, version: expected
 }
 
 module.exports = {
-    assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveRuntimeEnginePath, resolveEngineSelection, locateEngine,
+    assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveRuntimeEnginePath, resolveEngineSelection, locateEngine, resolveConfiguredEngine,
     absoluteDirectory, sameInstallation, customPaths, uniqueCustomPaths, customCandidates, sdkDirectory, setSelection, readEngineIdentity, readEngineInstallation, updateMachine, isCustomPath, isDefaultOfficialPath,
     globalEngineConfigPath, officialStore, updateProjectPackage, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
 };

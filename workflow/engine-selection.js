@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
     absoluteDirectory, sameInstallation, isDefaultOfficialPath, customPaths, uniqueCustomPaths, customCandidates, sdkDirectory, setSelection, readEngineIdentity, readEngineInstallation, updateMachine,
-    locateEngine: locate, globalEngineConfigPath, officialStore, readProjectEngineConfig, writeProjectEngineConfig,
+    locateEngine: locate, resolveConfiguredEngine, globalEngineConfigPath, officialStore, readProjectEngineConfig, writeProjectEngineConfig,
     readGlobalEngineConfig, writeGlobalEngineConfig,
 } = require('./engine-path');
 const { engineStoreRoot, readManagedEngine } = require('./engine-parts');
@@ -163,6 +163,7 @@ function createEngineSelector({ cliRoot = defaultCliRoot, projectRoot } = {}) {
     const context = { cliRoot: root, projectRoot: projectRoot === undefined ? undefined : path.resolve(projectRoot) };
     return {
         getDefaultEngineInstallPath, getEngineInstallPath,
+        resolveConfiguredEngine: () => resolveConfiguredEngine(context),
         locateEngine: options => locateEngine({ ...options, ...context }),
         selectEngine: options => selectEngine({ ...options, ...context }),
         validateEngineDirectory: (directory, options) => validateEngineDirectory(directory, { ...options, cliRoot: root }),
@@ -176,7 +177,7 @@ function createEngineSelector({ cliRoot = defaultCliRoot, projectRoot } = {}) {
 
 module.exports = {
     createEngineSelector, validateEngineDirectory,
-    locateEngine, selectEngine, globalEngineConfigPath, getDefaultEngineInstallPath, getEngineInstallPath,
+    resolveConfiguredEngine, locateEngine, selectEngine, globalEngineConfigPath, getDefaultEngineInstallPath, getEngineInstallPath,
     readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
     addCustomEngine, listCustomEngines, inspectCustomEngine, activateCustomEngine, removeCustomEngine,
 };

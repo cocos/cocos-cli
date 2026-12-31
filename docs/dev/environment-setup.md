@@ -61,7 +61,7 @@ CLI 和 PinK 共用 `cocos-cli/engine-selection`。按以下顺序选择，命�
 }
 ```
 
-CLI 和 PinK 按路径末级目录名和引擎 `package.json.version` 匹配自定义引擎。换机时只需在新设备上登记同名同版本的目录。未登记时报告 `ENGINE_NOT_REGISTERED`，同名同版本对应多条路径时报告 `ENGINE_SELECTION_AMBIGUOUS`。移除重复记录或更改目录名后重新添加即可。
+运行时选版按路径末级目录名和引擎 `package.json.version` 匹配自定义引擎。换机时只需在新设备上登记同名同版本的目录。未登记时报告 `ENGINE_NOT_REGISTERED`，同名同版本对应多条路径时报告 `ENGINE_SELECTION_AMBIGUOUS`。移除重复记录或更改目录名后重新添加即可。
 
 设置 `engineSdk.officialLocation` 后，官方引擎安装在 `<officialLocation>/engines/<version>`。未设置时，CLI 和 PinK 在下列目录中按版本号创建或查找子目录。
 
@@ -76,6 +76,31 @@ CLI 和 PinK 按路径末级目录名和引擎 `package.json.version` 匹配自�
 ### PinK 独立调用
 
 轻量 npm 包和完整 SDK 都提供选版入口。PinK 可在启动 CLI 之前调用，整个选版过程不会打开项目、加载引擎代码或下载分包。直接使用解压后的 SDK 时也可以通过 `require(path.join(cliRoot, 'workflow/engine-selection.js'))` 加载。
+
+#### 只解析项目和全局引擎配置
+
+```ts
+import { resolveConfiguredEngine } from 'cocos-cli/engine-selection';
+
+const target = resolveConfiguredEngine({ projectRoot });
+if (target) {
+    console.log(target.source, target.type, target.version, target.path);
+}
+```
+
+`resolveConfiguredEngine({ projectRoot })` 优先读取项目 `package.json` 的 `engineSdk.selection`，项目未指定时使用全局配置。省略 `projectRoot` 时只查询全局配置。也可调用 `createEngineSelector({ projectRoot }).resolveConfiguredEngine()`。
+
+| 配置情况 | 结果 |
+| --- | --- |
+| 项目指定引擎 | `source` 为 `project` |
+| 只有全局默认引擎 | `source` 为 `global` |
+| 两处都未指定 | 返回 `undefined`，由 PinK 决定默认版本 |
+| 目标尚未安装 | 仍返回配置的版本和预期绝对路径 |
+| 配置损坏或字段无效 | 抛出 `ENGINE_CONFIG_INVALID`，不会改选其他引擎 |
+
+自定义引擎通过 `dirName` 匹配本机 `customEngines` 的末级目录名。没有匹配项时抛出 `ENGINE_NOT_REGISTERED`。如果多个目录同名，配置本身无法区分它们的版本，接口会抛出 `ENGINE_SELECTION_AMBIGUOUS`。此接口不读取安装目录、不检查兼容性，也不使用 CLI 本机路径、内置引擎或已下载版本。PinK 继续负责路径锁定、CLI 匹配和安装流程。
+
+#### 按 CLI 策略选版
 
 ```js
 const engines = require('cocos-cli/engine-selection');

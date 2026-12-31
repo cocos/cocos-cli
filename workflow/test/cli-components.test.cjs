@@ -229,6 +229,8 @@ test('PinK can use the published entry without a CLI runtime or an installed eng
         const assert = require('node:assert/strict');
         const api = require('cocos-cli/engine-selection');
         const selector = api.createEngineSelector();
+        assert.equal(api.resolveConfiguredEngine(), undefined);
+        assert.equal(selector.resolveConfiguredEngine(), undefined);
         assert.equal(api.getDefaultEngineInstallPath(), process.env.COCOS_ENGINE_STORE);
         assert.equal(selector.getEngineInstallPath(), process.env.COCOS_ENGINE_STORE);
         assert.equal(selector.validateEngineDirectory(process.env.COCOS_ENGINE_STORE).code, 'ENGINE_PATH_MISSING');
@@ -236,6 +238,11 @@ test('PinK can use the published entry without a CLI runtime or an installed eng
         assert.equal(api.locateEngine().configured, false);
         assert.throws(() => api.selectEngine(), /Cannot use Engine SDK/);
         assert.equal(require('node:fs').existsSync(process.env.COCOS_ENGINE_STORE), false);
+        api.writeGlobalEngineConfig({ selection: { type: 'official', version: '4.0.0-beta.3' } });
+        assert.deepEqual(selector.resolveConfiguredEngine(), {
+            source: 'global', type: 'official', version: '4.0.0-beta.3',
+            path: require('node:path').join(process.env.COCOS_ENGINE_STORE, '4.0.0-beta.3'),
+        });
         assert.equal(Object.keys(require.cache).some(file => file.split(require('node:path').sep).includes('dist')), false);
     `], {
         cwd: consumer,

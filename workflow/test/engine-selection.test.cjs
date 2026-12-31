@@ -429,6 +429,89 @@ test('Windows installation roots must identify a drive or UNC share', { skip: pr
     }
 });
 
+test('configured selection stops before CLI fallbacks and resolves uninstalled versions without writing files', t => {
+    const api = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const projectRoot = path.join(root, 'game');
+    const pkg = write(projectRoot, 'package.json', { engineSdk: { fallbackCli: { host: true } } });
+    const selector = api.createEngineSelector({ cliRoot: root, projectRoot });
+    write(root, 'config.local.json', '{broken');
+    write(projectRoot, 'settings/cocos.config.json', '{broken');
+    engine(root, 'packages/engine');
+    assert.equal(api.resolveConfiguredEngine(), undefined);
+    assert.equal(selector.resolveConfiguredEngine(), undefined);
+    assert.equal(fs.existsSync(process.env.COCOS_ENGINE_STORE), false);
+
+    const global = { type: 'official', version: '4.0.0-beta.3' };
+    const officialLocation = path.join(root, 'not installed');
+    api.writeGlobalEngineConfig({ selection: global, officialLocation });
+    const config = api.globalEngineConfigPath();
+    const machineBefore = fs.readFileSync(config);
+    const expected = { source: 'global', ...global, path: path.join(officialLocation, 'engines', global.version) };
+    assert.deepEqual(api.resolveConfiguredEngine(), expected);
+    assert.deepEqual(selector.resolveConfiguredEngine(), expected);
+
+    const project = { type: 'official', version: '9.0.0' };
+    api.writeProjectEngineConfig(projectRoot, { selection: project });
+    const projectBefore = fs.readFileSync(pkg);
+    const target = { source: 'project', ...project, path: path.join(officialLocation, 'engines', project.version) };
+    assert.deepEqual(api.resolveConfiguredEngine({ projectRoot }), target);
+    assert.deepEqual(selector.resolveConfiguredEngine(), target);
+    assert.deepEqual(fs.readFileSync(pkg), projectBefore);
+    assert.deepEqual(fs.readFileSync(config), machineBefore);
+    assert.equal(fs.existsSync(officialLocation), false);
+    assert.deepEqual(fs.readdirSync(projectRoot).sort(), ['package.json', 'settings']);
+    api.writeProjectEngineConfig(projectRoot, { selection: null });
+    assert.deepEqual(selector.resolveConfiguredEngine(), expected);
+});
+
+test('configured custom paths use only registrations and never inspect installation metadata or aliases', t => {
+    const api = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const first = path.join(root, 'a', 'team');
+    const second = path.join(root, 'b', 'team');
+    const selection = { type: 'custom', version: '4.0.0', dirName: 'team' };
+    write(root, 'package.json', { engineSdk: { selection } });
+    const config = write(root, 'store/config.json', { engineSdk: { customEngines: [first] } });
+    const resolve = () => api.resolveConfiguredEngine({ projectRoot: root });
+    const before = fs.readFileSync;
+    const reads = [];
+    t.mock.method(fs, 'readFileSync', (file, ...args) => {
+        reads.push(file);
+        return before(file, ...args);
+    });
+    const exists = t.mock.method(fs, 'existsSync');
+    assert.deepEqual(resolve(), { source: 'project', type: 'custom', version: selection.version, path: first });
+    write(first, 'package.json', { version: '4.0.0' });
+    write(second, 'package.json', { version: '4.0.1' });
+    write(root, 'store/config.json', { engineSdk: { customEngines: [first, second] } });
+    assert.throws(resolve, { code: 'ENGINE_SELECTION_AMBIGUOUS' });
+    write(root, 'store/config.json', { engineSdk: { selection: { type: 'official', version: '4.0.1' } } });
+    assert.throws(resolve, { code: 'ENGINE_NOT_REGISTERED' });
+    assert.ok(reads.every(file => file === config || file === path.join(root, 'package.json')), JSON.stringify(reads));
+    assert.equal(exists.mock.callCount(), 0);
+});
+
+test('configured selection rejects invalid configuration instead of falling back', t => {
+    const api = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const resolve = () => api.resolveConfiguredEngine({ projectRoot: root });
+    const selection = { type: 'official', version: '4.0.0' };
+    write(root, 'store/config.json', { engineSdk: { selection } });
+    for (const invalid of ['{broken', { engineSdk: [] }, { engineSdk: { selection: { ...selection, version: '*' } } }]) {
+        write(root, 'package.json', invalid);
+        assert.throws(resolve, { code: 'ENGINE_CONFIG_INVALID', message: /package.json/ });
+    }
+    write(root, 'package.json', {});
+    for (const invalid of ['{broken', { engineSdk: { selection: null } }, { engineSdk: { officialLocation: './relative' } },
+        { engineSdk: { customEngines: ['relative'] } }]) {
+        write(root, 'store/config.json', invalid);
+        assert.throws(resolve, { code: 'ENGINE_CONFIG_INVALID', message: /config.json/ });
+    }
+    write(root, 'store/config.json', { engineSdk: { selection, customEngines: [path.join(root, 'store', selection.version)] } });
+    assert.throws(resolve, { code: 'ENGINE_CONFIG_INVALID', message: /same directory/ });
+});
+
 test('an explicit path bypasses the project pin only for this call and still checks the actual engine', t => {
     const api = require('cocos-cli/engine-selection');
     const projectRoot = fixture(t);
