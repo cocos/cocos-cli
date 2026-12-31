@@ -185,6 +185,50 @@ test('nested Codex commands retain only the legacy paths they resolve from their
     assert.equal(read(file(nested + target)), '// local to nested package');
 });
 
+test('a Codex layer can invoke a legacy script from the session directory below it', t => {
+    const { file, write, layout, entry, script, cleanup, run } = legacyFixture(t);
+    const settings = 'docs/game-agent/.codex/hooks.json';
+    const hook = { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node ' + entry }] }] } };
+    write(settings, hook);
+    const invoke = () => {
+        const [command, arg] = JSON.parse(read(file(settings))).hooks.UserPromptSubmit[0].hooks[0].command.split(' ');
+        assert.equal(command, 'node');
+        assert.equal(run(process.execPath, [arg], undefined, file(layout)).trim(), 'legacy fixture');
+    };
+    invoke();
+    cleanup();
+    invoke();
+    assert.equal(read(file(layout + '/' + entry)), script);
+
+    // Keep ownership until the last reference is removed, even after another cleanup.
+    write(settings, { hooks: {} });
+    write('docs/.codex/config.toml', 'command = "node ./engine_update.py"\n');
+    cleanup();
+    assert.equal(read(file(layout + '/' + entry)), script);
+    write('docs/.codex/config.toml', '[features]\n');
+    write('docs/game-agent-backup/.codex/hooks.json', hook);
+    cleanup();
+    assert.equal(fs.existsSync(file(layout + '/' + entry)), false);
+});
+
+test('relative ascents can start in a deeper session and reach a sibling of the Codex layer', t => {
+    const { file, write, layout, entry, script, cleanup, run } = legacyFixture(t);
+    const settings = 'docs/game-agent/editor/.codex/hooks.json';
+    const cwd = 'docs/game-agent/editor/ui';
+    write(cwd + '/notes.txt', '');
+    const relative = '../../cocos-game-development/' + entry;
+    const set = command => write(settings, { hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] } });
+    set('node ' + relative);
+    cleanup();
+    assert.equal(run(process.execPath, [relative], undefined, file(cwd)).trim(), 'legacy fixture');
+    set('cd ../.. && cd cocos-game-development && node ' + entry);
+    cleanup();
+    assert.equal(read(file(layout + '/' + entry)), script);
+    set('node ../' + entry);
+    cleanup();
+    assert.equal(fs.existsSync(file(layout + '/' + entry)), false);
+});
+
 test('ordinary install and upgrade do not walk the project to discover nested Codex settings', t => {
     const { game, file, write, home, run } = fixture(t);
     write('assets/ui/.codex/hooks.json', { hooks: {} });

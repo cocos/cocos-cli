@@ -237,6 +237,27 @@ test('migrates only unmodified legacy preview scripts and reuses the project sta
     assert.equal(fs.readFileSync(path.join(root, pin), 'utf8').trim(), sha(fs.readFileSync(launcher)));
 });
 
+test('a session below a Codex layer can still need the old Web launcher and its pin', t => {
+    const { root, put } = fixture(t);
+    const old = 'tools/cocos-game-development/web-playtest/bench-preview.py';
+    const original = 'old client\n';
+    const pinned = sha(original) + '\n';
+    const launcher = put(old, original);
+    const pin = put(installer.PREVIEW_PIN, pinned);
+    const files = { [old]: sha(original), [installer.PREVIEW_PIN]: sha(pinned) };
+    const receipt = put('.cocos-agent/web-install.json', JSON.stringify(files));
+    const settings = put('tools/.codex/config.toml', 'command = "python3 web-playtest/bench-preview.py"\n');
+    const cleanup = () => installClient(root, null, { upgrade: true, cleanupLegacy: true });
+    assert.throws(cleanup, /自动化仍引用/);
+    assert.equal(fs.readFileSync(launcher, 'utf8'), original);
+    assert.equal(fs.readFileSync(pin, 'utf8'), pinned);
+    assert.deepEqual(installer.readJSON(receipt), files);
+    fs.unlinkSync(settings);
+    cleanup();
+    assert.equal(fs.existsSync(launcher), false);
+    assert.notEqual(fs.readFileSync(pin, 'utf8'), pinned);
+});
+
 test('manual Web upgrades restore the launcher and pin on receipt failure and keep concurrent edits', t => {
     const { root, put } = fixture(t);
     installClient(root);

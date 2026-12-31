@@ -771,6 +771,39 @@ function codexConfigFiles(project) {
     return configs;
 }
 
+// A Codex layer can run from any session directory in its subtree. Only
+// directories on the path to a retired file can be the base of its final
+// downward path. Derive those from the receipt, without walking the tree again.
+function sessionDirectories(start, targets) {
+    const dirs = new Set([start]);
+    for (const target of targets) {
+        let dir = path.posix.dirname(target);
+        while (dir !== '.' && (start === '.' || dir.startsWith(start + '/'))) {
+            dirs.add(dir);
+            dir = path.posix.dirname(dir);
+        }
+    }
+    return dirs;
+}
+
+// Any number of leading ".." can be consumed below the layer before the
+// session reaches a candidate directory. Further ascents are bounded by
+// that directory's depth. Exact working directories use ordinary resolution.
+function relativeDestinations(base, file, sessions) {
+    const parts = path.posix.normalize(file).replace(/\/$/, '').split('/');
+    if (!sessions?.has(base) || parts[0] !== '..') return [path.posix.join(base, file).replace(/\/$/, '')];
+    let up = 0;
+    while (parts[up] === '..') ++up;
+    const tail = parts.slice(up).join('/');
+    const destinations = [path.posix.join(base, tail)];
+    while (up > 0 && base !== '.') {
+        base = path.posix.dirname(base);
+        destinations.push(path.posix.join(base, tail));
+        --up;
+    }
+    return destinations;
+}
+
 // Reference checks are an additional veto on explicit cleanup. An empty
 // result never authorizes an ordinary upgrade to remove project files.
 function retiredReferences(project, layout, retired) {
@@ -783,38 +816,32 @@ function retiredReferences(project, layout, retired) {
         if ((origin === project ? targets : absolute).some(target => text.includes(target))) return true;
         const paths = (text.match(/[\p{L}\p{N}_./-]+/gu) || []).filter(file => names.has(path.posix.basename(file)));
         if (!paths.length) return false;
-        // A Codex layer can run below its own directory. Excess ".." may
-        // ascend from that deeper session to the project, even in a cd chain.
-        const from = (base, file) => {
-            const joined = path.posix.join(base, file).replace(/\/$/, '');
-            return codexRoot ? joined.replace(/^(?:\.\.(?:\/|$))+/, '') || '.' : joined;
-        };
         if (codexRoot) {
             // A variable may point at the project or a subtree. Never expand
             // it using the installer's environment or execute hook commands.
             const variables = /(?:\$(?:[\w:]+|\{[^}\r\n]+\}|\([^)\r\n]+\))|%[\w:]+%)["']?\/([\p{L}\p{N}_./-]+)/gu;
             for (const [, suffix] of text.matchAll(variables)) {
-                const tail = from('.', suffix);
+                const tail = path.posix.normalize(suffix).replace(/^(?:\.\.\/)+/, '');
                 if (targets.some(target => target === tail || target.endsWith('/' + tail))) return true;
             }
         }
-        const matches = dir => paths.some(file => targets.includes(from(dir, file)));
         const start = path.relative(project, origin).replaceAll('\\', '/').toLowerCase() || '.';
-        if (matches(start)) return true;
+        const sessions = codexRoot && sessionDirectories(start, targets);
+        const bases = new Set(sessions ?? [start]);
+        const matches = dir => paths.some(file => relativeDestinations(dir, file, sessions).some(dest => targets.includes(dest)));
+        for (const base of bases) if (matches(base)) return true;
 
         const defaults = text.matchAll(/\b(?:working-directory|cwd)["']?\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\s"',}]+))/g);
         const changes = text.matchAll(/\b(?:cd|chdir|pushd|set-location|push-location)\s+(?:(?:\/d|--|-p|-(?:literal)?path)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s"'`;&|,)]+))/g);
-        const bases = new Set([start]);
         for (const [, quoted, literal, bare] of [...defaults, ...changes]) {
             const dir = quoted ?? literal ?? bare;
             if (/[$%]/.test(dir)) return true; // An unresolved base might select this layout.
-            for (const base of [...bases]) {
-                const cwd = path.isAbsolute(dir)
-                    ? path.relative(project.toLowerCase(), dir).replaceAll('\\', '/') || '.'
-                    : from(base, dir);
+            const destinations = path.isAbsolute(dir)
+                ? [path.relative(project.toLowerCase(), dir).replaceAll('\\', '/') || '.']
+                : new Set([...bases].flatMap(base => relativeDestinations(base, dir, sessions)));
+            for (const cwd of destinations) {
                 if (matches(cwd)) return true;
-                // Include intermediate ascents from nested hooks, e.g.
-                // assets/ui -> assets -> project -> docs -> game-agent.
+                // Keep only intermediate directories that can lead to a target.
                 if (cwd === '.' || start.startsWith(cwd + '/') || targets.some(target => target.startsWith(cwd + '/'))) bases.add(cwd);
             }
         }
