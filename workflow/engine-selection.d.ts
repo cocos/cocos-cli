@@ -37,9 +37,33 @@ export interface CustomEngineOptions {
     /** Expected version from the panel. Checked again before activation. */
     version?: string;
 }
-export type CustomEngineStatus =
+export type EngineValidationCode =
+    | 'ENGINE_PATH_INVALID' | 'ENGINE_PATH_MISSING' | 'ENGINE_PATH_UNREADABLE'
+    | 'ENGINE_METADATA_INVALID' | 'ENGINE_VERSION_MISMATCH' | 'ENGINE_TYPE_MISMATCH'
+    | 'ENGINE_BUILD_INCOMPLETE' | 'ENGINE_INCOMPATIBLE' | 'CLI_POLICY_INVALID';
+
+export type EngineDirectoryStatus =
     | { path: string; status: 'ready'; version: string }
-    | { path: string; status: 'missing' | 'incompatible'; reason: string; version?: string };
+    | { path: string; status: 'missing' | 'incompatible'; code: EngineValidationCode; reason: string; file?: string; version?: string };
+export type CustomEngineStatus = EngineDirectoryStatus;
+
+export interface EngineDirectoryOptions extends CustomEngineOptions {
+    /** Omit to detect managed official installations automatically. */
+    type?: EngineBinding['type'];
+}
+export function validateEngineDirectory(directory: string, options?: EngineDirectoryOptions): EngineDirectoryStatus;
+
+export interface EngineSelector {
+    locateEngine(options?: Pick<SelectionOptions, 'explicitPath'>): EngineLocation;
+    selectEngine(options?: Pick<SelectionOptions, 'explicitPath'>): EngineSelection;
+    validateEngineDirectory(directory: string, options?: Omit<EngineDirectoryOptions, 'cliRoot'>): EngineDirectoryStatus;
+    inspectCustomEngine(directory: string, options?: { version?: string }): CustomEngineStatus;
+    addCustomEngine(directory: string, options?: { version?: string }): CustomEngineStatus;
+    listCustomEngines(): ReturnType<typeof listCustomEngines>;
+    activateCustomEngine(directory: string, options?: { version?: string }): ReturnType<typeof activateCustomEngine>;
+    removeCustomEngine: typeof removeCustomEngine;
+}
+export function createEngineSelector(options?: Pick<SelectionOptions, 'cliRoot' | 'projectRoot'>): EngineSelector;
 
 export function locateEngine(options?: SelectionOptions): EngineLocation;
 export function selectEngine(options?: SelectionOptions): EngineSelection;

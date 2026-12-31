@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync, fork } = require('node:child_process');
+const { execFileSync, fork, spawnSync } = require('node:child_process');
 const ts = require('typescript');
 const { resolveEngineSelection, resolveRuntimeEnginePath, resolveEnginePath, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig } = require('../engine-path');
 const cli = path.resolve(__dirname, '../..');
@@ -43,6 +43,93 @@ function compile(root, source, dest) {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
     }).outputText);
 }
+
+test('CLI startup error JSON is opt-in and only carries public failure fields', t => {
+    const root = fixture(t);
+    compile(root, 'src/entry/startup-error.ts', 'startup-error.js');
+    const script = `
+        const { reportStartupFailure } = require('./startup-error');
+        const error = Object.assign(new Error('Missing engine'), {
+            code: 'ENGINE_PATH_MISSING', path: 'missing', backend: { token: 'private' }
+        });
+        if (!reportStartupFailure(error)) console.error(error.message);
+    `;
+    const run = format => {
+        const result = spawnSync(process.execPath, ['-e', script], {
+            cwd: root, encoding: 'utf8', env: { ...process.env, COCOS_CLI_ERROR_FORMAT: format },
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, '');
+        return result.stderr.trim();
+    };
+    assert.equal(run(''), 'Missing engine');
+    assert.deepEqual(JSON.parse(run('json')), {
+        type: 'startup-error', code: 'ENGINE_PATH_MISSING', message: 'Missing engine', path: 'missing',
+    });
+});
+
+test('standalone directory validation returns stable reasons without touching project or global configuration', t => {
+    const { validateEngineDirectory: check } = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const missing = path.join(root, 'missing');
+    assert.equal(check(missing).status, 'missing');
+    assert.equal(check(missing).code, 'ENGINE_PATH_MISSING');
+    assert.equal(check('relative').code, 'ENGINE_PATH_INVALID');
+    assert.equal(check(write(root, 'file', '')).code, 'ENGINE_PATH_INVALID');
+    const dir = engine(root, 'local');
+    assert.deepEqual(check(dir), { path: dir, version: '4.0.0', status: 'ready' });
+    assert.equal(check(dir, { version: '4.0.1' }).code, 'ENGINE_VERSION_MISMATCH');
+    assert.equal(check(dir, { cliRoot: root }).code, 'CLI_POLICY_INVALID');
+    assert.equal(check(engine(root, 'future', '5.0.0')).code, 'ENGINE_INCOMPATIBLE');
+    write(dir, 'cc.config.json', '{');
+    assert.equal(check(dir).code, 'ENGINE_METADATA_INVALID');
+    write(dir, 'cc.config.json', {});
+    const file = 'bin/.cache/dev-cli/web/loader.js';
+    fs.unlinkSync(path.join(dir, file));
+    assert.equal(check(dir).code, 'ENGINE_BUILD_INCOMPLETE');
+    assert.equal(check(dir).file, file);
+    write(dir, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: '4.0.0', revision: 'managed' });
+    assert.equal(check(dir, { type: 'official' }).status, 'ready');
+    assert.equal(check(dir, { type: 'custom' }).code, 'ENGINE_TYPE_MISMATCH');
+    write(dir, 'package.json', '{');
+    assert.equal(check(dir).code, 'ENGINE_METADATA_INVALID');
+    assert.equal(fs.existsSync(process.env.COCOS_ENGINE_STORE), false);
+});
+
+test('independent PinK selectors bind different projects and CLI policies and re-read the files', t => {
+    const api = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const first = engine(root, 'first');
+    const second = engine(root, 'second');
+    const a = path.join(root, 'project A');
+    const b = path.join(root, 'project B');
+    write(a, 'package.json', {});
+    write(b, 'package.json', {});
+    write(root, 'engine-compatibility.json', { ...require('../../engine-compatibility.json'), stable: '~5.0.0' });
+    const options = { projectRoot: a };
+    const one = api.createEngineSelector(options);
+    options.projectRoot = b;
+    const two = api.createEngineSelector(options);
+    const otherCli = api.createEngineSelector({ projectRoot: a, cliRoot: root });
+    one.addCustomEngine(first);
+    two.addCustomEngine(second);
+    one.activateCustomEngine(first);
+    two.activateCustomEngine(second);
+    assert.equal(one.selectEngine().path, first);
+    assert.equal(two.selectEngine().path, second);
+    assert.throws(() => otherCli.selectEngine(), { code: 'ENGINE_INCOMPATIBLE' });
+    assert.equal(otherCli.validateEngineDirectory(first).code, 'ENGINE_INCOMPATIBLE');
+    assert.equal(one.selectEngine({ explicitPath: second }).path, second);
+    assert.equal(one.selectEngine().path, first);
+    assert.equal(api.readGlobalEngineConfig().engine, undefined);
+    fs.renameSync(first, path.join(root, 'moved'));
+    assert.equal(one.listCustomEngines()[0].code, 'ENGINE_PATH_MISSING');
+    assert.throws(() => one.activateCustomEngine(first), { code: 'ENGINE_PATH_MISSING' });
+    assert.throws(() => one.selectEngine(), { code: 'ENGINE_PATH_MISSING', path: first });
+    assert.equal(two.selectEngine().path, second);
+    write(a, 'package.json', '{');
+    assert.throws(() => one.selectEngine(), { code: 'ENGINE_CONFIG_INVALID' });
+});
 
 test('PinK registration, global activation and project activation are independent', async t => {
     const api = require('cocos-cli/engine-selection');

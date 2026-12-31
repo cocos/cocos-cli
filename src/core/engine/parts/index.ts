@@ -336,7 +336,8 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
         const managed = shared.readManagedEngine(located.path);
         if (!managed) return false;
         if (located.version && managed.engineVersion !== located.version) {
-            throw new Error(`cocos.toolchain.engine.version requires ${located.version}; actual ${managed.engineVersion} at ${located.path}`);
+            throw Object.assign(new Error(`cocos.toolchain.engine.version requires ${located.version}; actual ${managed.engineVersion} at ${located.path}`),
+                { code: 'ENGINE_VERSION_MISMATCH', path: located.path });
         }
         await ensureEngineParts(enginePartsCatalog().base, { enginePath: located.path });
         return true;

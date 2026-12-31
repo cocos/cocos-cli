@@ -69,6 +69,49 @@ const selection = engines.selectEngine(options); // 校验引擎和 CLI 兼容�
 console.log(selection.source, selection.path, selection.version);
 ```
 
+#### 检查任意引擎目录
+
+`validateEngineDirectory(directory, options)` 只检查给定的绝对路径，不读写项目和全局绑定，也不要求先登记目录。PinK 可以为每个项目或候选 CLI 单独创建选版实例。实例只保留创建时传入的目录，每次调用都会重新读取相关文件。
+
+```js
+const selector = engines.createEngineSelector({ projectRoot, cliRoot });
+const check = selector.validateEngineDirectory(directory, {
+    type: 'custom',
+    version: '4.0.0', // 可选，传入时校验精确版本
+});
+if (check.status === 'ready') {
+    console.log(check.path, check.version);
+} else {
+    console.warn(check.code, check.reason, check.file);
+}
+```
+
+`type` 可省略。官方分包安装的引擎按运行时要求检查，Web 分包可延后安装。完整安装和自定义引擎需同时具备运行时和 Web 产物。传入 `type: 'custom'` 还会拒绝官方分包的安装标记。只在 `ready` 时允许启用。失败时可按 `code` 显示简短文案，在详情中展示 `reason` 和可选的 `file`。
+
+| 错误码 | 面板提示建议 |
+| --- | --- |
+| `ENGINE_PATH_MISSING` | 引擎路径已失效，可重新选择目录或移除记录 |
+| `ENGINE_PATH_INVALID` | 请选择引擎根目录的绝对路径 |
+| `ENGINE_PATH_UNREADABLE` | 无法读取引擎，请检查目录权限 |
+| `ENGINE_METADATA_INVALID` | 引擎元数据缺失或格式错误 |
+| `ENGINE_VERSION_MISMATCH` | 引擎版本与配置或安装记录不一致 |
+| `ENGINE_TYPE_MISMATCH` | 官方分包安装目录不能用作自定义引擎 |
+| `ENGINE_BUILD_INCOMPLETE` | 引擎构建产物缺失或安装未完成 |
+| `ENGINE_INCOMPATIBLE` | 当前 CLI 不支持此引擎版本或接口 |
+| `CLI_POLICY_INVALID` | 无法读取 CLI 的兼容性配置 |
+
+#### 启动错误
+
+直接调用 `selectEngine()`、`Launcher.startup()` 或 `startProjectBackend()` 时，捕获异常后读取 `error.code` 和 `error.message`。后端进程通过 IPC 传递错误，保留可用的 `path` 和 `file`。选版配置错误使用 `ENGINE_CONFIG_INVALID`。项目配置、导入、服务启动阶段没有更具体的错误码时分别使用 `PROJECT_CONFIG_INVALID`、`PROJECT_IMPORT_FAILED`、`SERVER_START_FAILED`。已有的系统错误码（如 `EADDRINUSE`）会保留。
+
+通过命令行启动 `cocos start-mcp-server` 时，可给子进程设置环境变量 `COCOS_CLI_ERROR_FORMAT=json`。从标准错误流逐行读取 `type` 为 `startup-error` 的 JSON，忽略其他日志。默认保留原有终端提示。
+
+```json
+{"type":"startup-error","code":"ENGINE_PATH_MISSING","message":"Engine directory not found","path":"D:/Projects/GameA/engine"}
+```
+
+#### 管理自定义引擎
+
 面板可以独立列举和添加引擎，即使当前选中的引擎已失效。
 
 ```js

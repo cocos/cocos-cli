@@ -1,3 +1,4 @@
+import { reportStartupFailure } from '../entry/startup-error';
 import chalk from 'chalk';
 import { BaseCommand, CommandUtils } from './base';
 import { startServer } from '../mcp/start-server';
@@ -24,7 +25,8 @@ export class McpServerCommand extends BaseCommand {
 
                     // 验证端口号
                     if (isNaN(port) || port < 1 || port > 65535) {
-                        console.error(chalk.red('Error: Invalid port number. Port must be between 1 and 65535.'));
+                        const message = 'Invalid port number. Port must be between 1 and 65535.';
+                        if (!reportStartupFailure({ code: 'INVALID_PORT', message })) console.error(chalk.red('Error: ' + message));
                         process.exit(1);
                     }
 
@@ -49,8 +51,10 @@ export class McpServerCommand extends BaseCommand {
                     // 保持进程运行
                     process.stdin.resume();
                 } catch (error) {
-                    console.error(chalk.red('Failed to start MCP server'));
-                    console.error(error);
+                    if (!reportStartupFailure(error)) {
+                        console.error(chalk.red('Failed to start MCP server'));
+                        console.error(error);
+                    }
                     process.exit(1);
                 }
             });

@@ -1,3 +1,4 @@
+import { reportStartupFailure } from '../entry/startup-error';
 import { Command } from 'commander';
 import { join, resolve } from 'path';
 import { existsSync, readFileSync } from 'fs';
@@ -24,15 +25,19 @@ export abstract class BaseCommand {
     protected validateProjectPath(projectPath: string): string {
         const resolvedPath = resolve(projectPath);
         if (!existsSync(resolvedPath)) {
-            console.error(chalk.red(`Error: Project path does not exist: ${resolvedPath}`));
+            const message = `Project path does not exist: ${resolvedPath}`;
+            if (!reportStartupFailure({ code: 'PROJECT_NOT_FOUND', message, path: resolvedPath })) console.error(chalk.red('Error: ' + message));
             process.exit(1);
         }
 
         // 检查是否是有效的 Cocos 项目
         const packageJsonPath = join(resolvedPath, 'package.json');
         if (!existsSync(packageJsonPath)) {
-            console.error(chalk.red(`Error: Not a valid Cocos project: ${resolvedPath}`));
-            console.error(chalk.yellow('Expected to find package.json in the project directory.'));
+            const message = `Not a valid Cocos project: ${resolvedPath}`;
+            if (!reportStartupFailure({ code: 'PROJECT_INVALID', message, path: resolvedPath })) {
+                console.error(chalk.red('Error: ' + message));
+                console.error(chalk.yellow('Expected to find package.json in the project directory.'));
+            }
             process.exit(1);
         }
 

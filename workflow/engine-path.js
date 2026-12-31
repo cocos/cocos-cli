@@ -264,7 +264,16 @@ function isCustomPath(selected, project, config = readGlobalEngineConfig()) {
 }
 
 /** Select a directory without loading the engine. An explicit path still has to match the project's version. */
-function locateEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
+function locateEngine(root, options) {
+    try {
+        return locateConfiguredEngine(root, options);
+    } catch (error) {
+        error.code ??= 'ENGINE_CONFIG_INVALID';
+        throw error;
+    }
+}
+
+function locateConfiguredEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
     // Older game tools pass a settings snapshot, sometimes with a type field.
     // A project on disk always takes its binding from package.json.
     const project = projectRoot ? readProjectEngineConfig(projectRoot).engine
@@ -309,40 +318,61 @@ function resolveEngineSelection(root, options = {}) {
     return readEngineIdentity(locateEngine(root, options));
 }
 
-function readEngineIdentity({ path: located, source, type, version: expected }) {
+function readEngineIdentity(location) {
+    return readEngineInstallation(location).selection;
+}
+
+function readEngineInstallation({ path: located, source, type, version: expected }) {
     let selected = located;
+    let code = 'ENGINE_PATH_INVALID';
     const read = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
     try {
+        if (!absoluteDirectory(selected)) throw new Error('Engine path must be an absolute directory');
+        const directory = fs.statSync(selected, { throwIfNoEntry: false });
+        if (!directory) {
+            code = 'ENGINE_PATH_MISSING';
+            throw new Error('Engine directory not found');
+        }
+        if (!directory.isDirectory()) throw new Error('Engine path is not a directory');
         selected = fs.realpathSync(selected);
+        code = 'ENGINE_BUILD_INCOMPLETE';
         assertSdkComplete(selected);
+        code = 'ENGINE_METADATA_INVALID';
         const pkg = read(path.join(selected, 'package.json'));
-        if (typeof pkg.version !== 'string' || !pkg.version.trim()) throw new Error('package.json.version is missing');
+        if (typeof pkg?.version !== 'string' || !pkg.version.trim()) throw new Error('package.json.version is missing');
         const metadataPath = path.join(selected, 'engine-sdk.json');
-        const metadata = fs.existsSync(metadataPath) ? read(metadataPath) : undefined;
-        if (fs.existsSync(metadataPath) && (!metadata || metadata.schemaVersion !== 1 || (metadata.kind !== undefined && metadata.kind !== 'engine')
+        const metadata = fs.statSync(metadataPath, { throwIfNoEntry: false }) ? read(metadataPath) : undefined;
+        if (metadata !== undefined && (!metadata || metadata.schemaVersion !== 1 || (metadata.kind !== undefined && metadata.kind !== 'engine')
             || typeof metadata.revision !== 'string' || !metadata.revision.trim()
             || (metadata.capabilities !== undefined && (!Array.isArray(metadata.capabilities) || metadata.capabilities.some(value => typeof value !== 'string'))))) {
             throw new Error('Invalid engine-sdk.json: expected schemaVersion 1 and revision');
         }
-        if (metadata && metadata.engineVersion !== pkg.version) throw new Error('engine-sdk.json.engineVersion differs from package.json.version');
+        if (metadata && metadata.engineVersion !== pkg.version) {
+            code = 'ENGINE_VERSION_MISMATCH';
+            throw new Error('engine-sdk.json.engineVersion differs from package.json.version');
+        }
         // An engine assembled from downloaded parts records the revision of the engine they were cut from.
         const managed = readManagedEngine(selected);
         // Later pack requests infer ownership from this marker alone. A copied marker
         // must never authorize downloading official files over a custom engine.
         if (type === 'custom' && managed) {
+            code = 'ENGINE_TYPE_MISMATCH';
             throw new Error('A custom engine contains .engine-parts/engine.json. Use a complete custom engine without installer state');
         }
+        code = 'ENGINE_VERSION_MISMATCH';
         if (managed && managed.engineVersion !== pkg.version) throw new Error('Downloaded engine parts belong to a different engine version than package.json.version');
         const revision = metadata?.revision ?? managed?.revision;
         if (expected !== undefined && pkg.version !== expected) throw new Error(`cocos.toolchain.engine.version requires ${expected}; actual ${pkg.version}`);
-        return { path: selected, version: pkg.version, revision, source };
+        return { selection: { path: selected, version: pkg.version, revision, source }, managed: !!managed };
     } catch (error) {
-        throw new Error(`Cannot use Engine SDK at ${selected}: ${error.message}. Configure a valid engine path; no fallback was attempted.`);
+        if (error.code === 'EACCES' || error.code === 'EPERM') code = 'ENGINE_PATH_UNREADABLE';
+        throw Object.assign(new Error(`Cannot use Engine SDK at ${selected}: ${error.message}. Configure a valid engine path; no fallback was attempted.`),
+            { code, path: selected });
     }
 }
 
 module.exports = {
     assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveRuntimeEnginePath, resolveEngineSelection, locateEngine,
-    absoluteDirectory, sameInstallation, customPaths, uniqueCustomPaths, readEngineIdentity, updateMachine, isCustomPath, isDefaultOfficialPath,
+    absoluteDirectory, sameInstallation, customPaths, uniqueCustomPaths, readEngineIdentity, readEngineInstallation, updateMachine, isCustomPath, isDefaultOfficialPath,
     globalEngineConfigPath, updateProjectPackage, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
 };

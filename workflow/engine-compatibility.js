@@ -34,26 +34,39 @@ function matchEngineVersion(version, policy) {
     return { supported: !!rule, experimental: !!rule?.experimental, reason: 'Undeclared prerelease series or sequence' };
 }
 
-function failure(selection, policy, reason) {
-    return new Error(`[Engine compatibility] ${reason}. Engine: ${selection.version} at ${selection.path}. Supported: ${describePolicy(policy)}. Use a compatible, complete Engine SDK or update the CLI.`);
+function failure(selection, policy, reason, code = 'ENGINE_INCOMPATIBLE', file) {
+    return Object.assign(new Error(`[Engine compatibility] ${reason}. Engine: ${selection.version} at ${selection.path}. Supported: ${describePolicy(policy)}. Use a compatible, complete Engine SDK or update the CLI.`),
+        { code, path: selection.path, ...(file ? { file } : {}) });
 }
 
 function checkEngineCompatibility(selection, root, profile = 'source') {
-    const policy = readPolicy(root);
+    let policy;
+    try {
+        policy = readPolicy(root);
+    } catch (error) {
+        throw Object.assign(error, { code: 'CLI_POLICY_INVALID' });
+    }
     const match = matchEngineVersion(selection.version, policy);
-    if (!match.supported) throw failure(selection, policy, match.reason);
+    if (!match.supported) throw failure(selection, policy, match.reason,
+        semver.valid(selection.version) ? 'ENGINE_INCOMPATIBLE' : 'ENGINE_METADATA_INVALID');
     if (!['source', 'runtime', 'web'].includes(profile)) throw failure(selection, policy, `Unknown validation profile ${profile}`);
     const profiles = profile === 'source' ? ['source'] : profile === 'runtime' ? ['source', 'runtime'] : ['source', 'runtime', 'web'];
     for (const file of profiles.flatMap(name => policy.requiredFiles[name])) {
         try {
             if (!fs.statSync(path.join(selection.path, file)).isFile()) throw new Error('not a file');
-        } catch { throw failure(selection, policy, `Missing required ${profile} file: ${file}`); }
+        } catch (error) {
+            if (error.code === 'EACCES' || error.code === 'EPERM') throw failure(selection, policy, `Cannot read ${file}`, 'ENGINE_PATH_UNREADABLE', file);
+            throw failure(selection, policy, `Missing required ${profile} file: ${file}`, 'ENGINE_BUILD_INCOMPLETE', file);
+        }
     }
     for (const file of ['cc.config.json', 'editor/engine-features/render-config.json']) {
         try {
             const config = JSON.parse(fs.readFileSync(path.join(selection.path, file), 'utf8'));
             if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected an object');
-        } catch { throw failure(selection, policy, `Invalid required configuration: ${file}`); }
+        } catch (error) {
+            if (error.code === 'EACCES' || error.code === 'EPERM') throw failure(selection, policy, `Cannot read ${file}`, 'ENGINE_PATH_UNREADABLE', file);
+            throw failure(selection, policy, `Invalid required configuration: ${file}`, 'ENGINE_METADATA_INVALID', file);
+        }
     }
     return match;
 }

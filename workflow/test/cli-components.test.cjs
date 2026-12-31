@@ -228,7 +228,9 @@ test('PinK can use the published entry without a CLI runtime or an installed eng
     require('node:child_process').execFileSync(process.execPath, ['-e', `
         const assert = require('node:assert/strict');
         const api = require('cocos-cli/engine-selection');
-        assert.deepEqual(api.listCustomEngines(), []);
+        const selector = api.createEngineSelector();
+        assert.equal(selector.validateEngineDirectory(process.env.COCOS_ENGINE_STORE).code, 'ENGINE_PATH_MISSING');
+        assert.deepEqual(selector.listCustomEngines(), []);
         assert.equal(api.locateEngine().configured, false);
         assert.throws(() => api.selectEngine(), /Cannot use Engine SDK/);
         assert.equal(require('node:fs').existsSync(process.env.COCOS_ENGINE_STORE), false);

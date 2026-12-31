@@ -6,6 +6,7 @@
  * 只装了入口时，它按 commands.json 认命令和参数：帮助、版本不下载任何东西；
  * 真要执行一个命令时，先把这个命令所在的组件、以及 --platform 指的平台组件装好，再把同一份命令行交给装好的运行时。
  */
+import { reportStartupFailure } from './startup-error';
 import { Command } from 'commander';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -87,6 +88,9 @@ async function main(): Promise<void> {
     }
     const manifest = readManifest();
     const program = new Command();
+    if (process.env.COCOS_CLI_ERROR_FORMAT === 'json') {
+        program.exitOverride().configureOutput({ writeErr: () => {} });
+    }
     program.name(install.command).description(manifest.program.description).version(install.cliVersion);
     addOptions(program, manifest.program.options);
     program.configureHelp({ sortSubcommands: true, subcommandTerm: command => command.name() });
@@ -103,6 +107,7 @@ async function main(): Promise<void> {
 }
 
 main().catch(error => {
-    console.error('Error:', error instanceof Error ? error.message : error);
+    if (error?.exitCode === 0) return;
+    if (!reportStartupFailure(error)) console.error('Error:', error instanceof Error ? error.message : error);
     process.exit(1);
 });
