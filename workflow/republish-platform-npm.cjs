@@ -101,12 +101,11 @@ async function runPublisher(directory, args, downloadBase) {
 async function republishPlatformNpm(root, repository, { npmReleaseId, downloadBase = process.env.COCOS_NPM_URL?.trim(),
     partner = npmComponentsDefaults.partner, environment = npmComponentsDefaults.environment, forceRebuild = false } = {}) {
     const parent = dirname(await fs.realpath(root));
-    const branch = npmReleaseId ? 'remote-key-management' : 'main';
-    const directory = join(parent, npmReleaseId ? 'cocos-platform-protection-npm' : 'cocos-platform-protection');
-    // An explicit release ID makes the publisher dispatch a new build instead of reusing a CDN release.
-    const args = npmReleaseId
-        ? ['--', '--ref', branch, '--partner', partner, '--env', environment, '--release-id', npmReleaseId]
-        : ['--', '--partner', 'cocos-cli', ...(forceRebuild ? ['--release-id', 'cli-sdk-' + randomUUID()] : [])];
+    const branch = 'remote-key-management';
+    const directory = join(parent, 'cocos-platform-protection-npm');
+    const args = ['--', '--ref', branch, '--partner', partner, '--env', environment];
+    const releaseId = npmReleaseId || (forceRebuild ? 'cli-sdk-' + randomUUID() : undefined);
+    if (releaseId) args.push('--release-id', releaseId);
     const lock = join(parent, '.cocos-platform-protection-release.lock');
     return withDirectoryLock(lock, async () => {
         await checkoutBranch(parent, directory, repository, branch);

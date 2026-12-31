@@ -53,26 +53,13 @@ describe('the access token a build acts with', () => {
         });
     });
 
-    describe('for any other client', () => {
-        const env = { COCOS_OAUTH_CLIENT_ID: 'partner' };
-
-        it('is what its platform put into OPENPAAS_ACCESS_TOKEN, and a sign-in on the machine is not looked at', () => {
-            writeSession(sessionFile, { access_token: 'stored', expire_at: NOW + 1, client_id: 'partner' });
-            expect(resolve({ ...env, OPENPAAS_ACCESS_TOKEN: ' provided ' })).toEqual({ clientId: 'partner', source: 'environment', accessToken: 'provided' });
-        });
-
-        it('is missing when the variable is not set or empty, also with a sign-in of that client on the machine', () => {
-            writeSession(sessionFile, { access_token: 'stored', expire_at: NOW + 1, client_id: 'partner' });
-            for (const value of [undefined, '', '  ']) {
-                const result = missing(value === undefined ? env : { ...env, OPENPAAS_ACCESS_TOKEN: value });
-                expect(result).toEqual({ clientId: 'partner', source: 'environment', missing: 'not-set' });
-                expect(describeMissingBuildToken(result, 'Building openpaas'))
-                    .toBe('Building openpaas as client partner needs the access token its platform provides in OPENPAAS_ACCESS_TOKEN, and the variable is not set.');
-            }
-        });
-
-        it('does not read another variable in its place', () => {
-            expect(missing({ ...env, SUD_ACCESS_TOKEN: 'old-name', ACCESS_TOKEN: 'bare-name' }).missing).toBe('not-set');
-        });
+    it('uses matching OAuth sessions for CLI clients including the pink npm channel', () => {
+        const env = { COCOS_OAUTH_CLIENT_ID: 'opengame', OPENPAAS_ACCESS_TOKEN: 'unrelated' };
+        expect(missing(env).missing).toBe('not-signed-in');
+        writeSession(sessionFile, { access_token: 'stored', expire_at: NOW + 1, client_id: 'opengame' });
+        expect(resolve(env)).toEqual({ clientId: 'opengame', source: 'sign-in', accessToken: 'stored' });
+        expect(missing({ ...env, COCOS_OAUTH_CLIENT_ID: 'partner' }).missing).toBe('other-client');
+        writeSession(sessionFile, { access_token: 'stored', expire_at: NOW + 1, client_id: 'pink' });
+        expect(resolve({ ...env, COCOS_OAUTH_CLIENT_ID: 'pink' })).toMatchObject({ source: 'sign-in', accessToken: 'stored' });
     });
 });

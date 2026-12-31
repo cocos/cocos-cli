@@ -42,9 +42,22 @@ CLI 发布包、独立 CLI SDK 和 npm 组件保留各依赖所需的 `typescrip
 
 ### 从 CDN 使用已发布的平台插件
 
-在打包机上将 `COCOS_NPM_URL` 设为平台 npm 包的完整下载目录 URL，即可启用 CDN 平台包流程。CLI 从该目录的 `locks/latest.json` 读取最近一次完整发布的锁文件 SHA-256，也可用 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 显式指定。两种方式都会通过 GitHub API 校验锁中的每个 commit 是否等于对应 `cocos-pal-*` 默认分支的当前 HEAD。无法读取仓库时，CLI 会终止打包。
+SDK 和 npm 发布的外部平台插件统一使用远程密钥，由 `cocos-platform-protection` 的 `remote-key-management` 分支打包。旧版内置密钥插件需要重新发布。内置 Web 和 Native 平台保持原有流程，构建时无需登录或请求平台密钥。选择受保护的外部插件时才需要鉴权。
 
-在打包机配置可读取各平台仓库的 `COCOS_SOURCE_READ_TOKEN`，或使用已登录且有相同读取权限的 GitHub CLI。使用 GitHub Actions 时，将 `COCOS_NPM_URL` 配置为 CLI 仓库的 Actions Secret。自托管打包机已有符合权限的 GitHub CLI 登录时，`COCOS_SOURCE_READ_TOKEN` 可留空。要启用自动跟随 CDN 索引，清除之前固定的 `COCOS_PLATFORM_RELEASE_LOCK_SHA256` 值。
+| 产物 | 平台包渠道 | 获取 accessToken |
+| --- | --- | --- |
+| PinK 无引擎 SDK（Electron 的 `cocos-sdk` 或 `npm run pack:cli-sdk`） | `pink` | 由 PinK 扩展宿主获取 |
+| 带引擎的 Node.js CLI | `npm` | OAuth，客户端为 `cocos-cli` |
+| npm 组件（包括 `pink`）及其他渠道 SDK | 对应 partner | OAuth，客户端与密钥渠道匹配 |
+
+- 仅无引擎 PinK SDK 在最终插件清单中写入 `cocosPlatformAuth: "pink"`。构建时调用 `vscode.authentication.getSession('pink', [], { createIfNone: true })`，复用已有会话或提示登录。密钥服务返回 401 时请求新会话并重试一次，用户取消则终止。需要在扩展宿主中运行。
+- 其他方式先用 `cocos auth` 登录。非默认客户端需要在登录和构建时设置相同的 `COCOS_OAUTH_CLIENT_ID`，与包的 `cocosPlatformKey.channelCode` 一致。不同客户端各自保存 OAuth 会话。`OPENPAAS_ACCESS_TOKEN` 不能代替平台密钥授权。
+- `COCOS_SDK_PLATFORM_PARTNER` 指定无引擎 SDK 的渠道。未指定时沿用标准 CDN 地址中的渠道，旧地址或未带渠道时默认使用 `pink`。`COCOS_NPM_COMPONENTS_ENVIRONMENT` 指定密钥环境，可选 `dev`、`fat`、`prod`，默认沿用地址中的环境或使用 `prod`。测试环境需显式设置，登录服务与密钥服务须处于同一环境。
+- 标准 CDN 目录为 `npm/v1/<partner>/<environment>/`。打包时按产物替换标准目录或旧的 `npm/v1/cocos-cli/` 后缀。自定义镜像同时发布两个渠道时，在地址中使用 `{partner}`、`{environment}` 占位符。
+
+在打包机上将 `COCOS_NPM_URL` 设为平台 npm 包的完整下载目录 URL，即可启用 CDN 平台包流程。CLI 从该目录的 `locks/latest.json` 读取最近一次完整发布的锁文件 SHA-256，也可分别用 `COCOS_PLATFORM_RELEASE_LOCK_SHA256`（无引擎 SDK）和 `COCOS_NODE_PLATFORM_RELEASE_LOCK_SHA256`（带引擎 CLI）固定各自的发布锁。两种方式都会通过 GitHub API 校验锁中的每个 commit 是否等于对应 `cocos-pal-*` 默认分支的当前 HEAD。无法读取仓库时，CLI 会终止打包。
+
+在打包机配置可读取各平台仓库的 `COCOS_SOURCE_READ_TOKEN`，或使用已登录且有相同读取权限的 GitHub CLI。使用 GitHub Actions 时，将 `COCOS_NPM_URL` 配置为 CLI 仓库的 Actions Secret。自托管打包机已有符合权限的 GitHub CLI 登录时，`COCOS_SOURCE_READ_TOKEN` 可留空。要启用自动跟随 CDN 索引，清除对应的发布锁变量。
 
 在打包机上配置 `COCOS_PLATFORM_PROTECTION_REPO` 后，启用上传的 `npm run release` 和非预演模式的 `npm run pack:cli-sdk` 可以自动补发过期的 SDK 平台包。仅生成本地 ZIP 时，若 SDK 平台包过期，打包会停止。
 

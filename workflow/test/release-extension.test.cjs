@@ -21,6 +21,7 @@ async function fixture(t) {
         await fs.rm(root, { recursive: true, force: true });
     });
     for (const key of keys) delete process.env[key];
+    process.env.COCOS_RELEASE_EXTENSION_DIR = root; // Ignore the developer's config.local.json.
     return { root, files: [{ path: 'dist/index.js' }], target: 'release' };
 }
 
@@ -210,7 +211,7 @@ test('SDK downloads alone do not enable platform npm downloads', async t => {
     assert.equal((await prepareReleaseFiles(input)).files, input.files);
 });
 
-test('SDK inputs reject server-managed plugins from local files and release extensions', async t => {
+test('SDK inputs reject malformed remote identities from local files and release extensions', async t => {
     const input = await fixture(t);
     process.env.COCOS_RELEASE_EXTENSION_DIR = input.root;
     const path = 'packages/platforms/sudv2/package.json';
@@ -270,6 +271,7 @@ test('Git checkout runs the pinned entry and removes its temporary checkout', as
     await fs.writeFile(entry, 'throw new Error("Wrong extension revision");');
     git('commit', '-qam', 'Advance the branch');
 
+    delete process.env.COCOS_RELEASE_EXTENSION_DIR;
     process.env.COCOS_RELEASE_EXTENSION_REPO = input.root;
     process.env.COCOS_RELEASE_EXTENSION_REVISION = 'main';
     await assert.rejects(prepareReleaseFiles(input), /full Git commit SHA/);

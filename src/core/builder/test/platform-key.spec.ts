@@ -1,7 +1,9 @@
 /**
  * 用服务端密钥加密发布的平台包：配置和钩子要先拿登录身份领到密钥才能加载。
- * 领密钥就是构建鉴权：领不到，平台不加载，构建以领不到的原因失败；这里不替用户登录。
+ * 领密钥就是构建鉴权：领不到，平台不加载，构建以领不到的原因失败；只有 PinK 无引擎 SDK 会向宿主请求登录。
  */
+const mockGetSession = jest.fn();
+jest.mock('vscode', () => ({ authentication: { getSession: mockGetSession } }), { virtual: true });
 const mockEnsurePlatformComponents = jest.fn(async (_platform: string) => [] as string[]);
 
 jest.mock('../../../entry/components', () => ({
@@ -43,7 +45,7 @@ jest.mock('../../../global', () => ({
     GlobalPaths: { workspace: '/tmp/test-workspace' },
 }));
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import * as oauth from '../../auth/oauth';
@@ -102,13 +104,14 @@ describe('platform packages released with a server-managed key', () => {
      * 一个加密发布的平台包，形状和发布工具产出的一样：package.json 里记着密钥的身份，配置和钩子的入口在 loader/ 下，
      * loader/loader.cjs 带 initialize 和 close。没有领到密钥时加载配置或钩子会抛错，和真的加载器一样。
      */
-    const protectedPlugin = (directory: string, name: string, platform: string, identity: unknown = { ...IDENTITY, platformCode: platform }) => {
+    const protectedPlugin = (directory: string, name: string, platform: string, identity: unknown = { ...IDENTITY, platformCode: platform }, pinkSdk = false) => {
         const target = join(directory, name);
         mkdirSync(join(target, 'loader'), { recursive: true });
         writeFileSync(join(target, 'package.json'), JSON.stringify({
             name,
             contributes: { builder: { register: true, platform, config: './loader/config.cjs', hooks: './loader/hooks.cjs' } },
             cocosPlatformKey: identity,
+            ...(pinkSdk && { cocosPlatformAuth: 'pink' }),
         }));
         writeFileSync(join(target, 'loader', 'loader.cjs'), `
             const root = require('node:fs').realpathSync.native(require('node:path').resolve(__dirname, '..'));
@@ -155,6 +158,7 @@ describe('platform packages released with a server-managed key', () => {
         shared.__loaders = {};
         service = jest.fn<ReturnType<KeyService>, Parameters<KeyService>>(() => undefined);
         shared.__keyService = service;
+        mockGetSession.mockReset();
         mockEnsurePlatformComponents.mockReset().mockResolvedValue([]);
         jest.spyOn(oauth, 'defaultSessionFile').mockReturnValue(sessionFile);
         jest.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -400,55 +404,86 @@ describe('platform packages released with a server-managed key', () => {
             expect(service).not.toHaveBeenCalled();
         });
 
-        describe('as another client than cocos-cli, a platform that runs the CLI for its users', () => {
+        it('requires the matching OAuth client for a non-PinK partner and ignores environment tokens', async () => {
+            const partner = { ...IDENTITY, channelCode: 'opengame' };
+            const authorize = () => openPlatformKey(directory, 'openpaas', partner);
+            process.env.OPENPAAS_ACCESS_TOKEN = OTHER_TOKEN;
+            expect((await failure(authorize)).failure).toBe('sign-in-required');
+            process.env.COCOS_OAUTH_CLIENT_ID = 'opengame';
+            expect((await failure(authorize)).failure).toBe('sign-in-required');
+            signIn(TOKEN, 'opengame');
+            await authorize();
+            expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }]);
+            service.mockReturnValue('Key request failed (HTTP 401)');
+            expect((await failure(authorize)).message).toContain('Run cocos auth');
+            expect(mockGetSession).not.toHaveBeenCalled();
+        });
+
+        it('uses OAuth for a pink npm plugin without the SDK marker', async () => {
+            process.env.COCOS_OAUTH_CLIENT_ID = 'pink';
+            signIn(TOKEN, 'pink');
+            const identity = readPlatformKeyIdentity({
+                cocosPlatformKey: { ...IDENTITY, channelCode: 'pink', auth: 'pink' },
+            }, 'openpaas')!;
+            await openPlatformKey(directory, 'openpaas', identity);
+            expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }]);
+            expect(mockGetSession).not.toHaveBeenCalled();
+        });
+
+        describe('PinK host authorization', () => {
+            const pink = readPlatformKeyIdentity({
+                cocosPlatformKey: { ...IDENTITY, channelCode: 'pink' }, cocosPlatformAuth: 'pink',
+            }, 'openpaas')!;
+            const authorize = () => openPlatformKey(directory, 'openpaas', pink);
             beforeEach(() => {
-                process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
-            });
-
-            it('asks with the token the platform provides in OPENPAAS_ACCESS_TOKEN, and does not look at a sign-in on the machine', async () => {
-                signIn(OTHER_TOKEN, 'trae-connector');
-                process.env.OPENPAAS_ACCESS_TOKEN = ` ${TOKEN} `;
-                await open();
-                expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }]);
-                // 没有本机登录也一样
-                signIn(undefined);
-                await open();
-                expect(loaderOf(directory).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }, { accessToken: TOKEN, environment: 'dev' }]);
-            });
-
-            it('fails without asking the service when the variable is not set, also with a sign-in of that client on the machine', async () => {
-                const startLogin = jest.spyOn(oauth, 'startLogin');
-                signIn(TOKEN, 'trae-connector');
-                const error = await failure();
-                expect(error.failure).toBe('token-required');
-                expect(error.message).toBe('Building openpaas as client trae-connector needs the access token its platform provides in OPENPAAS_ACCESS_TOKEN, and the variable is not set.');
-                expect(service).not.toHaveBeenCalled();
-                expect(startLogin).not.toHaveBeenCalled();
-            });
-
-            it('a refused token is the platform\'s to renew: the error names the variable and not cocos auth', async () => {
-                process.env.OPENPAAS_ACCESS_TOKEN = TOKEN;
-                service.mockReturnValue('Key request failed (HTTP 401)');
-                const refused = await failure();
-                expect(refused.failure).toBe('sign-in-rejected');
-                expect(refused.message).toBe('The access token in OPENPAAS_ACCESS_TOKEN is not accepted for building openpaas (HTTP 401): it has expired, or it does not come from the dev service this package belongs to. Provide a current one in OPENPAAS_ACCESS_TOKEN, then build again.');
-                service.mockReturnValue('Key request failed (HTTP 403)');
-                expect((await failure()).message).toMatch(/not allowed for this access token in OPENPAAS_ACCESS_TOKEN \(HTTP 403\).*partner of client trae-connector/);
-            });
-
-            it('asks again when the platform provides another token, and refuses when it provides none or the client changes', async () => {
-                process.env.OPENPAAS_ACCESS_TOKEN = TOKEN;
-                await open();
+                mockGetSession.mockReset().mockResolvedValue({ accessToken: TOKEN });
+                signIn(OTHER_TOKEN);
                 process.env.OPENPAAS_ACCESS_TOKEN = OTHER_TOKEN;
-                await open();
-                expect(loaderOf(directory).requests.map((request) => request.accessToken)).toEqual([TOKEN, OTHER_TOKEN]);
-                // 换回默认的 client：环境变量里的令牌不算数，这次用不了
-                delete process.env.COCOS_OAUTH_CLIENT_ID;
-                expect((await failure()).failure).toBe('sign-in-required');
-                process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
-                delete process.env.OPENPAAS_ACCESS_TOKEN;
-                expect((await failure()).failure).toBe('token-required');
-                expect(loaderOf(directory).requests).toHaveLength(2);
+            });
+
+            it('coalesces prompts and renews once after HTTP 401', async () => {
+                service.mockReturnValueOnce('Key request failed (HTTP 401)');
+                mockGetSession.mockResolvedValueOnce({ accessToken: OTHER_TOKEN });
+                await Promise.all([authorize(), authorize()]);
+                expect(mockGetSession.mock.calls).toEqual([
+                    ['pink', [], { createIfNone: true }], ['pink', [], { forceNewSession: true }],
+                ]);
+                expect(loaderOf(directory).requests.map(r => r.accessToken)).toEqual([OTHER_TOKEN, TOKEN]);
+                const key = await usePlatformKey(directory, 'openpaas', pink);
+                expect(key.pinkToken?.()).toBe(TOKEN);
+                key.release();
+                expect(key.pinkToken?.()).toBeUndefined();
+            });
+
+            it('holds the session used by the loader even if PinK rotates it on every lookup', async () => {
+                mockGetSession.mockResolvedValueOnce({ accessToken: OTHER_TOKEN });
+                const key = await usePlatformKey(directory, 'openpaas', pink);
+                expect(mockGetSession).toHaveBeenCalledTimes(1);
+                expect(key.pinkToken?.()).toBe(OTHER_TOKEN);
+                expect(JSON.stringify(key)).not.toContain(OTHER_TOKEN);
+                await key.run(async () => {
+                    const nested = await usePlatformKey(directory, 'openpaas', pink);
+                    expect(nested.pinkToken?.()).toBe(OTHER_TOKEN);
+                    nested.release();
+                });
+                key.release();
+            });
+
+            it('does not fall back to OAuth or the environment after cancellation', async () => {
+                mockGetSession.mockRejectedValueOnce(new Error(TOKEN));
+                const error = await failure(authorize);
+                expect(error.failure).toBe('token-required');
+                expect(error.message).not.toContain(TOKEN);
+                expect(service).not.toHaveBeenCalled();
+            });
+
+            it('does not renew on 403 or retry a rejected renewal', async () => {
+                service.mockReturnValueOnce('Key request failed (HTTP 403)');
+                expect((await failure(authorize)).failure).toBe('not-allowed');
+                expect(mockGetSession).toHaveBeenCalledTimes(1);
+                service.mockReturnValue('Key request failed (HTTP 401)');
+                expect((await failure(authorize)).failure).toBe('sign-in-rejected');
+                expect(mockGetSession).toHaveBeenCalledTimes(3);
             });
         });
 
@@ -492,7 +527,7 @@ describe('platform packages released with a server-managed key', () => {
             process.env.OPENPAAS_ACCESS_TOKEN = TOKEN;
             const error = await failure();
             expect(error.failure).toBe('sign-in-required');
-            expect(error.message).toBe('Building openpaas needs a sign-in. Run cocos auth, then build again. OPENPAAS_ACCESS_TOKEN is set, and is read only for another client than cocos-cli (COCOS_OAUTH_CLIENT_ID).');
+            expect(error.message).toBe('Building openpaas needs a sign-in. Run cocos auth, then build again. OPENPAAS_ACCESS_TOKEN cannot replace OAuth sign-in.');
             expect(error.message).not.toContain(TOKEN);
             expect(service).not.toHaveBeenCalled();
         });
@@ -538,7 +573,8 @@ describe('platform packages released with a server-managed key', () => {
         it('reads the key a package names, and refuses one that names it incompletely', () => {
             expect(readPlatformKeyIdentity({}, 'web-mobile')).toBeUndefined();
             expect(readPlatformKeyIdentity({ cocosPlatformKey: { ...IDENTITY, extra: 1 } }, 'openpaas')).toEqual(IDENTITY);
-            for (const broken of [null, 'dev', {}, { ...IDENTITY, releaseId: '' }, { ...IDENTITY, environment: undefined }]) {
+            expect(() => readPlatformKeyIdentity({ cocosPlatformTargets: ['win32-x64'] }, 'openpaas')).toThrow('remote-key package');
+            for (const broken of [null, 'dev', {}, { ...IDENTITY, platformCode: 'another' }, { ...IDENTITY, releaseId: '' }, { ...IDENTITY, environment: undefined }]) {
                 expect(() => readPlatformKeyIdentity({ cocosPlatformKey: broken }, 'openpaas')).toThrow('names its key incompletely');
             }
         });
@@ -555,6 +591,47 @@ describe('platform packages released with a server-managed key', () => {
             jest.spyOn(internals, 'registerContribution').mockImplementation(async (input) => {
                 manager.platformConfig[input.platform] = { platformType: 'HTML5' } as never;
             });
+        });
+
+        it('registers and uses built-in Web and native targets without a session or key', async () => {
+            const read = jest.spyOn(oauth, 'readSession');
+            const targets = ['web-mobile', 'web-desktop', 'android', 'ios', 'windows', 'mac'];
+            for (const name of targets) {
+                const dir = plainPlugin(builtin, name, name, 'builtin');
+                const manifest = JSON.parse(readFileSync(join(__dirname, '..', 'platforms', name, 'package.json'), 'utf8'));
+                manifest.contributes.builder.config = './config.js';
+                writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest));
+            }
+            const locked = protectedPlugin(extra, 'sudv2', 'openpaas', { ...IDENTITY, channelCode: 'pink' }, true);
+            await manager.init();
+            await manager.registerAllPlatform();
+            for (const name of targets) {
+                await expect(manager.ensurePlatform(name)).resolves.toBe(true);
+                await expect(manager.usePlatformKey(name)).resolves.toBeUndefined();
+            }
+            expect(read).not.toHaveBeenCalled();
+            expect(mockGetSession).not.toHaveBeenCalled();
+            expect(service).not.toHaveBeenCalled();
+            expect(loaderOf(locked).configLoads).toBe(0);
+        });
+
+        it('asks the PinK host only when the marked SDK plugin is selected', async () => {
+            const read = jest.spyOn(oauth, 'readSession');
+            const dir = protectedPlugin(extra, 'sudv2', 'openpaas', { ...IDENTITY, channelCode: 'pink' }, true);
+            mockGetSession.mockResolvedValue({ accessToken: TOKEN });
+            await manager.init();
+            await manager.registerAllPlatform();
+            expect(mockGetSession).not.toHaveBeenCalled();
+            await expect(manager.ensurePlatform('openpaas')).resolves.toBe(true);
+            const key = await manager.usePlatformKey('openpaas');
+            try {
+                expect(mockGetSession).toHaveBeenCalledWith('pink', [], { createIfNone: true });
+                expect(read).not.toHaveBeenCalled();
+                expect(loaderOf(dir).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }]);
+                expect(key?.pinkToken?.()).toBe(TOKEN);
+            } finally {
+                key?.release();
+            }
         });
 
         it('scanning neither loads the configuration of a protected package nor asks for its key', async () => {

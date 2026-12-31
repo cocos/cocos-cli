@@ -34,9 +34,7 @@ export const OAUTH_CLIENT_ID = 'cocos-cli';
  * The client this program runs as. COCOS_OAUTH_CLIENT_ID names another registered client, which is how a
  * partner's platform runs this program under its own identity; without it the client is the one above.
  *
- * Only the client above signs in here (startLogin). Another client takes the token its platform provides
- * (build-token.ts), so a sign-in made as that client would be read by nothing, and it would replace the one
- * stored for the client above.
+ * The PinK SDK uses the extension host. All CLI clients have separate OAuth sessions.
  */
 export function resolveClientId(env: NodeJS.ProcessEnv = process.env): string {
     const value = env.COCOS_OAUTH_CLIENT_ID?.trim();
@@ -243,8 +241,10 @@ export function createPkcePair(): PkcePair {
     return { verifier, challenge: codeChallenge(verifier) };
 }
 
-export function defaultSessionFile(): string {
-    return join(homedir(), '.cocos-cli', 'auth.json');
+export function defaultSessionFile(clientId = resolveClientId()): string {
+    // Keep the original CLI session and avoid using a client ID as a path.
+    const name = clientId === OAUTH_CLIENT_ID ? 'auth' : 'auth-' + createHash('sha256').update(clientId).digest('hex');
+    return join(homedir(), '.cocos-cli', name + '.json');
 }
 
 export function buildAuthorizeUrl(
@@ -484,9 +484,6 @@ export async function startLogin(options: {
     const log = options.log ?? ((line: string) => console.log(line));
     // Fail on a bad COCOS_AUTH_URL, COCOS_TOKEN_URL or COCOS_OAUTH_CLIENT_ID before opening a browser or accepting a callback.
     const clientId = resolveClientId();
-    if (clientId !== OAUTH_CLIENT_ID) {
-        throw new Error(`cocos auth signs in as the client ${OAUTH_CLIENT_ID}, and COCOS_OAUTH_CLIENT_ID names ${clientId}. Another client does not sign in here: its platform provides the access token of its builds. Nothing was signed in, and the stored sign-in is unchanged. Unset COCOS_OAUTH_CLIENT_ID to sign in as ${OAUTH_CLIENT_ID}.`);
-    }
     const endpoints = await resolveEndpoints(process.env, options.fetchImpl, options.metadataTimeoutMs);
     const state = randomBytes(32).toString('base64url');
     // The verifier stays in this process; only its hash goes through the browser.

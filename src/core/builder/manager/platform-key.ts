@@ -12,13 +12,12 @@ import { isPlatformAccessTokenGiven } from './platform-token';
  * The request and the key stay inside the loader's native code; this program hands over the token and never
  * sees the key.
  *
- * The token is the one build-token.ts describes: the sign-in stored on this machine for the client cocos-cli,
- * OPENPAAS_ACCESS_TOKEN for any other client.
+ * Only the engine-free PinK SDK requests a host session. All other packages use OAuth, including the pink npm channel.
  *
  * Fetching the key is the authorization of the build: without a token the service accepts for this package,
  * the platform does not load, and what is built for it fails with one of the errors below. Every build asks
- * again, and a key the service no longer releases ends with the tasks that were running with it. Nothing here
- * signs in on its own. The caller, a person or an agent, reads the error and decides.
+ * again, and a key the service no longer releases ends with the tasks that were running with it. PinK may prompt for
+ * sign-in here. OAuth clients sign in separately with cocos auth.
  *
  * A package holds one key at a time: its loader drops the key it holds when it asks again. So one task runs
  * with a package at a time, together with what it starts itself (child platforms, later stages). Each task runs
@@ -28,14 +27,16 @@ import { isPlatformAccessTokenGiven } from './platform-token';
 export interface PlatformKeyIdentity {
     releaseId: string;
     channelCode: string;
+    /** Set by the engine-free PinK SDK packer, never inferred from the login channel alone. */
+    auth?: 'pink';
     platformCode: string;
     environment: string;
 }
 
 export type PlatformKeyFailure =
-    /** The client is cocos-cli and there is no stored sign-in to ask with: none, an expired one, or one made as another client. */
+    /** Missing or expired OAuth session. */
     | 'sign-in-required'
-    /** The client is another one, and its platform did not provide the token in OPENPAAS_ACCESS_TOKEN. */
+    /** PinK could not supply a session. */
     | 'token-required'
     /** The service did not accept the token (HTTP 401): expired, revoked or not its own. */
     | 'sign-in-rejected'
@@ -75,16 +76,21 @@ const IDENTITY_FIELDS = ['releaseId', 'channelCode', 'platformCode', 'environmen
  * The key a package.json names, or undefined for a package that needs none.
  * A `cocosPlatformKey` that is not four non-empty strings is a broken package, not an unprotected one.
  */
-export function readPlatformKeyIdentity(manifest: { cocosPlatformKey?: unknown }, platform: string): PlatformKeyIdentity | undefined {
+export function readPlatformKeyIdentity(manifest: { cocosPlatformKey?: unknown; cocosPlatformTargets?: unknown; cocosPlatformAuth?: unknown }, platform: string): PlatformKeyIdentity | undefined {
     const value = manifest.cocosPlatformKey;
     if (value === undefined) {
+        if (manifest.cocosPlatformTargets !== undefined) {
+            throw new PlatformKeyError(platform, 'unsupported', `Platform ${platform} requires a remote-key package. Update the platform plugin.`);
+        }
         return undefined;
     }
     const record = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
-    if (!IDENTITY_FIELDS.every((field) => typeof record[field] === 'string' && record[field])) {
-        throw new PlatformKeyError(platform, 'unsupported', `The package of platform ${platform} names its key incompletely (cocosPlatformKey in its package.json).`);
+    if (!IDENTITY_FIELDS.every((field) => typeof record[field] === 'string' && record[field].trim()) || record.platformCode !== platform) {
+        throw new PlatformKeyError(platform, 'unsupported', `The package of platform ${platform} names its key incompletely or for a different platform (cocosPlatformKey in its package.json).`);
     }
-    return Object.fromEntries(IDENTITY_FIELDS.map((field) => [field, record[field]])) as unknown as PlatformKeyIdentity;
+    const identity = Object.fromEntries(IDENTITY_FIELDS.map((field) => [field, record[field]])) as unknown as PlatformKeyIdentity;
+    if (manifest.cocosPlatformAuth === 'pink' && identity.channelCode === 'pink') identity.auth = 'pink';
+    return identity;
 }
 
 interface OpenPackage {
@@ -98,13 +104,13 @@ interface OpenPackage {
 /** Packages whose key is in the loader's memory, by package directory. */
 const open = new Map<string, OpenPackage>();
 /** One request per package at a time: the loader drops the key it holds when another initialization starts. */
-const pending = new Map<string, { signIn: string; request: Promise<void> }>();
+const pending = new Map<string, { signIn: string; request: Promise<BuildToken> }>();
 /** How many tasks are running with the key of a package: one task, and the tasks it started itself. */
 const running = new Map<string, number>();
 /** Who waits for the tasks that run with a package to end. */
 const waiting = new Map<string, Array<() => void>>();
 /** The task that is running with a package, named by a value only it and what it starts know. */
-const holder = new Map<string, symbol>();
+const holder = new Map<string, { name: symbol; token?: BuildToken }>();
 /** The packages the task that is running here holds, each with the name it holds it under. Everything the task starts is inside. */
 const holding = new AsyncLocalStorage<ReadonlyMap<string, symbol>>();
 
@@ -112,6 +118,8 @@ const holding = new AsyncLocalStorage<ReadonlyMap<string, symbol>>();
 export interface PlatformKeyHold {
     /** The authorization the task runs with: the digest of its token (buildTokenDigest). */
     signIn: string;
+    /** Only available to OpenPaaS during a PinK task. Keep the token out of serialized handles. */
+    pinkToken?: () => string | undefined;
     /** Runs the task. What it starts for this package inside belongs to its authorization, and does not ask again. */
     run<T>(task: () => Promise<T>): Promise<T>;
     /** Called when the task has ended, however it ended. */
@@ -143,11 +151,13 @@ export async function openPlatformKey(root: string, platform: string, identity: 
         return;
     }
     for (let told = false; ;) {
-        const { token, signIn } = readToken(platform, options);
+        const token = identity.auth === 'pink' ? await pinkToken(platform) : readToken(platform, identity, options);
+        const signIn = buildTokenDigest(token.clientId, token.accessToken);
         const asking = pending.get(root);
         if (asking) {
             if (asking.signIn === signIn) {
-                return asking.request;
+                await asking.request;
+                return;
             }
             // Made with another token. Wait for it, then look again.
             await asking.request.catch(() => undefined);
@@ -161,7 +171,8 @@ export async function openPlatformKey(root: string, platform: string, identity: 
             await ended(root);
             continue;
         }
-        return ask(root, platform, identity, token, signIn, options.load);
+        await ask(root, platform, identity, token, signIn, options.load);
+        return;
     }
 }
 
@@ -179,10 +190,12 @@ export async function openPlatformKey(root: string, platform: string, identity: 
  */
 export async function usePlatformKey(root: string, platform: string, identity: PlatformKeyIdentity, options: PlatformKeyOptions = {}): Promise<PlatformKeyHold> {
     if (isHeldHere(root)) {
-        return hold(root, open.get(root)!.signIn, holder.get(root)!);
+        const current = holder.get(root)!;
+        return hold(root, open.get(root)!.signIn, current.name, current.token);
     }
     for (let told = false; ;) {
-        const { token, signIn } = readToken(platform, options);
+        const token = identity.auth === 'pink' ? await pinkToken(platform) : readToken(platform, identity, options);
+        const signIn = buildTokenDigest(token.clientId, token.accessToken);
         const asking = pending.get(root);
         if (asking) {
             await asking.request.catch(() => undefined);
@@ -196,57 +209,104 @@ export async function usePlatformKey(root: string, platform: string, identity: P
         const held = open.get(root);
         if (held && held.signIn === signIn && !held.taken) {
             held.taken = true;
-            return hold(root, signIn, Symbol(platform));
+            return hold(root, signIn, Symbol(platform), token);
         }
-        await ask(root, platform, identity, token, signIn, options.load);
+        const authorized = await ask(root, platform, identity, token, signIn, options.load);
+        // PinK can issue a different token on each session lookup. Keep the one used to initialize the loader.
+        if (authorized.source === 'pink' && !running.has(root) && !pending.has(root)) {
+            const current = open.get(root);
+            if (current && !current.taken && current.signIn === buildTokenDigest(authorized.clientId, authorized.accessToken)) {
+                current.taken = true;
+                return hold(root, current.signIn, Symbol(platform), authorized);
+            }
+        }
     }
 }
 
 /** Whether this is running inside the task that holds the key of the package. */
 function isHeldHere(root: string): boolean {
     const name = holding.getStore()?.get(root);
-    return name !== undefined && holder.get(root) === name && open.has(root);
+    return name !== undefined && holder.get(root)?.name === name && open.has(root);
 }
 
-/** The token of the build as it is now, and its digest. Throws when there is none. */
-function readToken(platform: string, options: PlatformKeyOptions): { token: BuildToken; signIn: string } {
+// Coalesce simultaneous prompts. PinK owns refresh and logout, so never cache a completed session.
+let signingIn: Promise<string> | undefined;
+let renewing: Promise<string> | undefined;
+async function getPinkSession(force: boolean): Promise<string> {
+    // Only an extension host provides vscode. OAuth builds must not load it.
+    const { authentication } = require('vscode') as typeof import('vscode');
+    const session = await authentication.getSession('pink', [], force ? { forceNewSession: true } : { createIfNone: true });
+    const token = session?.accessToken?.trim();
+    if (!token) throw new Error('No PinK session');
+    return token;
+}
+
+async function pinkToken(platform: string, force = false): Promise<BuildToken> {
+    try {
+        if (force) {
+            renewing ??= getPinkSession(true).finally(() => { renewing = undefined; });
+        } else if (!renewing) {
+            signingIn ??= getPinkSession(false).finally(() => { signingIn = undefined; });
+        }
+        return { clientId: 'pink', source: 'pink', accessToken: await (renewing ?? signingIn!) };
+    } catch {
+        throw new PlatformKeyError(platform, 'token-required',
+            `Building ${platform} requires a PinK session. Start the build from PinK and complete sign-in.`);
+    }
+}
+
+function readToken(platform: string, identity: PlatformKeyIdentity, options: PlatformKeyOptions): BuildToken {
     const env = options.env ?? process.env;
     const token = resolveBuildToken({ env, sessionFile: options.sessionFile });
-    if (token.accessToken === undefined) {
-        // A token given in the variable is not what the client cocos-cli builds with. Say so to the one who set it.
-        const ignored = token.source === 'sign-in' && isPlatformAccessTokenGiven(env)
-            ? ` ${ACCESS_TOKEN_ENV} is set, and is read only for another client than ${token.clientId} (COCOS_OAUTH_CLIENT_ID).` : '';
-        throw new PlatformKeyError(platform, token.source === 'environment' ? 'token-required' : 'sign-in-required',
-            describeMissingBuildToken(token, `Building ${platform}`) + ignored);
+    if (token.clientId !== identity.channelCode) {
+        throw new PlatformKeyError(platform, 'sign-in-required',
+            `Platform ${platform} requires OAuth client ${identity.channelCode}. Check COCOS_OAUTH_CLIENT_ID and run cocos auth.`);
     }
-    return { token, signIn: buildTokenDigest(token.clientId, token.accessToken) };
+    if (token.accessToken === undefined) {
+        const ignored = isPlatformAccessTokenGiven(env) ? ` ${ACCESS_TOKEN_ENV} cannot replace OAuth sign-in.` : '';
+        throw new PlatformKeyError(platform, 'sign-in-required', describeMissingBuildToken(token, `Building ${platform}`) + ignored);
+    }
+    return token;
 }
 
-function ask(root: string, platform: string, identity: PlatformKeyIdentity, token: BuildToken, signIn: string, load?: (file: string) => unknown): Promise<void> {
+function ask(root: string, platform: string, identity: PlatformKeyIdentity, token: BuildToken, signIn: string, load?: (file: string) => unknown): Promise<BuildToken> {
     const request = fetchPlatformKey(root, platform, identity, token, signIn, load).finally(() => pending.delete(root));
     pending.set(root, { signIn, request });
     return request;
 }
 
-async function fetchPlatformKey(root: string, platform: string, identity: PlatformKeyIdentity, token: BuildToken, signIn: string, load?: (file: string) => unknown): Promise<void> {
+async function fetchPlatformKey(root: string, platform: string, identity: PlatformKeyIdentity, token: BuildToken, signIn: string, load?: (file: string) => unknown): Promise<BuildToken> {
     let loader = open.get(root)?.loader;
     try {
         loader ??= loadPlatformLoader(root, load);
         // The loader drops the key it holds before it asks, also when the request then fails.
         open.delete(root);
-        await loader.initialize({ accessToken: token.accessToken, environment: identity.environment });
+        try {
+            await loader.initialize({ accessToken: token.accessToken, environment: identity.environment });
+        } catch (error) {
+            if (token.source !== 'pink' || describeFailure(platform, identity, token, error).failure !== 'sign-in-rejected') {
+                throw error;
+            }
+            // createIfNone may have reused a session the key service no longer accepts.
+            token = await pinkToken(platform, true);
+            signIn = buildTokenDigest(token.clientId, token.accessToken);
+            await loader.initialize({ accessToken: token.accessToken, environment: identity.environment });
+        }
     } catch (error) {
+        if (error instanceof PlatformKeyError) throw error;
         throw describeFailure(platform, identity, token, error);
     }
     open.set(root, { loader, signIn, taken: false });
+    return token;
 }
 
-function hold(root: string, signIn: string, name: symbol): PlatformKeyHold {
+function hold(root: string, signIn: string, name: symbol, token?: BuildToken): PlatformKeyHold {
     running.set(root, (running.get(root) ?? 0) + 1);
-    holder.set(root, name);
+    holder.set(root, { name, token: token?.source === 'pink' ? token : undefined });
     let released = false;
     return {
         signIn,
+        ...(token?.source === 'pink' ? { pinkToken: () => released ? undefined : token.accessToken } : {}),
         run: (task) => holding.run(new Map(holding.getStore()).set(root, name), task),
         release() {
             if (released) {
@@ -259,7 +319,7 @@ function hold(root: string, signIn: string, name: symbol): PlatformKeyHold {
                 return;
             }
             running.delete(root);
-            if (holder.get(root) === name) {
+            if (holder.get(root)?.name === name) {
                 holder.delete(root);
             }
             wake(root);
@@ -299,10 +359,8 @@ function loadPlatformLoader(root: string, load: (file: string) => unknown = requ
 
 function describeFailure(platform: string, identity: PlatformKeyIdentity, token: BuildToken, error: unknown): PlatformKeyError {
     const { clientId } = token;
-    const fromPlatform = token.source === 'environment';
-    // What was refused, and what the one who reads this can do about it.
-    const held = fromPlatform ? `access token in ${ACCESS_TOKEN_ENV}` : 'sign-in';
-    const renew = fromPlatform ? `Provide a current one in ${ACCESS_TOKEN_ENV}, then build again.` : 'Run cocos auth, then build again.';
+    const held = token.source === 'pink' ? 'PinK session' : 'sign-in';
+    const renew = token.source === 'pink' ? 'Sign in again in PinK, then build again.' : 'Run cocos auth, then build again.';
     // Nothing the loader says should carry the token, and nothing printed here will.
     const text = (error instanceof Error ? error.message : String(error)).split(token.accessToken).join('[token]');
     const status = Number(/\(HTTP (\d{3})\)/.exec(text)?.[1]);
