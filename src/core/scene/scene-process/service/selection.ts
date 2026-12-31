@@ -26,7 +26,6 @@ interface SelectionDispatch {
     snapshots: string[][];
     errors: unknown[];
     pending?: Array<() => void>;
-    publishing: boolean;
 }
 
 @register('Selection')
@@ -66,9 +65,10 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         const index = this._findSelection(entry);
         if (index !== -1) return;
         this._selections.unshift(entry);
-        const paths = this._recordSelection();
-        const focused = entry.uuid && this._callFocusInEditor(entry.uuid);
-        this.broadcast('selection:select', this._getPath(entry), focused ? this._getPaths() : paths);
+        const paths = this._recordSelection(() => {
+            if (entry.uuid) this._callFocusInEditor(entry.uuid);
+        });
+        this.broadcast('selection:select', paths[0], paths.slice());
     }
 
     /** Commit the complete selection, then drain nested writes before reporting any failures. */
@@ -79,40 +79,29 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
 
     private _write(apply: () => void, replace = false): void {
         const outer = this._dispatch;
-        if (outer?.pending) {
-            outer.pending.push(apply);
-            return;
-        }
-        if (outer && !replace) {
-            // Standalone delta and focus callbacks may synchronously inspect their nested writes.
-            apply();
+        if (outer) {
+            // The first replacement queues itself and all later writes behind this notification.
+            // Standalone writes before that point retain their synchronous behavior.
+            if (replace || outer.pending) {
+                (outer.pending ??= []).push(apply);
+            } else {
+                apply();
+            }
             return;
         }
 
-        const dispatch: SelectionDispatch = outer ?? { snapshots: [], errors: [], publishing: false };
+        const dispatch: SelectionDispatch = { snapshots: [], errors: [], pending: replace ? [] : undefined };
         this._dispatch = dispatch;
-        if (replace) {
-            dispatch.pending = [apply];
-        } else {
-            this._attempt(apply);
-        }
-        // A replacement requested by a snapshot listener starts once all listeners have seen it.
-        if (dispatch.publishing) return;
-        dispatch.publishing = true;
         try {
+            this._attempt(apply);
             this._publishSnapshots(dispatch);
-            if (dispatch.pending) {
-                for (const write of dispatch.pending) {
-                    this._attempt(write);
-                    this._publishSnapshots(dispatch);
-                }
+            for (const write of dispatch.pending ?? []) {
+                this._attempt(write);
+                this._publishSnapshots(dispatch);
             }
         } finally {
-            dispatch.pending = undefined;
-            dispatch.publishing = false;
-            this._dispatch = outer;
+            this._dispatch = undefined;
         }
-        if (outer) return;
         if (dispatch.errors.length === 1) throw dispatch.errors[0];
         if (dispatch.errors.length > 1) throw new AggregateError(dispatch.errors, 'Selection writes failed');
     }
@@ -126,10 +115,15 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         }
     }
 
-    // Snapshot before callbacks. Legacy delta listeners receive their own mutable array.
-    private _recordSelection(): string[] {
-        const paths = this._getPaths();
-        this._dispatch!.snapshots.push(paths.slice());
+    private _recordSelection(updateFocus?: () => void): string[] {
+        // Focus hooks may rename nodes or synchronously commit another selection.
+        // Reserve this commit's order and membership, then resolve its current addresses.
+        const entries = updateFocus ? this._selections.slice() : this._selections;
+        const snapshots = this._dispatch!.snapshots;
+        const position = snapshots.length;
+        updateFocus?.();
+        const paths = entries.map(entry => this._getPath(entry));
+        snapshots.splice(position, 0, paths);
         return paths;
     }
 
@@ -187,22 +181,27 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         }
 
         this._selections = next;
+        for (const entry of removed) {
+            if (entry.uuid) this._callLostFocusInEditor(entry.uuid);
+        }
+        for (const entry of added) {
+            if (entry.uuid) this._callFocusInEditor(entry.uuid);
+        }
+
         const selectedPaths = this._recordSelection();
         const selectedPathSet = new Set(selectedPaths);
         for (const entry of removed) {
-            if (entry.uuid) this._callLostFocusInEditor(entry.uuid);
             const path = this._getPath(entry);
             // Path listeners resolve the current occupant, even when this UUID has left the index.
             if (selectedPathSet.has(path)) continue;
             if (next.length) {
-                this._attempt(() => this.broadcast('selection:unselect', path, selectedPaths));
+                this._attempt(() => this.broadcast('selection:unselect', path, selectedPaths.slice()));
             } else {
-                this._attempt(() => this.emit('selection:unselect', path, selectedPaths));
+                this._attempt(() => this.emit('selection:unselect', path, selectedPaths.slice()));
             }
         }
         for (const entry of added) {
-            if (entry.uuid) this._callFocusInEditor(entry.uuid);
-            this._attempt(() => this.broadcast('selection:select', this._getPath(entry), selectedPaths));
+            this._attempt(() => this.broadcast('selection:select', this._getPath(entry), selectedPaths.slice()));
         }
         if (!next.length) this._attempt(() => this.broadcast('selection:clear'));
     }
@@ -216,9 +215,10 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         if (index === -1) return;
         const entry = this._selections[index];
         this._selections.splice(index, 1);
-        const paths = this._recordSelection();
-        const blurred = entry.uuid && this._callLostFocusInEditor(entry.uuid);
-        this.broadcast('selection:unselect', this._getPath(entry), blurred ? this._getPaths() : paths);
+        const paths = this._recordSelection(() => {
+            if (entry.uuid) this._callLostFocusInEditor(entry.uuid);
+        });
+        this.broadcast('selection:unselect', this._getPath(entry), paths.slice());
     }
 
     clear(): void {
@@ -285,14 +285,12 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         return entry.path;
     }
 
-    private _callFocusInEditor(uuid: string): boolean {
-        let invoked = false;
+    private _callFocusInEditor(uuid: string): void {
         try {
             const node = getEditorNodeByUuid(uuid) as any;
-            if (!node?._components) return false;
+            if (!node?._components) return;
             for (const comp of node.components) {
                 if (comp?.onFocusInEditor) {
-                    invoked = true;
                     comp.onFocusInEditor();
                     if (comp instanceof ParticleSystem2D) {
                         // Match ParticleSystem2D's focus group: climb through emitter nodes,
@@ -312,23 +310,19 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         } catch (e) {
             console.error('[Selection] onFocusInEditor error:', e);
         }
-        return invoked;
     }
 
-    private _callLostFocusInEditor(uuid: string): boolean {
-        let invoked = false;
+    private _callLostFocusInEditor(uuid: string): void {
         try {
             const node = getEditorNodeByUuid(uuid) as any;
-            if (!node?._components) return false;
+            if (!node?._components) return;
             for (const comp of node.components) {
                 if (comp?.onLostFocusInEditor) {
-                    invoked = true;
                     comp.onLostFocusInEditor();
                 }
             }
         } catch (e) {
             console.error('[Selection] onLostFocusInEditor error:', e);
         }
-        return invoked;
     }
 }

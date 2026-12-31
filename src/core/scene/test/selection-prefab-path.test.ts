@@ -600,7 +600,7 @@ describe('SelectionService current addresses', () => {
         expect(snapshots).toEqual([['Parent'], ['Other', 'Parent'], []]);
     });
 
-    it('finishes a replace inside a standalone delta with its writes still serialized', () => {
+    it('defers a nested replace until the current notification finishes and drains it before returning', () => {
         const { selection, ServiceEvents } = createSelection();
         const delivered: string[][] = [];
         const observed: Record<string, string[]> = {};
@@ -619,7 +619,39 @@ describe('SelectionService current addresses', () => {
         selection.select('Parent');
 
         expect(delivered).toEqual([['Parent'], ['Other'], ['Parent/Child', 'Other']]);
-        expect(observed).toEqual({ insideListener: ['Other'], afterReplace: ['Parent/Child', 'Other'] });
+        expect(observed).toEqual({ insideListener: ['Other'], afterReplace: ['Parent'] });
+        expect(selection.query()).toEqual(['Parent/Child', 'Other']);
+    });
+
+    it.each(['select', 'replace'])('uses the path after focus renames a node during %s', method => {
+        const { selection, component, child, paths, ServiceEvents, broadcast } = createSelection();
+        component.onFocusInEditor.mockImplementationOnce(() => {
+            paths.set(child.uuid, 'Parent/Renamed');
+            ServiceEvents.emit('node:change', child, { type: 'set-property', propPath: 'name' });
+        });
+
+        if (method === 'select') selection.select('Parent/Child');
+        else selection.replace(['Parent/Child']);
+
+        expect(selection.query()).toEqual(['Parent/Renamed']);
+        expect(broadcast.mock.calls).toEqual([
+            ['selection:select', 'Parent/Renamed', ['Parent/Renamed']],
+            ['selection:changed', ['Parent/Renamed']],
+        ]);
+    });
+
+    it('keeps the original snapshot membership when a focus callback selects another node', () => {
+        const { selection, component, child, paths, ServiceEvents } = createSelection();
+        const snapshots: string[][] = [];
+        ServiceEvents.on('selection:changed', (paths: string[]) => snapshots.push(paths));
+        component.onFocusInEditor.mockImplementationOnce(() => {
+            paths.set(child.uuid, 'Parent/Renamed');
+            selection.select('Other');
+        });
+
+        selection.select('Parent/Child');
+
+        expect(snapshots).toEqual([['Parent/Renamed'], ['Other', 'Parent/Renamed']]);
     });
 
     it('delivers later standalone snapshots and reports both delta and snapshot errors', () => {
@@ -659,15 +691,20 @@ describe('SelectionService current addresses', () => {
         expect(delivered).toEqual([['Other']]);
     });
 
-    it('keeps a committed snapshot independent of mutable delta payloads', () => {
+    it('isolates later deltas and the committed snapshot from mutable replacement payloads', () => {
         const { selection, ServiceEvents } = createSelection();
+        selection.select('Parent/Child');
         const delivered: string[][] = [];
-        ServiceEvents.once('selection:select', (_path: string, paths: string[]) => paths.reverse());
+        ServiceEvents.once('selection:unselect', (_path: string, paths: string[]) => paths.reverse());
+        ServiceEvents.on('selection:select', (_path: string, paths: string[]) => {
+            delivered.push(paths.slice());
+            paths.reverse();
+        });
         ServiceEvents.on('selection:changed', (paths: string[]) => delivered.push(paths));
 
         selection.replace(['Parent', 'Other']);
 
-        expect(delivered).toEqual([['Other', 'Parent']]);
+        expect(delivered).toEqual([['Other', 'Parent'], ['Other', 'Parent'], ['Other', 'Parent']]);
     });
 
     it('finishes each replacement before delivering reentrant writes in order', () => {
