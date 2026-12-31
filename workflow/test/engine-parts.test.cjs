@@ -421,12 +421,12 @@ test('a CLI without a bundled engine uses the downloaded engine: the pinned vers
     assert.equal(resolveRuntimeEnginePath(root), path.join(store, '4.0.1'));
     // Source management commands (fetch:engine, install:engine, ...) keep targeting the repo.json destination.
     assert.equal(resolveEnginePath(root), path.join(root, 'packages', 'engine'));
-    const selection = resolveEngineSelection(root, { projectConfig: { version: '4.0.0' } });
-    assert.deepEqual(selection, { path: fs.realpathSync(path.join(store, '4.0.0')), version: '4.0.0', revision: 'sha256:one', source: 'default' });
-    // Project settings only pin path/version after Engine SDK packaging; revision remains an SDK identity field.
+    const selection = resolveEngineSelection(root, { projectConfig: { type: 'official', version: '4.0.0' } });
+    assert.deepEqual(selection, { path: fs.realpathSync(path.join(store, '4.0.0')), version: '4.0.0', revision: 'sha256:one', source: 'project' });
+    // Project settings only pin type/version; revision remains an SDK identity field.
     assert.deepEqual(
-        resolveEngineSelection(root, { projectConfig: { version: '4.0.0', revision: 'sha256:two' } }),
-        { path: fs.realpathSync(path.join(store, '4.0.0')), version: '4.0.0', revision: 'sha256:one', source: 'default' },
+        resolveEngineSelection(root, { projectConfig: { type: 'official', version: '4.0.0', revision: 'sha256:two' } }),
+        { path: fs.realpathSync(path.join(store, '4.0.0')), version: '4.0.0', revision: 'sha256:one', source: 'project' },
     );
 
     // A bundled engine always wins over downloaded ones.

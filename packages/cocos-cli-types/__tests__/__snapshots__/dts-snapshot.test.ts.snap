@@ -8319,7 +8319,7 @@ declare interface EngineSelection {
     path: string;
     version: string;
     revision?: string;
-    source: 'explicit' | 'project' | 'default';
+    source: 'explicit' | 'project' | 'global' | 'default';
 }
 declare interface ExtensionRoot {
     kind: 'project' | 'builtin';
@@ -13247,6 +13247,9 @@ export declare interface EngineInfo {
     version: string;
     revision?: string;
 }
+export declare type EngineSdkConfiguration =
+| { type: 'official'; version: string }
+| { type: 'custom'; version: string; dirName: string };
 export declare function ensureProjectBackend(project: string, options?: StartProjectBackendOptions): Promise<ProjectBackendDescriptor>;
 export declare type EventEmitterMethods = Pick<EventEmitter, 'on' | 'off' | 'once' | 'emit'>;
 export declare interface ExecuteAnimationGraphCommandRequest {
@@ -14390,6 +14393,7 @@ export declare class Project_2 implements IProject {
     getInfo(): ProjectInfo;
     getInfo(key: string): any;
     updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean>;
+    private saveInfo;
     open(projectPath: string): Promise<boolean>;
     close(): Promise<boolean>;
     private static generateProjectInfo;
@@ -14454,6 +14458,10 @@ export declare interface ProjectFormatInspection {
 export declare type ProjectFormatMode = 'text' | 'json';
 export declare type ProjectFormatSource = 'settings/cocos.config.json' | 'settings/v2/packages/project.json' | 'cocos.config.json' | 'none';
 export declare interface ProjectInfo {
+    engineSdk?: {
+        selection?: EngineSdkConfiguration;
+        [key: string]: unknown;
+    };
     name: string;
     type: ProjectType;
     version: string;
@@ -15049,6 +15057,9 @@ export declare namespace Editor {
         Host
     }
 }
+export declare type EngineSdkConfiguration =
+| { type: 'official'; version: string }
+| { type: 'custom'; version: string; dirName: string };
 export declare function ensureProjectBackend(project: string, options?: StartProjectBackendOptions): Promise<ProjectBackendDescriptor>;
 export declare function get(): Promise<Project>;
 export declare function getInfo(): Promise<ProjectInfoResult>;
@@ -15091,6 +15102,7 @@ export declare class Project implements IProject {
     getInfo(): ProjectInfo;
     getInfo(key: string): any;
     updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean>;
+    private saveInfo;
     open(projectPath: string): Promise<boolean>;
     close(): Promise<boolean>;
     private static generateProjectInfo;
@@ -15124,6 +15136,10 @@ export declare interface ProjectCreatorInfo {
     };
 }
 export declare interface ProjectInfo {
+    engineSdk?: {
+        selection?: EngineSdkConfiguration;
+        [key: string]: unknown;
+    };
     name: string;
     type: ProjectType;
     version: string;

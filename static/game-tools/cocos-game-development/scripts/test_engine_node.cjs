@@ -14,6 +14,7 @@ const { seedBaseline } = require('./engine-baseline.cjs');
 const { revision } = require('./engine-format.cjs');
 const { STATE_FILE, get, put: save } = require('./engine-state.cjs');
 const { normalizeProbe } = require('./engine-probe.cjs');
+const { selectedEngine } = require('./engine-selection.cjs');
 const { capture } = require('./engine-sources.cjs');
 const { sceneHint } = require('./scene-hint.cjs');
 const { handle: startup, routes } = require('../hooks/pink-startup-check.cjs');
@@ -30,7 +31,7 @@ function fixture(t) {
         writeFileSync(filename, data);
         return filename;
     }
-    put(engine, 'package.json', '{"name":"fixture-engine","version":"4.0"}');
+    put(engine, 'package.json', '{"name":"fixture-engine","version":"4.0.0"}');
     put(engine, 'cc.config.json', '{"features":{}}');
     put(cli, 'package.json', '{"name":"fixture-cli","version":"0.1"}');
     put(project, 'package.json', '{"pink":{"from":"pink"}}');
@@ -44,10 +45,15 @@ function fixture(t) {
 }
 
 function runTool(project, tool, ...args) {
+    return runToolWithEnv(project, {}, tool, ...args);
+}
+
+function runToolWithEnv(project, overrides, tool, ...args) {
+    const home = path.dirname(project);
     const ignored = ['PATH', 'COCOS_AGENT_NODE', 'COCOS_AGENT_SDK', 'COCOS_CLI_ROOT', 'COCOS_ENGINE_ROOT'];
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !ignored.includes(name.toUpperCase())));
     return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, tool + '.cjs'),
-        '--project', project, ...args], { encoding: 'utf8', env: { ...env, PATH: '' } });
+        '--project', project, ...args], { encoding: 'utf8', env: { ...env, PATH: '', HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, COCOS_ENGINE_STORE: home, NODE_PATH: path.resolve(__dirname, '../../../../node_modules'), ...overrides } });
 }
 
 function runEngine({ engine, project, cli }, ...args) {
@@ -60,13 +66,188 @@ function git(directory, ...args) {
     return result.stdout.trim();
 }
 
+test('older SDKs cannot silently ignore the engine pinned in package.json', t => {
+    const { cli, project, engine, put } = fixture(t);
+    const bundled = path.join(cli, 'packages/engine');
+    put(bundled, 'package.json', '{"version":"4.0.3"}');
+    put(project, 'package.json', JSON.stringify({ engineSdk: { selection: { type: 'custom', version: '4.0.0', dirName: path.basename(engine) } } }));
+    const select = explicit => selectedEngine(project, cli, process.execPath, explicit, { prepare: true });
+    assert.throws(() => select(), /package.json.*engineSdk.selection/);
+    assert.equal(select(bundled).path, bundled);
+    put(cli, 'workflow/engine-path.js', 'exports.resolveEngineSelection = (_, request) => ({ path: request.explicitPath || request.projectConfig.path });');
+    put(cli, 'dist/core/engine/parts/index.js', 'exports.prepareEngine = request => { if (!request.explicitPath) throw Error("unexpected install"); };');
+    assert.throws(() => select(), /package.json.*engineSdk.selection/);
+    assert.equal(select(bundled).path, bundled);
+    assert.equal(select(engine).path, engine);
+    // A project binding that the older SDK cannot parse must not constrain a one-off override.
+    put(project, 'package.json', JSON.stringify({ engineSdk: { selection: { version: '4.0.0' } } }));
+    assert.equal(select(engine).path, engine);
+    assert.throws(() => select(), /package.json.*engineSdk.selection/);
+    put(project, 'package.json', '{}');
+    put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engine } }));
+    assert.equal(selectedEngine(project, cli, process.execPath).path, engine);
+});
+
+test('a legacy SDK cannot silently override a global default with its bundled engine', t => {
+    const { cli, project, engine, put, root } = fixture(t);
+    const previous = process.env.COCOS_ENGINE_STORE;
+    process.env.COCOS_ENGINE_STORE = root;
+    t.after(() => { if (previous === undefined) delete process.env.COCOS_ENGINE_STORE; else process.env.COCOS_ENGINE_STORE = previous; });
+    const bundled = path.join(cli, 'packages/engine');
+    put(bundled, 'package.json', '{"version":"4.0.3"}');
+    const select = explicit => selectedEngine(project, cli, process.execPath, explicit);
+    put(root, 'config.json', JSON.stringify({ engineSdk: { officialLocation: root } }));
+    assert.equal(select().path, bundled);
+    put(root, 'config.json', JSON.stringify({ engineSdk: { customEngines: [engine], selection: { type: 'custom', version: '4.0.0', dirName: path.basename(engine) } } }));
+    assert.throws(() => select(), /全局.*engineSdk.selection/);
+    assert.equal(select(bundled).path, bundled);
+    put(cli, 'workflow/engine-path.js', 'exports.resolveEngineSelection = (_, r) => ({ path: r.explicitPath || r.projectConfig.path || "ignored" });');
+    assert.throws(() => select(), /全局.*engineSdk.selection/);
+    assert.equal(select(engine).path, engine);
+    put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engine } }));
+    assert.equal(select().path, engine);
+});
+
+test('a stale declaration cannot replace a saved or temporary engine override', t => {
+    const { project, root, cli, engine, copyEngineResolver, put } = fixture(t);
+    copyEngineResolver(cli);
+    put(cli, 'dist/cli.js', '');
+    put(root, 'legacy/dist/cli.js', '');
+    put(root, 'legacy/packages/engine/package.json', '{"version":"4.0.3"}');
+    put(root, 'legacy/packages/engine/cc.d.ts', '');
+    put(project, 'temp/declarations/cc.d.ts', '/// <reference path="../../../legacy/packages/engine/cc.d.ts"/>');
+    const env = { ...process.env, COCOS_ENGINE_STORE: root, COCOS_AGENT_SDK: '', COCOS_CLI_ROOT: '', COCOS_ENGINE_ROOT: '' };
+    const result = spawnSync(process.execPath, ['-e', `
+        const { selectCliSdk } = require('./engine-selection.cjs');
+        const [project, sdk, engine] = process.argv.slice(1);
+        const select = options => selectCliSdk(project, options)[0];
+        const profile = { sdk, sdkSource: 'cli', engine };
+        console.log(JSON.stringify([
+            select({ fallback: sdk, profile: {} }),
+            select({ fallback: sdk, profile: {}, engineOverride: engine }),
+            select({ profile }),
+            select({ sdk: 'manual', profile }),
+        ]));
+    `, project, cli, engine], { cwd: __dirname, encoding: 'utf8', env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), [path.join(root, 'legacy'), cli, cli, 'manual']);
+});
+
+test('a stale declaration cannot mask the global default engine', t => {
+    const { project, root, engine, cli, copyEngineResolver, put } = fixture(t);
+    copyEngineResolver(cli);
+    put(cli, 'dist/cli.js', '');
+    put(root, 'legacy/dist/cli.js', '');
+    put(root, 'legacy/package.json', '{}');
+    put(root, 'legacy/packages/engine/package.json', '{"version":"4.0.3"}');
+    put(root, 'legacy/packages/engine/cc.config.json', '{}');
+    put(root, 'legacy/packages/engine/cc.d.ts', '');
+    put(project, 'temp/declarations/cc.d.ts', '/// <reference path="../../../legacy/packages/engine/cc.d.ts"/>');
+    const inspect = () => runTool(project, 'engine-update', '--default-sdk', cli, 'sources');
+    put(project, 'settings/cocos.config.json', '{"engineSdk":{"path":"../old"}}');
+    assert.match(inspect().stderr, /Migrate engineSdk/);
+    put(project, 'settings/cocos.config.json', '{"engineSdk":null}');
+    assert.match(inspect().stderr, /engineSdk.*must be an object/);
+    put(project, 'settings/cocos.config.json', '{}');
+    put(root, 'config.json', JSON.stringify({ engineSdk: { customEngines: [engine], selection: { type: 'custom', version: '4.0.0', dirName: path.basename(engine) } } }));
+    const result = inspect();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).observed.sources.engine.root, engine);
+});
+
+test('a learning-only engine leaves CLI discovery alone, unlike a runtime override', t => {
+    const { cli, engine, project, put, copyEngineResolver } = fixture(t);
+    copyEngineResolver(cli);
+    put(cli, 'dist/cli.js', '');
+    const local = path.join(project, 'node_modules/cocos-cli');
+    put(local, 'dist/cli.js', '');
+    put(local, 'package.json', '{"name":"local-cli"}');
+    put(local, 'packages/engine/package.json', '{"version":"4.0.3"}');
+    function inspect(...args) {
+        const result = runTool(project, 'engine-update', '--default-sdk', cli, ...args, 'sources');
+        assert.equal(result.status, 0, result.stderr);
+        const sources = JSON.parse(result.stdout).observed.sources;
+        assert.equal(sources.engine.root, engine);
+        return sources.cli.root;
+    }
+    assert.equal(inspect('--engine', engine), local);
+    assert.equal(inspect('--engine-path', engine), cli);
+    assert.equal(inspect(), local);
+});
+
+test('an environment-selected legacy SDK cannot mask a project or global selection during inspection', t => {
+    const { cli, root, project, put } = fixture(t);
+    put(cli, 'dist/cli.js', '');
+    put(cli, 'packages/engine/package.json', '{"version":"3.8.0"}');
+    put(cli, 'packages/engine/cc.config.json', '{}');
+    const env = { COCOS_AGENT_SDK: cli };
+    const inspect = (...args) => runToolWithEnv(project, env, ...args);
+    const selection = { type: 'official', version: '4.0.0' };
+    for (const [directory, file] of [[root, 'config.json'], [project, 'package.json']]) {
+        put(directory, file, JSON.stringify({ engineSdk: { selection } }));
+        for (const result of [inspect('engine-update', 'sources'), inspect('capabilities', '--kind', 'feature', '--json')]) {
+            assert.notEqual(result.status, 0);
+            assert.match(result.stderr, /不支持.*engineSdk.selection/);
+        }
+        put(directory, file, '{}');
+    }
+    assert.equal(inspect('engine-update', 'sources').status, 0);
+});
+
+test('a temporary engine path retains the selected CLI command index', t => {
+    const { cli, engine, project, put, copyEngineResolver } = fixture(t);
+    copyEngineResolver(cli);
+    put(cli, 'dist/cli.js', '');
+    put(cli, 'dist/commands/example.js', "program.command('example');\n");
+    const result = runTool(project, 'capabilities', '--default-sdk', cli, '--engine-path', engine, '--kind', 'command', '--json');
+    assert.equal(result.status, 0, result.stderr);
+    const { roots, results } = JSON.parse(result.stdout);
+    assert.equal(roots.engine, engine);
+    assert.equal(roots.cli, cli);
+    assert.deepEqual(results.map(row => row.name), ['example']);
+});
+
+test('an installed legacy SDK cannot mask a project or global selection during inspection', t => {
+    const { cli, project, root, engine, put, copyEngineResolver } = fixture(t);
+    const current = path.join(root, 'current');
+    copyEngineResolver(current);
+    put(current, 'dist/cli.js', '');
+    put(current, 'package.json', '{}');
+    put(cli, 'dist/cli.js', '');
+    put(cli, 'packages/engine/package.json', '{"version":"4.0.3"}');
+    put(cli, 'packages/engine/cc.config.json', '{}');
+    const profile = spawnSync(process.execPath, ['-e', "console.log(require('./engine-selection.cjs').toolProfile(process.argv[1]))", project],
+        { cwd: __dirname, encoding: 'utf8', env: { ...process.env, HOME: root, USERPROFILE: root, LOCALAPPDATA: root, XDG_CONFIG_HOME: root } });
+    assert.equal(profile.status, 0, profile.stderr);
+    const filename = profile.stdout.trim();
+    assert(filename.startsWith(root + path.sep));
+    put(root, path.relative(root, filename), JSON.stringify({ sdk: cli, sdkSource: 'explicit', node: process.execPath }));
+    const engineSdk = { type: 'custom', dirName: path.basename(engine), version: '4.0.0' };
+    for (const source of ['global', 'project']) {
+        if (source === 'global') put(root, 'config.json', JSON.stringify({ engineSdk: { customEngines: [engine], selection: engineSdk } }));
+        else put(project, 'package.json', JSON.stringify({ pink: { from: 'pink' }, engineSdk: { selection: engineSdk } }));
+        for (const result of [runTool(project, 'engine-update', 'sources'), runTool(project, 'capabilities', '--kind', 'feature', '--json')]) {
+            assert.notEqual(result.status, 0);
+            assert.match(result.stderr, /不支持.*engineSdk.selection/);
+        }
+        const override = ['--default-sdk', current, '--engine-path', engine];
+        for (const result of [runTool(project, 'engine-update', ...override, 'sources'),
+            runTool(project, 'capabilities', ...override, '--kind', 'feature', '--json')]) {
+            assert.notEqual(result.status, 0);
+            assert.match(result.stderr, /旧版一体式 SDK 不支持独立引擎路径/);
+        }
+    }
+    assert.equal(runTool(project, 'engine-update', '--cli', cli, 'sources').status, 0);
+});
+
 test('changing an implicitly selected CLI drops its learning-only engine in both inspection paths', t => {
     const { root, engine, project, cli, put, copyEngineResolver } = fixture(t);
     const override = path.join(root, 'override');
     const other = path.join(root, 'other');
-    put(override, 'package.json', '{"version":"4.0"}');
+    put(root, 'config.json', JSON.stringify({ engineSdk: { customEngines: [engine] } }));
+    put(override, 'package.json', '{"version":"4.0.0"}');
     put(override, 'cc.config.json', '{"features":{"override":{}}}');
-    put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engine } }));
+    put(project, 'package.json', JSON.stringify({ pink: { from: 'pink' }, engineSdk: { selection: { type: 'custom', version: '4.0.0', dirName: path.basename(engine) } } }));
     for (const sdk of [cli, other]) {
         put(sdk, 'dist/cli.js', '');
         put(sdk, 'package.json', '{"name":"fixture-cli","version":"0.1"}');
@@ -83,6 +264,8 @@ test('changing an implicitly selected CLI drops its learning-only engine in both
         return realpathSync.native(JSON.parse(result.stdout).roots.engine);
     };
     assert.equal(selected('--engine', override), override);
+    assert.equal(selected('--engine-path', engine), engine);
+    assert.equal(selected(), override);
     assert.equal(queried(cli), override);
     assert.equal(queried(other), engine);
     const database = new DatabaseSync(path.join(project, STATE_FILE));
@@ -165,7 +348,7 @@ test('setup preflights deleted active hooks and shares state exclusions with sta
     const ignore = put(project, '.cocos-agent/.gitignore', existing);
     git(project, 'init', '-q');
     put(cli, 'dist/cli.js', '');
-    put(cli, 'packages/engine/package.json', '{"version":"4.0"}');
+    put(cli, 'packages/engine/package.json', '{"version":"4.0.0"}');
     const setup = (...args) => spawnSync(process.execPath, [path.join(__dirname, '../setup.cjs'), '--sdk', cli, ...args], {
         cwd: project, encoding: 'utf8', env: { ...process.env, HOME: root, USERPROFILE: root, LOCALAPPDATA: root, XDG_CONFIG_HOME: root },
     });
@@ -204,10 +387,11 @@ test('capabilities with an explicit split CLI uses the project engine unless com
     const bundled = path.join(cli, 'packages/engine');
     put(cli, 'dist/cli.js', '');
     copyEngineResolver(cli);
-    put(bundled, 'package.json', '{"version":"4.0"}');
+    put(bundled, 'package.json', '{"version":"4.0.0"}');
     put(bundled, 'cc.config.json', '{"features":{"bundled-only":{}}}');
     put(engine, 'cc.config.json', '{"features":{"project-only":{}}}');
-    const settings = put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: path.relative(project, engine) } }));
+    put(path.dirname(project), 'config.json', JSON.stringify({ engineSdk: { customEngines: [engine, path.join(project, 'missing')] } }));
+    const settings = put(project, 'package.json', JSON.stringify({ pink: { from: 'pink' }, engineSdk: { selection: { type: 'custom', version: '4.0.0', dirName: path.basename(engine) } } }));
     const query = (...args) => runTool(project, 'capabilities', '--kind', 'feature', '--json', ...args);
     function expectEngine(result, root, feature) {
         assert.equal(result.status, 0, result.stderr);
@@ -220,7 +404,7 @@ test('capabilities with an explicit split CLI uses the project engine unless com
     assert.equal(realpathSync.native(JSON.parse(sources.stdout).observed.sources.engine.root), engine);
     expectEngine(query(), engine, 'project-only');
     expectEngine(query('--cli', cli), engine, 'project-only');
-    writeFileSync(settings, '{"engineSdk":{"path":"../missing"}}');
+    writeFileSync(settings, JSON.stringify({ pink: { from: 'pink' }, engineSdk: { selection: { type: 'custom', version: '4.0.0', dirName: 'missing' } } }));
     const missing = query('--cli', cli);
     assert.notEqual(missing.status, 0);
     assert.match(missing.stderr, /Cannot use Engine SDK.*missing/);
@@ -239,7 +423,8 @@ test('capabilities with an explicit split CLI uses the project engine unless com
     put(other, 'dist/cli.js', '');
     copyEngineResolver(other);
     put(other, 'package.json', '{"name":"other-cli"}');
-    writeFileSync(settings, JSON.stringify({ engineSdk: { path: path.relative(project, bundled) } }));
+    writeFileSync(settings, JSON.stringify({ pink: { from: 'pink' } }));
+    put(other, 'config.local.json', JSON.stringify({ enginePath: bundled }));
     expectEngine(query('--cli', other), bundled, 'bundled-only');
     const changed = runTool(project, 'engine-update', '--cli', other, 'sources');
     assert.equal(changed.status, 0, changed.stderr);

@@ -1,4 +1,5 @@
 // Spawned by Project.ensureProjectBackend. No editor/private-package dependency.
+import { startupFailure } from '../../entry/startup-error';
 import { currentProjectOwnership } from './ownership';
 import { importPackModule } from '../packs';
 
@@ -32,6 +33,12 @@ async function main() {
     }
 }
 void main().catch(async error => {
+    if (process.connected && process.send) {
+        // Wait for delivery before exiting. The host may have disconnected on timeout.
+        await new Promise<void>(resolve => {
+            process.send!({ type: 'project-backend-error', error: startupFailure(error) }, () => resolve());
+        });
+    }
     console.error(error);
     // Failed cleanup may leave writers alive. Keep this instance discoverable for diagnosis.
     if ((await currentProjectOwnership())?.descriptor.state === 'failed') return;

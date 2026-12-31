@@ -1,3 +1,4 @@
+import { startupFailure } from '../../entry/startup-error';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { canonicalProject, discoverProjectBackend, queryProjectBackend, ProjectBackendError, type ProjectBackendDescriptor } from './ownership';
@@ -76,6 +77,10 @@ export async function startProjectBackend(project: string, options: StartProject
         const onError = (error: Error) => finish(error);
         const onExit = (code: number | null) => finish(new ProjectBackendError('STARTUP_FAILED', `Backend process exited before ready (code ${code}); inspect temp/logs/cocos.log`));
         const onMessage = (message: any) => {
+            if (message?.type === 'project-backend-error') {
+                const failure = startupFailure(message.error);
+                return finish(Object.assign(new ProjectBackendError(failure.code, failure.message), failure));
+            }
             if (message?.type !== 'project-backend-ready') return;
             const backend = message.backend as ProjectBackendDescriptor;
             if (!backend || backend.protocol !== 1 || backend.pid !== child.pid || backend.project !== project

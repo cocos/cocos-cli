@@ -150,17 +150,14 @@ export function resolveEngineRootPath(input: EngineSelectionInput = {}): string 
     if (input.enginePath) {
         return resolve(input.enginePath);
     }
-    try {
-        const { resolveEngineSelection } = require(join(root, 'workflow', 'engine-path')) as {
-            resolveEngineSelection: (cliRoot: string, opts: { explicitPath?: string; projectRoot?: string }) => { path: string };
-        };
-        return resolveEngineSelection(root, {
-            explicitPath: input.enginePath,
-            projectRoot: input.projectPath,
-        }).path;
-    } catch {
-        return resolve(root, 'packages', 'engine');
-    }
+    const resolver = join(root, 'workflow', 'engine-path.js');
+    // Only standalone tool roots without the selector can use the bundled fallback.
+    // An invalid project or machine binding must not switch metadata to another engine.
+    if (!existsSync(resolver)) return resolve(root, 'packages', 'engine');
+    const { resolveEngineSelection } = require(resolver) as {
+        resolveEngineSelection: (cliRoot: string, opts: { projectRoot?: string }) => { path: string };
+    };
+    return resolveEngineSelection(root, { projectRoot: input.projectPath }).path;
 }
 
 export function resolveEngineIdentity(input: EngineSelectionInput = {}): ResolvedEngine {

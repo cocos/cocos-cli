@@ -1,3 +1,4 @@
+import { reportStartupFailure, withStartupCode } from '../entry/startup-error';
 import chalk from 'chalk';
 import { BaseCommand, CommandUtils } from './base';
 import { startServer } from '../mcp/start-server';
@@ -20,20 +21,23 @@ export class McpServerCommand extends BaseCommand {
             .action(async (options: any) => {
                 try {
                     const resolvedPath = this.validateProjectPath(options.project);
-                    const port = parseInt(options.port, 10);
+                    const port = Number(options.port);
 
                     // 验证端口号
-                    if (isNaN(port) || port < 1 || port > 65535) {
-                        console.error(chalk.red('Error: Invalid port number. Port must be between 1 and 65535.'));
+                    if (!/^\d+$/.test(options.port) || port < 1 || port > 65535) {
+                        const message = 'Invalid port number. Port must be between 1 and 65535.';
+                        if (!reportStartupFailure({ code: 'INVALID_PORT', message })) console.error(chalk.red('Error: ' + message));
                         process.exit(1);
                     }
 
+                    // Validate the policy before importing the project.
+                    const { parseSceneWorkerPolicyInput } = await importPackModule<typeof import('../core/scene/main-process/lifecycle')>('scene', 'core/scene/main-process/lifecycle');
                     try {
-                        // A typo in the policy fails here, not after the project has been imported.
-                        const { parseSceneWorkerPolicyInput } = await importPackModule<typeof import('../core/scene/main-process/lifecycle')>('scene', 'core/scene/main-process/lifecycle');
                         parseSceneWorkerPolicyInput({ mode: options.sceneWorker, idleMs: options.sceneIdleMs });
                     } catch (error) {
-                        console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`));
+                        if (!reportStartupFailure(withStartupCode(error, 'INVALID_SCENE_WORKER_POLICY'))) {
+                            console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`));
+                        }
                         process.exit(1);
                     }
 
@@ -49,8 +53,10 @@ export class McpServerCommand extends BaseCommand {
                     // 保持进程运行
                     process.stdin.resume();
                 } catch (error) {
-                    console.error(chalk.red('Failed to start MCP server'));
-                    console.error(error);
+                    if (!reportStartupFailure(error)) {
+                        console.error(chalk.red('Failed to start MCP server'));
+                        console.error(error);
+                    }
                     process.exit(1);
                 }
             });

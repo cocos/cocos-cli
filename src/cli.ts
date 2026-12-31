@@ -3,6 +3,7 @@
  * 运行时的命令行：加载这个模块就解析并执行 process.argv 里的命令。
  * 用户执行的 cocos 是 src/entry/cli.ts，它把命令要用的组件装好之后加载这个模块。
  */
+import { reportStartupFailure } from './entry/startup-error';
 import { initSentry } from './core/base/sentry';
 initSentry();
 
@@ -29,6 +30,8 @@ try {
     if (error.code === 'commander.helpDisplayed' || error.code === 'commander.version') {
         process.exit(0);
     }
+
+    if (reportStartupFailure(error)) process.exit(error.exitCode || 1);
 
     // Commander.js 参数错误（如缺少 requiredOption）
     if (error.code === 'commander.missingMandatoryOptionValue' ||

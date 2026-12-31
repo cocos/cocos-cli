@@ -116,7 +116,13 @@ function environmentCliSdk() {
     return process.env.COCOS_AGENT_SDK || process.env.COCOS_CLI_ROOT;
 }
 
-function selectCliSdk(project, { sdk, fallback, profile = readToolProfile(project) } = {}) {
+// Copied game tools must detect configuration changes without loading SDK code in a hook.
+// The selected CLI still owns parsing, validation and directory selection.
+function globalEngineConfigPath() {
+    return path.resolve(process.env.COCOS_ENGINE_STORE || path.join(homedir(), '.cocos', 'engines'), 'config.json');
+}
+
+function selectCliSdk(project, { sdk, fallback, engineOverride, profile = readToolProfile(project) } = {}) {
     if (sdk) return [sdk, 'explicit'];
     if (profile.sdk && (profile.sdkSource ?? 'explicit') === 'explicit') return [profile.sdk, 'explicit'];
     const environment = environmentCliSdk();
@@ -127,14 +133,19 @@ function selectCliSdk(project, { sdk, fallback, profile = readToolProfile(projec
     if (hasCli(local) && splitEngineSelection(local)) return [local, 'project'];
     const split = [[fallback, 'cli'], [profile.sdk, 'previous']].find(([candidate]) =>
         candidate && splitEngineSelection(candidate));
+    // Let the split CLI resolve current configuration before consulting an old declaration.
     if (split) {
-        const config = projectEngineConfig(project);
-        // Both path and version are project bindings. Let the split CLI resolve
-        // and validate them before consulting a possibly stale generated wrapper.
-        if (!config || typeof config !== 'object' || Array.isArray(config) || 'path' in config || 'version' in config) return split;
+        const [candidate] = split;
+        if (engineOverrideFor(candidate, engineOverride, sameSdk(profile, candidate) && profile.engine).value) return split;
+        if (projectEngineConfig(project) !== undefined || statIfPresent(globalEngineConfigPath())) return split;
     }
     const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
     if (statIfPresent(wrapper)?.isFile()) {
+        if (split) {
+            // Legacy settings need a migration diagnostic from the CLI.
+            const legacy = projectConfigSection(project, 'engineSdk').value;
+            if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy) || 'path' in legacy || 'version' in legacy) return split;
+        }
         const fd = openSync(wrapper, 'r');
         const buffer = Buffer.alloc(16384);
         let length;
@@ -236,8 +247,18 @@ function projectConfigSection(project, section, { local = false, onSection } = {
     return { value, mtimeMs };
 }
 
+function configuredEngine(file) {
+    if (!statIfPresent(file)) return undefined;
+    const config = readJson(file).engineSdk;
+    if (config === undefined) return undefined;
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        throw new Error(`Expected an engineSdk object in ${file}`);
+    }
+    return config.selection;
+}
+
 function projectEngineConfig(project) {
-    return projectConfigSection(project, 'engineSdk').value;
+    return configuredEngine(path.join(project, 'package.json'));
 }
 
 // Mirror core/tscene/format-registry. The legacy root config is pending migration.
@@ -287,14 +308,31 @@ function engineOverrideFor(sdk, explicit, saved) {
     return { source: 'project' };
 }
 
+// A one-off override must not inherit the project's version, even on older SDKs.
+function legacyEngineConfig(project, explicit) {
+    if (explicit) return {};
+    if (projectEngineConfig(project) !== undefined) {
+        throw new Error('当前 CLI 不支持 package.json 的 engineSdk.selection，请升级 CLI 或用 --engine-path 指定引擎。');
+    }
+    const legacy = projectConfigSection(project, 'engineSdk').value;
+    if (legacy?.path !== undefined || legacy?.version !== undefined) return legacy;
+    const file = globalEngineConfigPath();
+    if (configuredEngine(file) !== undefined) {
+        throw new Error('当前 CLI 不支持全局 engineSdk.selection（' + file + '），请升级 CLI 或用 --engine-path 指定引擎。');
+    }
+    return legacy;
+}
+
 function selectedEngine(project, sdk, node, explicit, { prepare = false } = {}) {
     const cli = realPath(sdk);
+    const requested = explicit && realPath(path.resolve(project, explicit));
     if (!splitEngineSelection(cli)) {
         const legacy = realPath(path.join(cli, 'packages/engine'));
         if (!statIfPresent(path.join(legacy, 'package.json'))?.isFile()) {
             throw new Error(`找不到 CLI 的引擎选择入口或旧版一体式 SDK：${cli}`);
         }
-        if (explicit && realPath(explicit) !== legacy) throw new Error(`旧版一体式 SDK 不支持独立引擎路径：${cli}`);
+        if (requested && requested !== legacy) throw new Error(`旧版一体式 SDK 不支持独立引擎路径：${cli}`);
+        legacyEngineConfig(project, requested);
         return { path: legacy };
     }
     const executable = resolveExecutable(node || process.env.COCOS_AGENT_NODE || process.execPath);
@@ -302,11 +340,15 @@ function selectedEngine(project, sdk, node, explicit, { prepare = false } = {}) 
     const script = `
 const fs = require('node:fs');
 const path = require('node:path');
-const [root, projectRoot, mode, explicitPath] = process.argv.slice(1);
+const [root, projectRoot, mode, helper, explicitPath] = process.argv.slice(1);
 (async () => {
-    const { resolveEngineSelection } = require(path.join(root, 'workflow/engine-path.js'));
-    const projectConfig = JSON.parse(fs.readFileSync(0, 'utf8'));
-    const request = { projectRoot, explicitPath, projectConfig };
+    const { resolveEngineSelection, readProjectEngineConfig } = require(path.join(root, 'workflow/engine-path.js'));
+    const request = { projectRoot, explicitPath };
+    // Only old split SDKs require the caller to supply legacy settings.
+    if (!readProjectEngineConfig) {
+        const tools = require(helper);
+        request.projectConfig = tools.legacyEngineConfig(projectRoot, explicitPath);
+    }
     // Older split SDKs can select an engine but have no component installer.
     const parts = path.join(root, 'dist/core/engine/parts/index.js');
     if (mode === 'prepare' && fs.existsSync(parts)) {
@@ -319,10 +361,9 @@ const [root, projectRoot, mode, explicitPath] = process.argv.slice(1);
     process.exitCode = 1;
 });
 `;
-    const args = ['-e', script, '--', cli, project, prepare ? 'prepare' : 'inspect'];
-    const requested = explicit && realPath(path.resolve(project, explicit));
+    const args = ['-e', script, '--', cli, project, prepare ? 'prepare' : 'inspect', __filename];
     if (requested) args.push(requested);
-    const result = spawnSync(executable, args, { input: JSON.stringify(projectEngineConfig(project)), encoding: 'utf8',
+    const result = spawnSync(executable, args, { encoding: 'utf8',
         timeout: prepare ? 300_000 : 15_000 });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(result.stderr.trim().slice(0, 1500) || `无法确定 CLI 引擎：${cli}`);
@@ -333,11 +374,22 @@ const [root, projectRoot, mode, explicitPath] = process.argv.slice(1);
     return selection;
 }
 
+// A CLI --engine-path is a one-shot selection. Only the learning tool's own
+// --engine option should update its saved binding.
+function inspectionEngineOverride(project, args) {
+    const explicit = args['engine-path'];
+    if (explicit === undefined) return undefined;
+    if (args.engine !== undefined) throw new Error('请单独使用 --engine-path 或 --engine。');
+    const [sdk] = selectCliSdk(project, { sdk: args.cli, fallback: args['default-sdk'], engineOverride: explicit });
+    if (!sdk || !explicit.trim()) throw new Error('--engine-path 需要可用的 CLI 和有效的引擎目录。');
+    return { cli: sdk, engine: selectedEngine(project, sdk, process.execPath, path.resolve(explicit)).path };
+}
+
 // Read the binding without loading an SDK or requiring an installed browser.
 // Prompt and Stop hooks can compare these inputs even before the first build.
 function playtestBinding(project, { tools, engineOverride } = {}) {
     const saved = tools ? null : readToolProfile(project);
-    const candidate = tools ? tools.sdk : selectCliSdk(project, { profile: saved })[0];
+    const candidate = tools ? tools.sdk : selectCliSdk(project, { profile: saved, engineOverride })[0];
     const sdk = candidate && realPath(candidate);
     const paths = tools || selectToolPaths(saved);
     const binding = tools ? tools.engine_override : sdk && sameSdk(saved, sdk) && saved.engine;
@@ -385,8 +437,7 @@ function matchesPlaytestEngine(result, resolved) {
 }
 
 module.exports = {
-    engineOverrideFor, matchesPlaytestEngine, playtestBinding, resolvePlaytestEngine,
-    environmentCliSdk, findCli, mergeSection, missing, projectConfigSection, projectEngineConfig, projectSceneFormat,
-    readJson, readToolProfile, realPath, resolveExecutable,
+    engineOverrideFor, inspectionEngineOverride, matchesPlaytestEngine, playtestBinding, resolvePlaytestEngine,
+    environmentCliSdk, findCli, globalEngineConfigPath, legacyEngineConfig, mergeSection, missing, projectConfigSection, projectEngineConfig, projectSceneFormat, readJson, readToolProfile, realPath, resolveExecutable,
     sameSdk, sdkComponentManagerPath, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
 };

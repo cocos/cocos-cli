@@ -83,6 +83,23 @@ describe('managed backend discovery with dynamic control ports', () => {
         expect(JSON.parse(mockSpawn.mock.calls[2][1][2])).toEqual(expect.objectContaining({ port: 0, sceneWorker: 'lazy', sceneIdleMs: 60000 }));
     });
 
+    it('propagates startup failure details over IPC without copying backend credentials', async () => {
+        mockSpawn.mockImplementationOnce((executable, _args, options) => {
+            const child = realSpawn(executable, ['-e', `
+                process.send({ type: 'project-backend-error', error: {
+                    code: 'ENGINE_BUILD_INCOMPLETE', message: 'Incomplete engine',
+                    path: 'engine', file: 'loader.js', backend: { token: 'secret' }, stack: 'private'
+                } }, () => process.exit(1));
+            `], options);
+            children.push(child);
+            return child;
+        });
+        const error = await startProjectBackend(project).catch(error => error);
+        expect(error).toMatchObject({ code: 'ENGINE_BUILD_INCOMPLETE', message: 'Incomplete engine', path: 'engine', file: 'loader.js' });
+        expect(error.backend).toBeUndefined();
+        expect(error.stack).not.toContain('private');
+    });
+
     it('reports a child that exits before publishing readiness', async () => {
         mockSpawn.mockImplementationOnce((executable, _args, options) => {
             const child = realSpawn(executable, ['-e', 'process.exit(23)'], options);

@@ -59,6 +59,19 @@ describe('MetadataProvider (Tier 0 + Layer S + Layer R)', () => {
         }
     });
 
+    test('does not read bundled metadata when a project engine is unregistered', () => {
+        const projectPath = createTempProject();
+        tempDirs.push(projectPath);
+        const selection = { type: 'custom', version: '4.0.0', dirName: 'unregistered-engine' };
+        writeFileSync(join(projectPath, 'package.json'), JSON.stringify({ engineSdk: { selection } }));
+        const env = jest.replaceProperty(process, 'env', { ...process.env, COCOS_ENGINE_STORE: projectPath });
+        try {
+            expect(() => resolveEngineIdentity({ projectPath })).toThrow(expect.objectContaining({ code: 'ENGINE_NOT_REGISTERED' }));
+        } finally {
+            env.restore();
+        }
+    });
+
     test('loads Tier 0 builtin manifest from real cocos4 with matching semanticsDigest', () => {
         const projectPath = createTempProject();
         tempDirs.push(projectPath);

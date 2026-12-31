@@ -11,10 +11,11 @@ const engine = fs.realpathSync(process.argv[3]);
 const pkg = JSON.parse(fs.readFileSync(path.join(engine, 'package.json'), 'utf8'));
 const metadata = JSON.parse(fs.readFileSync(path.join(engine, 'engine-sdk.json'), 'utf8'));
 const project = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-sdk-load-'));
-const projectConfig = { version: '1.0.0', engineSdk: { path: engine, version: pkg.version } };
-fs.mkdirSync(path.join(project, 'settings'));
-fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: 'sdk-load-smoke', version: '1.0.0' }));
-fs.writeFileSync(path.join(project, 'settings/cocos.config.json'), JSON.stringify(projectConfig));
+process.env.COCOS_ENGINE_STORE = path.join(project, 'temp', 'engine-store');
+fs.mkdirSync(process.env.COCOS_ENGINE_STORE, { recursive: true });
+fs.writeFileSync(path.join(process.env.COCOS_ENGINE_STORE, 'config.json'), JSON.stringify({ engineSdk: { customEngines: [engine] } }));
+const projectConfig = { name: 'sdk-load-smoke', version: '1.0.0', engineSdk: { selection: { type: 'custom', dirName: path.basename(engine), version: pkg.version } } };
+fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify(projectConfig));
 const builtin = path.join(cli, 'packages/engine');
 const original = Module._resolveFilename;
 Module._resolveFilename = function (...args) {
@@ -37,7 +38,7 @@ Module._resolveFilename = function (...args) {
         assert.equal(record.engine.revision, metadata.revision);
         assert.equal(record.engine.source, 'project');
         assert.equal(record.cli.version, JSON.parse(fs.readFileSync(path.join(cli, 'package.json'), 'utf8')).version);
-        const savedConfig = JSON.parse(fs.readFileSync(path.join(project, 'settings/cocos.config.json'), 'utf8'));
+        const savedConfig = JSON.parse(fs.readFileSync(path.join(project, 'package.json'), 'utf8'));
         assert.deepEqual(savedConfig.engineSdk, projectConfig.engineSdk);
         console.log(JSON.stringify({ engine: info.typescript.path, version: info.version, revision: info.revision, initialized: true }));
     } finally {

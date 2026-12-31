@@ -1,3 +1,4 @@
+import { withStartupCode } from '../entry/startup-error';
 import { join } from 'path';
 import type { IBuildCommandOption, Platform } from './builder/@types/protected';
 import type { ConvertProgressEvent } from './tscene/convert';
@@ -66,7 +67,11 @@ export default class Launcher {
             path: this.projectPath,
         });
         const { configurationManager } = await import('./configuration');
-        await configurationManager.initialize(this.projectPath);
+        try {
+            await configurationManager.initialize(this.projectPath);
+        } catch (error) {
+            throw withStartupCode(error, 'PROJECT_CONFIG_INVALID');
+        }
         const { selectProjectEngine } = await import('./engine/selection');
         const selectedEngine = await selectProjectEngine(this.projectPath, this.options.enginePath);
         const { checkEngineCompatibility } = require('../../workflow/engine-compatibility');
@@ -146,7 +151,7 @@ export default class Launcher {
         } catch (error) {
             if (this.ownership) await this.cleanup().catch(cleanupError => console.error('[Backend] Initialization cleanup failed; ownership retained:', cleanupError));
             else if (Launcher.active === this) Launcher.active = undefined;
-            throw error;
+            throw withStartupCode(error, 'PROJECT_IMPORT_FAILED');
         }
     }
 
@@ -182,7 +187,7 @@ export default class Launcher {
             if (options.publishReady !== false) await this.ownership!.publish({ state: 'ready' });
         } catch (error) {
             await this.cleanup().catch(cleanupError => console.error('[Backend] Startup cleanup failed; ownership retained:', cleanupError));
-            throw error;
+            throw withStartupCode(error, 'SERVER_START_FAILED');
         }
     }
 

@@ -1,21 +1,14 @@
 import { resolve, relative } from 'path';
-import { activateEngine, EngineSelection, getEnginePathOverride, GlobalPaths } from '../../global';
+import { activateEngine, getEnginePathOverride, GlobalPaths } from '../../global';
 
-export interface EngineSdkConfiguration {
-    path?: string;
-    version?: string;
-}
-
-const { resolveEngineSelection } = require('../../../workflow/engine-path') as {
-    resolveEngineSelection: (root: string, options: { explicitPath?: string; projectRoot?: string; projectConfig?: EngineSdkConfiguration }) => EngineSelection;
-};
-
-const { checkEngineCompatibility, describePolicy, readPolicy } = require('../../../workflow/engine-compatibility');
+import { selectEngine } from '../../../workflow/engine-selection';
+const { resolveProjectRoot } = require('../../../workflow/engine-path') as { resolveProjectRoot(directory: string): string };
+const { describePolicy, readPolicy } = require('../../../workflow/engine-compatibility');
 const warned = new Set<string>();
 
-function checkSelection(selection: EngineSelection) {
-    const result = checkEngineCompatibility(selection, GlobalPaths.workspace);
-    if (result.experimental && !warned.has(selection.path)) {
+function checkSelection(request: { explicitPath?: string; projectRoot?: string }) {
+    const { experimental, ...selection } = selectEngine({ ...request, cliRoot: GlobalPaths.workspace });
+    if (experimental && !warned.has(selection.path)) {
         console.warn(`[Engine compatibility] Experimental successor engine ${selection.version} at ${selection.path}. Supported: ${describePolicy(readPolicy(GlobalPaths.workspace))}`);
         warned.add(selection.path);
     }
@@ -23,7 +16,7 @@ function checkSelection(selection: EngineSelection) {
 }
 
 export function selectEnginePath(enginePath: string) {
-    return checkSelection(resolveEngineSelection(GlobalPaths.workspace, { explicitPath: enginePath }));
+    return checkSelection({ explicitPath: enginePath });
 }
 
 export interface SelectProjectEngineOptions {
@@ -36,25 +29,17 @@ export interface SelectProjectEngineOptions {
 
 /** Prepare the project's settings and select the process engine before loading it. */
 export async function selectProjectEngine(projectPath?: string, enginePath?: string, options: SelectProjectEngineOptions = {}) {
-    const projectRoot = projectPath === undefined ? undefined : resolve(projectPath);
-    let projectConfig: EngineSdkConfiguration | undefined;
-    if (projectRoot && options.readOnly) {
-        const { projectEngineSettings } = require('../../../workflow/engine-diagnostics') as {
-            projectEngineSettings(projectRoot: string): EngineSdkConfiguration | undefined;
-        };
-        projectConfig = projectEngineSettings(projectRoot);
-    } else if (projectRoot) {
-        const { configurationManager, configurationRegistry } = await import('../configuration');
+    const projectRoot = projectPath === undefined ? undefined : resolveProjectRoot(projectPath);
+    if (projectRoot && !options.readOnly) {
+        const { configurationManager } = await import('../configuration');
         await configurationManager.initialize(projectRoot);
         if (relative(resolve(projectRoot, 'settings/cocos.config.json'), await configurationManager.getConfigPath()) !== '') {
             throw new Error('A different project is already initialized in this process; start a new process.');
         }
-        const instance = configurationRegistry.getInstances().engineSdk ?? await configurationRegistry.register('engineSdk', { defaults: {} });
-        projectConfig = instance.getAll('project');
     }
-    const request = { explicitPath: enginePath ?? getEnginePathOverride(), projectRoot, projectConfig };
+    const request = { explicitPath: enginePath ?? getEnginePathOverride(), projectRoot };
     // 引擎目录里还没有引擎、又配置了下载源时，先装好基础分包
     const { prepareEngine } = await import('./parts');
     await prepareEngine(request);
-    return checkSelection(resolveEngineSelection(GlobalPaths.workspace, request));
+    return checkSelection(request);
 }

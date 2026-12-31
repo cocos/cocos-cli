@@ -10,7 +10,7 @@ const { seedBaseline } = require('./engine-baseline.cjs');
 const { unifiedDiff } = require('./engine-diff.cjs');
 const { revision, sha256, sortedJson, utc } = require('./engine-format.cjs');
 const { MAX_BYTES, normalizeProbe } = require('./engine-probe.cjs');
-const { missing, readJson, readToolProfile, realPath, statIfPresent } = require('./engine-selection.cjs');
+const { inspectionEngineOverride, missing, readJson, readToolProfile, realPath, statIfPresent } = require('./engine-selection.cjs');
 const { STATE_FILE, ensureStateIgnore, get, put, learningBindings } = require('./engine-state.cjs');
 const {
     AREAS, PLATFORM_ARTIFACTS, PLATFORM_FINGERPRINT, area, capture, gameBoundary, git, selectLearningBindings,
@@ -129,7 +129,8 @@ function observe(args, db) {
         // defaults for projects without a tool profile and cannot shadow an installation.
         const engine = args.engine !== undefined || !profile.sdk ? bindings.engine : undefined;
         const cli = args.cli !== undefined || !profile.sdk ? bindings.cli : undefined;
-        captured = capture(args.project, engine, cli, cache, db, profile, args['default-sdk']);
+        // Keep the verified temporary pair together, even if learning has a different saved CLI.
+        captured = capture(args.project, args.override?.engine ?? engine, args.override?.cli ?? cli, cache, db, profile, args['default-sdk']);
     } catch (error) {
         if (denied(error)) throw new SourceAccessDenied();
         throw error;
@@ -165,7 +166,7 @@ function observe(args, db) {
     const current = probes.length ? revision(files) : localId;
     let last = get(db, 'observed', {});
     if (!same(fresh, cache)) put(db, 'cache', fresh);
-    if (!same(bindings, get(db, 'bindings', {}))) put(db, 'bindings', bindings);
+    if (!args.override && !same(bindings, get(db, 'bindings', {}))) put(db, 'bindings', bindings);
     if (last.id !== current || !same(last.sources, sources)) {
         last = { id: current, sources, seen_at: utc(Date.now()) };
         put(db, 'observed', last);
@@ -424,8 +425,8 @@ const SUBCOMMANDS = {
 };
 
 function parse(argv) {
-    const globals = ['project', 'engine', 'cli', 'default-sdk', 'auto', 'help'];
-    const strings = ['project', 'engine', 'cli', 'default-sdk', 'task', 'area', 'target', 'input', 'source', 'minutes',
+    const globals = ['project', 'engine', 'engine-path', 'cli', 'default-sdk', 'auto', 'help'];
+    const strings = ['project', 'engine', 'engine-path', 'cli', 'default-sdk', 'task', 'area', 'target', 'input', 'source', 'minutes',
         'upstream', 'report', 'limit', 'offset', 'file', 'key', 'finding', 'evidence'];
     const options = Object.fromEntries(strings.map(key => [key, { type: 'string' }]));
     for (const key of ['auto', 'dates', 'previous', 'help']) options[key] = { type: 'boolean' };
@@ -467,9 +468,10 @@ function parse(argv) {
 function main(argv = process.argv.slice(2)) {
     const args = parse(argv);
     if (!args) return;
+    args.override = inspectionEngineOverride(args.project, args);
     if (args.command === 'task') {
         if (args.auto) throw new Error('--auto 请与 check 一起使用');
-        showTask(args.project, args.task, { engine: args.engine, cli: args.cli, fallback: args['default-sdk'] });
+        showTask(args.project, args.task, args.override ?? { engine: args.engine, cli: args.cli, fallback: args['default-sdk'] });
         return;
     }
     const target = path.join(args.project, STATE_FILE);

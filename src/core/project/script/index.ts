@@ -9,6 +9,24 @@ import { GlobalPaths } from '../../../global';
 import { importPackModule } from '../../packs';
 import { clearProjectFormatModeCache } from '../../tscene/format-registry';
 
+const { updateProjectPackage } = require('../../../../workflow/engine-path') as {
+    updateProjectPackage: (root: string, change: (info: ProjectInfo) => void) => ProjectInfo;
+};
+
+// Merge only local edits relative to the last snapshot into the locked package on disk.
+function applyEdits(target: Record<string, any>, saved: Record<string, any>, current: Record<string, any>) {
+    for (const key of new Set([...Object.keys(saved), ...Object.keys(current)])) {
+        if (JSON.stringify(saved[key]) === JSON.stringify(current[key])) continue;
+        if (!Object.hasOwn(current, key)) {
+            delete target[key];
+        } else if (key === 'engineSdk' && current.engineSdk) {
+            applyEdits(target.engineSdk ??= {}, saved.engineSdk ?? {}, current.engineSdk);
+        } else {
+            Object.defineProperty(target, key, { value: current[key], configurable: true, writable: true, enumerable: true });
+        }
+    }
+}
+
 export interface IProject {
     /**
      * Gets the project directory path
@@ -227,32 +245,40 @@ export class Project implements IProject {
     }
 
     public async updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean> {
-        try {
-            if (typeof keyOrValue === 'string') {
-                const keys = keyOrValue.split('.');
-                let current = this._info;
+        if (typeof keyOrValue !== 'string') {
+            return this.saveInfo({ ...this._info, ...keyOrValue });
+        }
+        return this.saveInfo(this._info, info => {
+            const keys = keyOrValue.split('.');
+            if (keys.some(key => key === '__proto__' || key === 'constructor' || key === 'prototype')) {
+                throw new Error('Invalid project property path');
+            }
+            let current = info;
 
-                for (let i = 0; i < keys.length - 1; i++) {
-                    const k = keys[i];
-                    if (current[k] === undefined || current[k] === null) {
-                        current[k] = {};
-                    } else if (typeof current[k] !== 'object' || current[k] === null) {
-                        throw new Error(`Cannot set property on non-object at path: ${keys.slice(0, i + 1).join('.')}`);
-                    }
-                    current = current[k];
+            for (let i = 0; i < keys.length - 1; i++) {
+                const k = keys[i];
+                if (current[k] === undefined || current[k] === null) {
+                    current[k] = {};
+                } else if (typeof current[k] !== 'object' || current[k] === null) {
+                    throw new Error(`Cannot set property on non-object at path: ${keys.slice(0, i + 1).join('.')}`);
                 }
-
-                const finalKey = keys[keys.length - 1];
-                current[finalKey] = value;
-            } else {
-                this._info = { ...this._info, ...keyOrValue };
+                current = current[k];
             }
 
-            // Explicit updates keep the existing close-time save/retry behavior.
-            this._savedInfoJson = undefined;
-            await safeOutputJSON(this.pkgPath, this._info);
+            const finalKey = keys[keys.length - 1];
+            current[finalKey] = value;
+        });
+    }
+
+    private saveInfo(snapshot: ProjectInfo, change?: (info: ProjectInfo) => void): boolean {
+        try {
+            this._info = updateProjectPackage(this.path, info => {
+                if (this._savedInfoJson) applyEdits(info, JSON.parse(this._savedInfoJson), snapshot);
+                change?.(info);
+            });
+            this._savedInfoJson = JSON.stringify(this._info);
             return true;
-        } catch (error) {
+        } catch {
             return false;
         }
     }
@@ -274,13 +300,10 @@ export class Project implements IProject {
     }
 
     public async close(): Promise<boolean> {
-        const json = JSON.stringify(this._info);
-        if (this._savedInfoJson !== undefined && this._savedInfoJson === json) {
+        if (!this._savedInfoJson || this._savedInfoJson === JSON.stringify(this._info)) {
             return true;
         }
-        const saved = await safeOutputJSON(this.pkgPath, this.getInfo());
-        if (saved) this._savedInfoJson = json;
-        return saved;
+        return this.saveInfo(this._info);
     }
 
     /**

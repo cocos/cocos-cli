@@ -23,6 +23,7 @@ describe('cocos config schema', () => {
 
         expect(schema?.properties?.$schema).toBeDefined();
         expect(schema?.properties?.scene).toBeDefined();
+        expect(schema.properties).not.toHaveProperty('engineSdk');
     });
 
     it('describes bundle config custom entries with the custom bundle config shape', () => {

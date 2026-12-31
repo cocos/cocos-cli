@@ -113,6 +113,8 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 
 开工先执行 `cocos tools engine-update check`。它核对项目实际使用的 CLI、Engine SDK、声明和相关文件，记录版本、日期与指纹。版本内容没有变化时复用之前的结果。发现变化时，Agent 根据项目的 Markdown 规则向开发者说明，并遵循本地学习、同步指定 Git 上游或暂缓的选择。
 
+`cocos --engine-path <目录> tools engine-update sources` 和 `cocos --engine-path <目录> tools capabilities --project <项目>` 只在本次检查中使用指定目录。临时引擎可以与项目指定的版本不同。后续检查仍使用原来的绑定。需要为学习工具保存目录时，单独使用 `cocos tools engine-update --engine <目录> sources`。
+
 开发者批准后，`plan` 和 `diff` 按主题查差异，`apply` 再次核对目标指纹、同意状态和受影响主题，随后一次写入验证过的用法。`notes` 和 `remember` 读写项目经验。原有 `.cocos-agent/engine-state-v1.sqlite3` 持续使用，数据库里的压缩 JSON、主题和文件摘要格式沿用原版。
 
 | 文件 | 职责和调用方式 |
@@ -121,7 +123,7 @@ PinK 的开工 Hook 与独立 CLI 都复用 `cocos tools engine-update check` �
 | `scripts/engine-state.cjs` | 统一读写学习库和旧版引擎绑定。保留已有 Git 忽略规则并补齐数据库与日志文件的排除项。 |
 | `scripts/engine-format.cjs` | 生成稳定的 JSON、SHA256 和时间戳。维持旧版指纹的序列化规则，让原基线可复用。 |
 | `scripts/engine-diff.cjs` | 比较新旧文件内容，生成有限长度的逐行差异。本地 SDK 没有 Git 历史时也可核对已有快照。 |
-| `scripts/engine-selection.cjs` | 学习、安装和浏览器试玩共用 SDK 选择规则。按字段合并根目录和 `settings` 的 `engineSdk`，同名字段以 `settings` 为准。直接运行拆分 CLI 时可用当前 CLI 目录兜底。 |
+| `scripts/engine-selection.cjs` | 学习、安装和浏览器试玩共用 SDK 选择规则。CLI 优先读取项目 `package.json` 的 `engineSdk.selection`，其次读取 `~/.cocos/engines/config.json` 的全局默认引擎。直接运行拆分 CLI 时可用当前 CLI 目录兜底。 |
 | `scripts/engine-sources.cjs` | 按主题采集引擎、CLI、声明、项目配置及平台产物，缓存摘要和旧内容。覆盖 SDK 的 `bin/dev/cc-min`、`bin/simulator` 和 `bin/native-preview`。 |
 | `scripts/engine-baseline.cjs` | 首次登记时识别有可比历史的参考版本。可比时从该基线计算增量，否则记录当前观测。 |
 | `scripts/engine-upstream.cjs` | 按设置查询 Git 上游。开发者确认同步且目标满足现有保护条件后，才执行快进更新。 |

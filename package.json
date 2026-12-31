@@ -272,6 +272,10 @@
     "exports": {
         ".": "./dist/index.js",
         "./package.json": "./package.json",
+        "./engine-selection": {
+            "types": "./workflow/engine-selection.d.ts",
+            "default": "./workflow/engine-selection.js"
+        },
         "./dist/*": "./dist/*",
         "./host/commands/base": {
             "types": "./dist/commands/base.d.ts",

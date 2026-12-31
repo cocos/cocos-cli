@@ -8,7 +8,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { parseArgs } = require('node:util');
 const { STATE_FILE, learningBindings } = require('./engine-state.cjs');
-const { environmentCliSdk, projectSceneFormat, readJson, readToolProfile, realPath, resolveExecutable, statIfPresent } = require('./engine-selection.cjs');
+const { environmentCliSdk, inspectionEngineOverride, projectSceneFormat, readToolProfile, realPath, resolveExecutable, statIfPresent } = require('./engine-selection.cjs');
 const { discover, gameMetadata, selectLearningBindings } = require('./engine-sources.cjs');
 
 const ROUTES = {
@@ -421,7 +421,7 @@ function projectSources(project, warnings, fallback, cli) {
         const bindings = selectLearningBindings(previous, { cli });
         return discover(project, bindings.engine, bindings.cli, gameMetadata(project), profile, fallback);
     } catch (error) {
-        if (cli && !['EACCES', 'EPERM'].includes(error.code)) throw error;
+        if (error.code === 'ENGINE_SELECTION' || (cli && !['EACCES', 'EPERM'].includes(error.code))) throw error;
         warnings.push(`无法读取项目的 SDK 绑定，请传 --engine 或 --cli 指定实际来源：${error.message}`);
         return {};
     }
@@ -469,7 +469,7 @@ function queryApi(project, names, { engine, cli, projectOnly = false, fallback }
 }
 
 function main(argv = process.argv.slice(2)) {
-    const options = Object.fromEntries(['engine', 'cli', 'default-sdk', 'project', 'kind', 'limit'].map(key => [key, { type: 'string' }]));
+    const options = Object.fromEntries(['engine', 'engine-path', 'cli', 'default-sdk', 'project', 'kind', 'limit'].map(key => [key, { type: 'string' }]));
     for (const key of ['exact', 'json', 'help']) options[key] = { type: 'boolean' };
     options.help.short = 'h';
     const { values, positionals } = parseArgs({ args: argv, options, allowPositionals: true });
@@ -484,7 +484,7 @@ function main(argv = process.argv.slice(2)) {
     const kind = values.kind ?? 'all';
     if (kind !== 'all' && !Object.hasOwn(ROUTES, kind)) throw new Error('无效的 --kind');
     let { engine, cli, project } = values;
-    if (!engine && !cli && !project) {
+    if (!engine && !cli && !project && values['engine-path'] === undefined) {
         const here = process.cwd();
         if (isFile(path.join(here, 'cc.config.json'))) engine = here;
         else if (['src/api', 'packages/cocos-cli-types'].some(folder => isDirectory(path.join(here, folder)))) cli = here;
@@ -499,9 +499,10 @@ function main(argv = process.argv.slice(2)) {
         }
         return resolved;
     }
-    engine = root('engine', engine);
-    cli = root('cli', cli);
     project = root('project', project);
+    const override = inspectionEngineOverride(project || process.cwd(), values);
+    engine = root('engine', override?.engine ?? engine);
+    cli = root('cli', override?.cli ?? cli);
     const query = (positionals[0] ?? '').trim();
     if (!query && kind === 'source') throw new Error('--kind source 需要查询字词');
     if (values.exact && (!query || kind === 'source')) throw new Error('--exact 需要查询索引名称；源码字面量检索用 --kind source');

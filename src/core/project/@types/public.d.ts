@@ -34,10 +34,19 @@ export interface ProjectCreatorInfo {
     };
 }
 
+export type EngineSdkConfiguration =
+    | { type: 'official'; version: string }
+    | { type: 'custom'; version: string; dirName: string };
+
 /**
  * Project information
  */
 export interface ProjectInfo {
+    engineSdk?: {
+        selection?: EngineSdkConfiguration;
+        [key: string]: unknown;
+    };
+
     /**
      * Project name
      */

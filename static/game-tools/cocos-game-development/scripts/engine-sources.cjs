@@ -8,7 +8,7 @@ const {
 const path = require('node:path');
 const { deflateSync } = require('node:zlib');
 const {
-    engineOverrideFor, missing, projectConfigSection, readJson, readToolProfile, realPath, resolveExecutable,
+    engineOverrideFor, missing, projectConfigSection, readJson, readToolProfile, realPath,
     sameSdk, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent,
 } = require('./engine-selection.cjs');
 const { sha256, sortedJson, utc } = require('./engine-format.cjs');
@@ -94,6 +94,7 @@ function selectLearningBindings(previous, { engine, cli }) {
 }
 
 function discover(project, engine, cli, info, profile = readToolProfile(project), fallback) {
+    const manualCli = Boolean(cli);
     const wrapper = path.join(project, 'temp/declarations/cc.d.ts');
     const match = isFile(wrapper) && /<reference\s+path=["']([^"']*cc\.d\.ts)["']/.exec(readFileSync(wrapper, 'utf8'));
     const declared = match ? realPath(path.resolve(path.dirname(wrapper), match[1])) : undefined;
@@ -101,12 +102,20 @@ function discover(project, engine, cli, info, profile = readToolProfile(project)
     if (cli) {
         cli = realPath(cli);
         if (!isFile(path.join(cli, 'package.json'))) throw new Error(`找不到 CLI package.json: ${cli}`);
-        if (!engine && splitEngineSelection(cli)) {
+        const bundled = path.join(cli, 'packages/engine');
+        // An implicitly discovered legacy SDK must honor the same pins as a saved SDK.
+        // A manual --cli remains available for comparing another CLI's bundled sources.
+        const implicitSdk = !manualCli && (sameSdk(profile, cli) || isFile(path.join(bundled, 'package.json')));
+        if (!engine && (splitEngineSelection(cli) || implicitSdk)) {
             const override = engineOverrideFor(cli, undefined, sameSdk(profile, cli) && profile.engine);
             const { node } = selectToolPaths(profile);
-            engine = selectedEngine(project, cli, node, override.value).path;
+            try {
+                engine = selectedEngine(project, cli, node, override.value).path;
+            } catch (error) {
+                error.code ??= 'ENGINE_SELECTION';
+                throw error;
+            }
         }
-        const bundled = path.join(cli, 'packages/engine');
         if (!engine && profile.sdk && isFile(path.join(bundled, 'package.json'))) engine = bundled;
     }
     engine ||= process.env.COCOS_ENGINE_ROOT;
@@ -349,7 +358,7 @@ function capture(project, engine, cli, previousCache, db, profile, fallback) {
             files['project/@versions'] = sortedJson(versions, { spaced: true });
         }
         function recordModules(relative, options, mtimeMs) {
-            const { designResolution, ...selected } = options || {};
+            const { designResolution: _designResolution, ...selected } = options || {};
             const data = Buffer.from(sortedJson(selected, { ascii: false, indent: 2 }));
             const digest = sha256(data);
             files[`project/${relative}#modules`] = digest;

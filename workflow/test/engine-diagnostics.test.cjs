@@ -19,6 +19,9 @@ function fixture(t) {
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     write(root, 'package.json', { version: '1.2.3' });
     write(root, 'engine-compatibility.json', policy);
+    const previous = process.env.COCOS_ENGINE_STORE;
+    process.env.COCOS_ENGINE_STORE = root;
+    t.after(() => { if (previous === undefined) delete process.env.COCOS_ENGINE_STORE; else process.env.COCOS_ENGINE_STORE = previous; });
     const engine = path.join(root, 'custom engine');
     write(engine, 'package.json', { version: '4.0.0' });
     write(engine, 'engine-sdk.json', { schemaVersion: 1, engineVersion: '4.0.0', revision: 'custom-42' });
@@ -28,6 +31,14 @@ function fixture(t) {
     write(project, 'settings/cocos.config.json', { version: '1.0.0', untouched: 123 });
     return { root, engine: fs.realpathSync(engine), project };
 }
+test('diagnostics distinguish an empty project path from an omitted project', t => {
+    const { root, engine } = fixture(t);
+    const report = diagnose(root, { projectRoot: '' });
+    assert.equal(report.engine, null);
+    assert.match(report.errors[0], /projectRoot/);
+    assert.equal(diagnose(root).engine.path, engine);
+});
+
 test('diagnostics report exact identity and are read-only', t => {
     const { root, engine, project } = fixture(t);
     const file = path.join(project, 'settings/cocos.config.json');
@@ -41,10 +52,11 @@ test('diagnostics report exact identity and are read-only', t => {
     assert.deepEqual(fs.readFileSync(file), before);
     assert.equal(fs.existsSync(path.join(project, 'temp')), false);
 });
-test('diagnostics use the project path and check the version on explicit overrides', t => {
+test('diagnostics report the actual override version and enforce the project version without an override', t => {
     const { root, engine, project } = fixture(t);
     assert.equal(diagnose(root).engine.path, engine);
-    write(project, 'settings/cocos.config.json', { engineSdk: { path: '../custom engine', version: '4.0.0', revision: 'stale' } });
+    write(root, 'config.json', { engineSdk: { customEngines: [engine] } });
+    write(project, 'package.json', { engineSdk: { selection: { type: 'custom', dirName: path.basename(engine), version: '4.0.0', revision: 'stale' } } });
     const explicit = diagnose(root, { projectRoot: project, explicitPath: engine });
     assert.equal(explicit.ok, true);
     assert.equal(explicit.engine.source, 'explicit');
@@ -53,21 +65,28 @@ test('diagnostics use the project path and check the version on explicit overrid
     assert.equal(selected.engine.source, 'project');
     assert.equal(selected.engine.path, engine);
     assert.equal(selected.engine.revision, 'custom-42');
-    write(project, 'settings/cocos.config.json', { engineSdk: { path: '../custom engine', version: '4.0.1' } });
-    for (const explicitPath of [undefined, engine]) {
-        const result = diagnose(root, { projectRoot: project, explicitPath });
-        assert.equal(result.ok, false);
-        assert.match(result.errors[0], /engineSdk.version requires 4.0.1; actual 4.0.0/);
-    }
+    write(project, 'package.json', { engineSdk: { selection: { type: 'custom', dirName: path.basename(engine), version: '4.0.1' } } });
+    const result = diagnose(root, { projectRoot: project });
+    assert.equal(result.ok, false);
+    assert.match(result.errors[0], /engineSdk.selection.version requires 4.0.1; actual 4.0.0/);
+    const override = diagnose(root, { projectRoot: project, explicitPath: engine });
+    assert.equal(override.ok, true);
+    assert.equal(override.engine.source, 'explicit');
+    assert.equal(override.engine.version, '4.0.0');
 });
-test('doctor reads modern and legacy project engine settings without migrating them', t => {
+test('doctor reports unmigrated engine settings without modifying them', t => {
     const { root, project } = fixture(t);
     const legacy = path.join(project, 'cocos.config.json');
     write(project, 'cocos.config.json', { engineSdk: { path: './missing' } });
     const before = fs.readFileSync(legacy);
-    assert.equal(diagnose(root, { projectRoot: project }).ok, true);
+    assert.match(diagnose(root, { projectRoot: project }).errors[0], /engineSdk.*package.json/);
+    assert.equal(diagnose(root, { projectRoot: project, explicitPath: path.join(root, 'custom engine') }).ok, true);
     fs.unlinkSync(path.join(project, 'settings/cocos.config.json'));
-    assert.equal(diagnose(root, { projectRoot: project }).ok, false);
+    assert.match(diagnose(root, { projectRoot: project }).errors[0], /engineSdk.*package.json/);
+    write(project, 'package.json', { engineSdk: { selection: { type: 'custom', dirName: 'missing', version: '4.0.0' } } });
+    const report = diagnose(root, { projectRoot: project, defaultRegistry: 'https://example.invalid' });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.warnings, []);
     assert.deepEqual(fs.readFileSync(legacy), before);
     assert.match(diagnose(root, { projectRoot: legacy }).errors[0], /Not a project directory/);
 });
@@ -166,6 +185,32 @@ test('a CLI with a registry and no engine yet says the engine is downloaded on f
     assert.equal(report.enginePending, false);
     assert.deepEqual(report.warnings, ['No engine is installed yet. It is downloaded from https://example.invalid/engines when a project is first opened.']);
 });
+test('only an unconfigured missing engine is pending, including after clearing both pins', t => {
+    const { root, project } = fixture(t);
+    fs.unlinkSync(path.join(root, 'config.local.json'));
+    const inspect = () => diagnose(root, { projectRoot: project, defaultRegistry: 'https://example.invalid/engines' });
+    const engineSdk = { type: 'official', version: '4.0.0' };
+    write(root, 'config.json', { engineSdk: { selection: engineSdk } });
+    const global = inspect();
+    assert.equal(global.enginePending, false);
+    assert.match(global.errors[0], /4\.0\.0/);
+
+    write(project, 'package.json', { engineSdk: { selection: { type: 'custom', version: '4.0.0', dirName: 'missing-team' } } });
+    const pinned = inspect();
+    assert.equal(pinned.enginePending, false);
+    assert.match(pinned.errors[0], /missing-team/);
+    assert.deepEqual(pinned.warnings, []);
+
+    write(root, 'config.json', {});
+    write(project, 'package.json', { engineSdk: { selection: { type: 'official', version: '' } } });
+    const invalid = inspect();
+    assert.equal(invalid.enginePending, false);
+    assert.match(invalid.errors[0], /engineSdk.selection.version/);
+
+    write(project, 'package.json', { engineSdk: { fallbackCli: { version: '0.2.0' } } });
+    assert.equal(inspect().enginePending, true);
+});
+
 test('engine list treats a CLI with no default engine yet as pending, and still fails a named missing path', t => {
     const { root, engine } = fixture(t);
     const previousStore = process.env.COCOS_ENGINE_STORE;

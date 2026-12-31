@@ -1,5 +1,4 @@
 import chalk from 'chalk';
-import { resolve } from 'path';
 import { BaseCommand } from './base';
 import { GlobalPaths } from '../global';
 import { cliInstall } from '../entry/components';
@@ -63,7 +62,7 @@ export class EngineCommand extends BaseCommand {
                     const { selectProjectEngine } = await import('../core/engine/selection');
                     // 引擎还没装的话，这一步会先装好基础分包。只读工程里的引擎设置：
                     // 不打开工程配置，不迁移旧配置，也不碰工程的占用锁
-                    const selection = await selectProjectEngine(options.project ? resolve(options.project) : undefined, undefined, { readOnly: true });
+                    const selection = await selectProjectEngine(options.project, undefined, { readOnly: true });
                     const { describeEngineParts, enginePartsCatalog, enginePartsForPlatform, ensureEngineParts } = await import('../core/engine/parts');
                     console.log(`Engine: ${selection.version} (${selection.path})`);
                     if (!describeEngineParts(selection.path).managed) {

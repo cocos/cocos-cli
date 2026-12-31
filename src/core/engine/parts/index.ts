@@ -4,6 +4,7 @@
  * 分包怎么切写在 engine-parts.json 里。装好之后引擎目录的结构和完整引擎一样，读引擎文件的代码不用改。
  * 只有由这里装出来的引擎目录才会被补装；其它引擎目录（源码目录、整包 Engine SDK）当作完整的，不下载也不检查。
  */
+import type { EngineSdkConfiguration } from '../../project/@types/public';
 import { existsSync } from 'fs';
 import { lstat, readdir, rm, rmdir } from 'fs/promises';
 import { join } from 'path';
@@ -53,7 +54,6 @@ const shared = require('../../../../workflow/engine-parts') as {
     readInstalledPart(enginePath: string, name: string): InstalledEnginePart | undefined;
     partIsInstalled(catalog: EnginePartsCatalog, enginePath: string, name: string): boolean;
     missingParts(catalog: EnginePartsCatalog, enginePath: string, names: readonly string[]): string[];
-    engineStoreRoot(env?: NodeJS.ProcessEnv): string;
     normalizeRegistry(value: string, base?: string): string;
     engineRegistry(root: string, env?: NodeJS.ProcessEnv): string | undefined;
     withDirectoryLock<T>(lock: string, action: () => Promise<T>, options?: {
@@ -65,15 +65,17 @@ const shared = require('../../../../workflow/engine-parts') as {
 };
 /** 占着锁的进程，以及记着它的那个文件 */
 interface LockOwner { pid: number; host: string; file: string }
-const { locateEngine } = require('../../../../workflow/engine-path') as {
-    locateEngine(root: string, options: EngineRequest): { path: string; source: string; configured: boolean };
+const { locateEngine, isCustomPath } = require('../../../../workflow/engine-path') as {
+    isCustomPath(directory: string): boolean;
+    locateEngine(root: string, options: EngineRequest): { path: string; version?: string; type?: EngineSdkConfiguration['type'] }
+        & ({ configured: true } | { configured: false; store: string });
 };
 const { readPolicy, matchEngineVersion, describePolicy } = require('../../../../workflow/engine-compatibility');
 
 export interface EngineRequest {
     explicitPath?: string;
     projectRoot?: string;
-    projectConfig?: { path?: string; version?: string; revision?: string };
+    projectConfig?: EngineSdkConfiguration;
 }
 
 export interface EnsureEnginePartsOptions {
@@ -135,6 +137,14 @@ function registryOf(managed: { registry?: string } | undefined): string | undefi
     return shared.engineRegistry(GlobalPaths.workspace) ?? managed?.registry ?? entryRegistry();
 }
 
+// PinK can register a directory while the installer is waiting for a lock or a download.
+function assertOfficialInstallTarget(directory: string): void {
+    if (isCustomPath(directory)) {
+        throw Object.assign(new Error(`Cannot install official engine into a registered custom directory: ${directory}`),
+            { code: 'ENGINE_TYPE_MISMATCH', path: directory });
+    }
+}
+
 /** 同一个引擎目录一次只让一个进程装分包。占着锁的进程已经不在了就接手 */
 function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promise<T> {
     return shared.withDirectoryLock(join(enginePath, shared.STATE_DIR, 'lock'), action, {
@@ -179,6 +189,7 @@ async function installPart(enginePath: string, name: string, key: string, artifa
         onProgress: percent => console.log(`[Engine] Downloading part ${name}: ${percent}%`),
         // 先去掉旧记录：解压中途失败时，不能留着一份说“已装好”的记录
         beforeExtract: async () => {
+            assertOfficialInstallTarget(enginePath);
             // Wait for a verified download before invalidating parts from the previous host.
             obsolete.add(name);
             for (const part of obsolete) {
@@ -249,6 +260,7 @@ export async function ensureEngineParts(names: readonly string[], options: Ensur
     const parts = enginePartsCatalog();
     // 分包齐不齐是按这个 CLI 的切法问的，先确认目录里装的也是这个切法
     if (!managedEngine(enginePath) || !shared.missingParts(parts, enginePath, names).length) return [];
+    assertOfficialInstallTarget(enginePath);
     return queued(enginePath, async () => {
         const missing = shared.missingParts(parts, enginePath, names);
         if (!missing.length) return [];
@@ -295,6 +307,7 @@ async function isReadyForFirstInstall(directory: string): Promise<boolean> {
 
 /** 在一个空目录里开始装某个版本的引擎，记下来源后再装基础分包 */
 export async function installEngine(target: string, version: string, registry: string, root?: EngineRegistryIndex): Promise<void> {
+    assertOfficialInstallTarget(target);
     // engine.json 里记的下载源要在别的工作目录下也指向同一处
     registry = shared.normalizeRegistry(registry);
     const policy = readPolicy(GlobalPaths.workspace);
@@ -314,6 +327,7 @@ export async function installEngine(target: string, version: string, registry: s
             }
             const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, registry, catalog: index.builtFrom?.catalog,
                 ...(index.standalone ? { standalone: true } : { revision: index.revision }) };
+            assertOfficialInstallTarget(target);
             await writeJson(join(target, shared.STATE_DIR, 'engine.json'), state);
         }
         await installMissingPartsLocked(target, enginePartsCatalog().base, {}, index, registry);
@@ -327,9 +341,16 @@ export async function installEngine(target: string, version: string, registry: s
 export async function prepareEngine(request: EngineRequest = {}): Promise<void> {
     const root = GlobalPaths.workspace;
     const located = locateEngine(root, request);
+    // 自定义目录由用户维护，不能用同版本的官方分包填充。
+    if (located.type === 'custom') return;
     // 目录已经归安装器管：等正在装的那个进程装完，没装完的基础分包接着装
     const joinInstall = async (): Promise<boolean> => {
-        if (!shared.readManagedEngine(located.path)) return false;
+        const managed = shared.readManagedEngine(located.path);
+        if (!managed) return false;
+        if (located.version && managed.engineVersion !== located.version) {
+            throw Object.assign(new Error(`engineSdk.selection.version requires ${located.version}; actual ${managed.engineVersion} at ${located.path}`),
+                { code: 'ENGINE_VERSION_MISMATCH', path: located.path });
+        }
         await ensureEngineParts(enginePartsCatalog().base, { enginePath: located.path });
         return true;
     };
@@ -348,9 +369,9 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
         return;
     }
     const index = await readRegistryIndex(registry);
-    const pinned = request.projectConfig?.version;
-    const version = typeof pinned === 'string' && pinned.trim() ? pinned : index.default;
-    await installEngine(located.configured ? located.path : join(shared.engineStoreRoot(), version), version, registry, index);
+    const version = located.version ?? index.default;
+    const target = located.configured ? located.path : join(located.store, version);
+    await installEngine(target, version, registry, index);
 }
 
 export interface EnginePartsReport {

@@ -2,11 +2,11 @@ jest.mock('globby', () => ({ globby: jest.fn(async () => []) }));
 
 import { spawn, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
-import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
+import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { createServer, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import { hostname, tmpdir } from 'os';
-import { dirname, isAbsolute, join, relative } from 'path';
+import { basename, dirname, isAbsolute, join, relative } from 'path';
 import { threadId } from 'worker_threads';
 import { gzipSync } from 'zlib';
 
@@ -229,23 +229,122 @@ describe('starting an engine from parts', () => {
         expect(resolveEngineSelection(root, {})).toMatchObject({ version: VERSION, revision, source: 'default' });
 
         // 工程钉住了另一个版本：另装一份，两个版本互不影响
-        await prepareEngine({ projectConfig: { version: '4.0.1' } });
+        await prepareEngine({ projectConfig: { type: 'official', version: '4.0.1' } });
         expect(readdirSync(store).sort()).toEqual([VERSION, '4.0.1']);
-        expect(resolveEngineSelection(root, { projectConfig: { version: '4.0.1' } })).toMatchObject({ version: '4.0.1', source: 'default' });
-        expect(resolveEngineSelection(root, { projectConfig: { version: VERSION } })).toMatchObject({ version: VERSION });
+        expect(resolveEngineSelection(root, { projectConfig: { type: 'official', version: '4.0.1' } })).toMatchObject({ version: '4.0.1', source: 'project' });
+        expect(resolveEngineSelection(root, { projectConfig: { type: 'official', version: VERSION } })).toMatchObject({ version: VERSION });
 
         // 已经装好的不再访问下载源
         process.env.COCOS_ENGINE_REGISTRY = join(base, 'gone');
         log.mockClear();
-        await prepareEngine({ projectConfig: { version: VERSION } });
+        await prepareEngine({ projectConfig: { type: 'official', version: VERSION } });
         expect(logged()).toEqual([]);
     });
 
-    it('installs into the project-configured directory when it does not exist yet', async () => {
-        const project = fresh('project');
-        await prepareEngine({ projectRoot: project, projectConfig: { path: 'engine' } });
-        expect(installed(join(project, 'engine'))).toEqual(['core']);
-        expect(existsSync(process.env.COCOS_ENGINE_STORE!)).toBe(false);
+    it('installs the exact global version under officialLocation and never populates a custom directory', async () => {
+        const store = process.env.COCOS_ENGINE_STORE!;
+        const officialLocation = fresh('official');
+        const customFolder = fresh('custom');
+        write(store, 'config.json', { engineSdk: { officialLocation, customEngines: [customFolder], selection: { type: 'official', version: '4.0.1' } } });
+        await prepareEngine();
+        expect(installed(join(officialLocation, 'engines', '4.0.1'))).toEqual(['core']);
+        expect(resolveEngineSelection(root, {})).toMatchObject({ version: '4.0.1', source: 'global' });
+        const projectRoot = fresh('project');
+        write(projectRoot, 'package.json', { engineSdk: { selection: { type: 'custom', dirName: basename(customFolder), version: VERSION } } });
+        await prepareEngine({ projectRoot });
+        expect(existsSync(customFolder)).toBe(false);
+        expect(() => resolveEngineSelection(root, { projectRoot })).toThrow(/no fallback/);
+        write(store, 'config.json', { engineSdk: { officialLocation } });
+        expect(resolveEngineSelection(root, {})).toMatchObject({ version: '4.0.1', source: 'default' });
+    });
+
+    it('does not install an official project version into the global custom directory', async () => {
+        const store = process.env.COCOS_ENGINE_STORE!;
+        const projectRoot = fresh('project');
+        write(projectRoot, 'package.json', { engineSdk: { selection: { type: 'official', version: VERSION } } });
+        write(store, 'config.json', { engineSdk: { customEngines: [join(store, VERSION)], selection: { type: 'custom', version: VERSION, dirName: VERSION } } });
+        await expect(prepareEngine({ projectRoot })).rejects.toThrow(/official.*custom.*same directory/i);
+        expect(existsSync(join(store, VERSION))).toBe(false);
+    });
+
+    it('keeps an explicit path to the configured custom directory out of the official installer', async () => {
+        const store = process.env.COCOS_ENGINE_STORE!;
+        const customFolder = fresh('custom');
+        const projectRoot = fresh('project');
+        const target = join(customFolder, 'game-a', 'engine');
+        const custom = { type: 'custom', dirName: basename(target), version: VERSION };
+        write(projectRoot, 'package.json', { engineSdk: { selection: custom } });
+        write(store, 'config.json', { engineSdk: { customEngines: [target] } });
+        await prepareEngine({ projectRoot, explicitPath: target });
+        expect(existsSync(target)).toBe(false);
+
+        write(store, 'config.json', { engineSdk: { customEngines: [target], selection: custom } });
+        await prepareEngine({ explicitPath: target });
+        expect(existsSync(target)).toBe(false);
+
+        const alias = fresh('alias');
+        mkdirSync(customFolder);
+        symlinkSync(customFolder, alias, 'junction');
+        await prepareEngine({ projectRoot, explicitPath: join(alias, 'game-a', 'engine') });
+        expect(existsSync(target)).toBe(false);
+
+        const other = fresh('explicit');
+        await prepareEngine({ projectRoot, explicitPath: other });
+        expect(installed(other)).toEqual(['core']);
+        expect(resolveEngineSelection(root, { projectRoot, explicitPath: other })).toMatchObject({ source: 'explicit', version: VERSION });
+    });
+
+    it('refuses direct installation into a registered custom directory before creating files', async () => {
+        const target = fresh('custom');
+        write(process.env.COCOS_ENGINE_STORE!, 'config.json', { engineSdk: { customEngines: [target] } });
+        await expect(installEngine(target, VERSION, registry)).rejects.toMatchObject({ code: 'ENGINE_TYPE_MISMATCH', path: target });
+        expect(existsSync(target)).toBe(false);
+    });
+
+    it('checks custom registrations again before replacing files after a download', async () => {
+        const target = await managedEngine();
+        const loader = 'bin/.cache/dev-cli/web/loader.js';
+        write(target, loader, 'custom');
+        const client = require('../parts/registry') as typeof import('../parts/registry');
+        const download = client.downloadRegistryFile;
+        const request = jest.spyOn(client, 'downloadRegistryFile').mockImplementationOnce(async (...args) => {
+            const result = await download(...args);
+            write(process.env.COCOS_ENGINE_STORE!, 'config.json', { engineSdk: { customEngines: [target] } });
+            return result;
+        });
+        try {
+            await expect(ensureEngineParts(['browser-engine'], { enginePath: target })).rejects.toMatchObject({ code: 'ENGINE_TYPE_MISMATCH', path: target });
+        } finally {
+            request.mockRestore();
+        }
+        expect(readFileSync(join(target, loader), 'utf8')).toBe('custom');
+        expect(installed(target)).toEqual(['core']);
+    });
+
+    it('never treats a copied managed install as a writable custom engine', async () => {
+        const store = process.env.COCOS_ENGINE_STORE!;
+        const target = join(store, 'team');
+        await installEngine(target, VERSION, registry);
+        const loader = 'bin/.cache/dev-cli/web/loader.js';
+        write(target, loader, 'custom');
+        const custom = { type: 'custom', dirName: basename(target), version: VERSION };
+        const projectRoot = fresh('project');
+        write(projectRoot, 'package.json', { engineSdk: { selection: custom } });
+        write(store, 'config.json', { engineSdk: { customEngines: [target], selection: custom } });
+        for (const options of [{ projectRoot }, {}, { projectRoot, explicitPath: target }, { explicitPath: target }]) {
+            await prepareEngine(options);
+            expect(() => resolveEngineSelection(root, options)).toThrow(/custom.*\.engine-parts/i);
+        }
+        await expect(ensureEngineParts(['browser-engine'], { enginePath: target })).rejects.toMatchObject({ code: 'ENGINE_TYPE_MISMATCH', path: target });
+        expect(readFileSync(join(target, loader), 'utf8')).toBe('custom');
+        expect(installed(target)).toEqual(['core']);
+    });
+
+    it('rejects an interrupted install for a different version before resuming it', async () => {
+        const target = join(process.env.COCOS_ENGINE_STORE!, '4.0.1');
+        write(target, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: VERSION, revision, registry });
+        await expect(prepareEngine({ projectConfig: { type: 'official', version: '4.0.1' } })).rejects.toThrow('requires 4.0.1');
+        expect(existsSync(join(target, 'package.json'))).toBe(false);
     });
 
     it('finishes an install that stopped before the base part was written', async () => {

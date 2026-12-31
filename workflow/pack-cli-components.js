@@ -33,7 +33,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
-const { planSdk, isExcludedName } = require('./pack-sdk');
+const { planSdk, isExcludedName, ENGINE_SELECTION_FILES } = require('./pack-sdk');
 const { platformRuntimePath, platformRuntimeContent, planTypeScriptTrim } = require('./release-files');
 const { isQuickGameCache, foreignHostTool, hostToolArchive, requiredQuickGameTool, assertQuickGameUnzip } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
@@ -598,7 +598,7 @@ async function componentDigest(component) {
 const ENTRY_MTIME = new Date('1985-10-26T08:15:00.000Z');
 
 /**
- * npm 装的那个包：只有入口代码、命令清单、组件目录，依赖只有 commander 和 tar。
+ * npm 入口包包含命令入口、清单和可独立使用的引擎选版模块。
  * name 换掉包名和命令名（不写就是 CLI 自己的包名和 cocos），这时不带 CLI 的介绍、仓库地址、宿主版本要求和说明文档；
  * version 是这个包自己的版本号，不写就和 CLI 版本一样。
  * 同名的包已经在而内容不同时不覆盖（force 才覆盖）：一个版本号的包发出去之后不能换内容。
@@ -625,6 +625,14 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
     try {
         const target = path.join(staging, 'package');
         const entryFiles = planned.files.filter(file => file.path.startsWith('dist/entry/') && /\.(js|json)$/.test(file.path));
+        const selection = manifest.exports?.['./engine-selection'];
+        if (selection) {
+            for (const name of ENGINE_SELECTION_FILES) {
+                const file = planned.files.find(candidate => candidate.path === name);
+                if (!file) throw new Error('Missing engine selection file: ' + name);
+                entryFiles.push(file);
+            }
+        }
         for (const file of entryFiles) {
             const destination = path.join(target, ...file.path.split('/'));
             await fsp.mkdir(path.dirname(destination), { recursive: true });
@@ -640,7 +648,11 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
             ...(name ? {} : { description: manifest.description, repository: manifest.repository, engines: manifest.engines }),
             license: manifest.license,
             bin: { [name || 'cocos']: './dist/entry/cli.js' },
-            dependencies: { commander: installed('commander'), tar: installed('tar') },
+            ...(selection ? { exports: { './engine-selection': selection, './*': './*' } } : {}),
+            dependencies: {
+                commander: installed('commander'), tar: installed('tar'),
+                ...(selection ? { semver: installed('semver') } : {}),
+            },
         });
         const registries = {
             ...(registry ? { registry } : {}), ...(engineRegistry ? { engineRegistry } : {}),

@@ -2,6 +2,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const semver = require('semver');
 
+// The Engine SDK packaging contract is independent of any CLI's compatibility policy.
+const webLoader = 'bin/.cache/dev-cli/web/loader.js';
+const ENGINE_SDK_FILES = [
+    'cc.config.json', 'cocos/core/platform/macro.ts', 'editor/engine-features/render-config.json',
+    'bin/.cache/dev-cli/editor/loader.js', webLoader, 'bin/.editor/web-adapter.js', 'bin/.editor/engine-adapter.js',
+    'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts',
+];
+const runtimeFiles = ENGINE_SDK_FILES.filter(file => file !== webLoader);
+
 function readPolicy(root) {
     const file = path.join(root, 'engine-compatibility.json');
     const policy = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
@@ -34,28 +43,56 @@ function matchEngineVersion(version, policy) {
     return { supported: !!rule, experimental: !!rule?.experimental, reason: 'Undeclared prerelease series or sequence' };
 }
 
-function failure(selection, policy, reason) {
-    return new Error(`[Engine compatibility] ${reason}. Engine: ${selection.version} at ${selection.path}. Supported: ${describePolicy(policy)}. Use a compatible, complete Engine SDK or update the CLI.`);
+function failure(selection, policy, reason, code = 'ENGINE_INCOMPATIBLE', file) {
+    return Object.assign(new Error(`[Engine compatibility] ${reason}. Engine: ${selection.version} at ${selection.path}. Supported: ${describePolicy(policy)}. Use a compatible, complete Engine SDK or update the CLI.`),
+        { code, path: selection.path, ...(file ? { file } : {}) });
 }
 
 function checkEngineCompatibility(selection, root, profile = 'source') {
-    const policy = readPolicy(root);
+    let policy;
+    try {
+        policy = readPolicy(root);
+    } catch (error) {
+        throw Object.assign(error, { code: 'CLI_POLICY_INVALID' });
+    }
     const match = matchEngineVersion(selection.version, policy);
-    if (!match.supported) throw failure(selection, policy, match.reason);
+    if (!match.supported) throw failure(selection, policy, match.reason,
+        semver.valid(selection.version) ? 'ENGINE_INCOMPATIBLE' : 'ENGINE_METADATA_INVALID');
     if (!['source', 'runtime', 'web'].includes(profile)) throw failure(selection, policy, `Unknown validation profile ${profile}`);
     const profiles = profile === 'source' ? ['source'] : profile === 'runtime' ? ['source', 'runtime'] : ['source', 'runtime', 'web'];
-    for (const file of profiles.flatMap(name => policy.requiredFiles[name])) {
+    checkEngineFiles(selection, profiles.flatMap(name => policy.requiredFiles[name]), profile,
+        (reason, code, file) => failure(selection, policy, reason, code, file));
+    return match;
+}
+
+function checkEngineInstallation(selection, managed) {
+    const fail = (reason, code, file) => Object.assign(new Error(`${reason} at ${selection.path}`), { code, file });
+    const { version } = selection;
+    if (!/^\d/.test(version) || version.trim() !== version || !semver.valid(version)) {
+        throw fail('Invalid package.json.version', 'ENGINE_METADATA_INVALID', 'package.json');
+    }
+    // Managed installs acquire the browser engine on demand.
+    checkEngineFiles(selection, managed ? runtimeFiles : ENGINE_SDK_FILES, managed ? 'runtime' : 'SDK', fail);
+}
+
+function checkEngineFiles(selection, files, profile, fail) {
+    for (const file of files) {
         try {
             if (!fs.statSync(path.join(selection.path, file)).isFile()) throw new Error('not a file');
-        } catch { throw failure(selection, policy, `Missing required ${profile} file: ${file}`); }
+        } catch (error) {
+            if (error.code === 'EACCES' || error.code === 'EPERM') throw fail(`Cannot read ${file}`, 'ENGINE_PATH_UNREADABLE', file);
+            throw fail(`Missing required ${profile} file: ${file}`, 'ENGINE_BUILD_INCOMPLETE', file);
+        }
     }
     for (const file of ['cc.config.json', 'editor/engine-features/render-config.json']) {
         try {
             const config = JSON.parse(fs.readFileSync(path.join(selection.path, file), 'utf8'));
             if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected an object');
-        } catch { throw failure(selection, policy, `Invalid required configuration: ${file}`); }
+        } catch (error) {
+            if (error.code === 'EACCES' || error.code === 'EPERM') throw fail(`Cannot read ${file}`, 'ENGINE_PATH_UNREADABLE', file);
+            throw fail(`Invalid required configuration: ${file}`, 'ENGINE_METADATA_INVALID', file);
+        }
     }
-    return match;
 }
 
 function assertRuntimeInterfaces(engine, selection, root) {
@@ -71,4 +108,4 @@ function queryOptionalSortingLayers(engine) {
     return typeof engine.SortingLayers?.getBuiltinLayers === 'function' ? engine.SortingLayers.getBuiltinLayers() : [];
 }
 
-module.exports = { readPolicy, describePolicy, matchEngineVersion, checkEngineCompatibility, assertRuntimeInterfaces, queryOptionalSortingLayers, compatibilityError: failure };
+module.exports = { ENGINE_SDK_FILES, checkEngineInstallation, readPolicy, describePolicy, matchEngineVersion, checkEngineCompatibility, assertRuntimeInterfaces, queryOptionalSortingLayers, compatibilityError: failure };

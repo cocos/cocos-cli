@@ -21,6 +21,7 @@ export function createProgram(): { program: Command; owners: Map<Command, string
 
     // 全局错误处理。子命令在创建时继承这个设置，所以要在注册命令之前
     program.exitOverride();
+    if (process.env.COCOS_CLI_ERROR_FORMAT === 'json') program.configureOutput({ writeErr: () => {} });
 
     // 注册各包提供的命令
     const owners = new Map<Command, string>();

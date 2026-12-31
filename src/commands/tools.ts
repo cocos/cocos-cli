@@ -9,12 +9,14 @@ export function gameToolPath(path: string): string {
 }
 
 // Installation and inspection share the same fallback even when there is no cocos shim on PATH.
-export function gameSdkArgs(sdk?: string): string[] {
+export function gameSdkArgs(sdk?: string, engineOption: '--engine' | '--engine-path' = '--engine'): string[] {
     const args: string[] = [];
-    if (sdk) args.push('--sdk', resolve(sdk));
-    else if (existsSync(join(GlobalPaths.workspace, 'dist/cli.js'))) args.push('--default-sdk', GlobalPaths.workspace);
     const engine = getEnginePathOverride();
-    if (engine) args.push('--engine', engine);
+    if (sdk) args.push('--sdk', resolve(sdk));
+    else if ((engine && engineOption === '--engine-path') || existsSync(join(GlobalPaths.workspace, 'dist/cli.js'))) {
+        args.push('--default-sdk', GlobalPaths.workspace);
+    }
+    if (engine) args.push(engineOption, engine);
     return args;
 }
 
@@ -48,8 +50,10 @@ export class ToolsCommand extends BaseCommand {
             tools.command(name).description(description).helpOption(false).allowUnknownOption()
                 .argument('[args...]')
                 .action((args: string[]) => {
-                    if (name === 'profile' || name === 'engine-update' || name === 'capabilities') {
+                    if (name === 'profile') {
                         args = [...gameSdkArgs(), ...args];
+                    } else if (name === 'engine-update' || name === 'capabilities') {
+                        args = [...gameSdkArgs(undefined, '--engine-path'), ...args];
                     }
                     if (name === 'playtest-gate') {
                         const engine = getEnginePathOverride();

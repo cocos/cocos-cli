@@ -72,6 +72,14 @@ describe('Launcher ownership boundary', () => {
         } finally { await existing.release(); }
     });
 
+    it('classifies configuration failures and preserves specific startup codes', async () => {
+        mockConfiguration.mockRejectedValueOnce(new Error('invalid configuration'));
+        await expect(launcher.startup()).rejects.toMatchObject({ code: 'PROJECT_CONFIG_INVALID' });
+        launcher = new Launcher(project);
+        mockServerStart.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EADDRINUSE' }));
+        await expect(launcher.startup()).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    });
+
     it('shares concurrent startup calls and releases only after writer cleanup', async () => {
         await Promise.all([launcher.startup(), launcher.startup()]);
         expect(mockAssetsStart).toHaveBeenCalledTimes(1);
