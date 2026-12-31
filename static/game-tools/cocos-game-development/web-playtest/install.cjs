@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { parseArgs } = require('node:util');
 const installer = require('../install.cjs');
+const { GOAL_RECEIPTS } = require('../hooks/pink-project-preview.cjs');
 const { checkPreviewScripts } = require('../legacy-web.cjs');
 const { inspectPlaytestGuideFormat, resolvePlaytestGuideOriginFormat } = require('../scripts/agent-release.cjs');
 const { projectSceneFormat, resolveExecutable } = require('../scripts/engine-selection.cjs');
@@ -52,7 +53,7 @@ function clientSource(tools) {
         '../scripts/playtest-inputs.cjs', '../scripts/playtest-modules.cjs', '../scripts/playtest-templates.cjs',
         '../scripts/playtest-identity.cjs', ...plan,
         './web-source.cjs', './build-inputs.cjs', './portable-tools.cjs', './client.cjs'];
-    return Buffer.from(bundle(sources, `void load('./client.cjs').main(process.argv.slice(2), {
+    return Buffer.from(GOAL_RECEIPTS + '\n' + bundle(sources, `void load('./client.cjs').main(process.argv.slice(2), {
     root: require('node:path').resolve(__dirname, '../../..'), clientFile: __filename,
     tools: ${JSON.stringify(tools)}, browser: ${JSON.stringify(browser)},
 });`));

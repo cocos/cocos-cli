@@ -47,9 +47,11 @@ function managed(root) {
     if (major && major !== 4) throw new Error('该版本未接入 4.x 托管试玩。');
     const client = assertUnlinked(root, path.normalize(preview.MANAGED_CLIENT));
     const pin = preview.clientPin(root);
-    if (!pin || !fileInfo(client)?.isFile() || pin !== sha(fs.readFileSync(client))) {
+    const bytes = pin && fileInfo(client)?.isFile() && fs.readFileSync(client);
+    if (!bytes || pin !== sha(bytes) || preview.projectClient(root) !== client) {
         throw new Error('Game Goal 需使用已登记的托管 Web 客户端。');
     }
+    preview.assertManagedProtocol(root, client, undefined, { source: bytes.toString('utf8'), goal: true });
     return pin;
 }
 
@@ -61,8 +63,7 @@ function context(root, goal = active(root)) {
     return goal ? 'Game Goal ' + goal.goal + ' 已锁定。交付只跑 cocos agent goal verify，失败修实现，勿改验收条件。' : '';
 }
 
-function proof(root, data, receipt, freshlyChecked = false) {
-    const pin = managed(root);
+function proof(root, data, receipt, { pin = managed(root), freshlyChecked = false }) {
     if (receipt.source !== sourceFingerprint(root)) throw new Error('游戏源码已变化。');
     const tools = resolvePlaytestEngine(root);
     if (!matchesPlaytestEngine(receipt, tools)) throw new Error('引擎或 SDK 选择已变化。');
@@ -70,6 +71,9 @@ function proof(root, data, receipt, freshlyChecked = false) {
     // A one-off run can still pass QA, but cannot satisfy a later status or Stop.
     const identity = receipt.build_identity;
     const freshInputs = freshlyChecked && /^[a-f0-9]{64}$/.test(receipt.build_inputs);
+    if (freshlyChecked && !freshInputs && !identity) {
+        throw new Error('试玩回执缺少 Game Goal 构建信息。请运行 cocos agent install --upgrade，若已启动试玩宿主请重启。');
+    }
     // Reconcile a hosted PASS with the caller, even for an older launcher.
     // The pinned client already scanned these files at the end of the run.
     if (!freshInputs || (identity && receipt.transport === 'project-host')) {
@@ -90,9 +94,9 @@ function proof(root, data, receipt, freshlyChecked = false) {
     return { key: identity && sha(JSON.stringify([identity, digest])), summary };
 }
 
-function current(root, row, data, previous) {
+function current(root, row, data, previous, pin) {
     const receipt = previous.receipt;
-    if (receipt.plan_sha256 !== row.digest || !previous.key || proof(root, data, receipt).key !== previous.key) {
+    if (receipt.plan_sha256 !== row.digest || !previous.key || proof(root, data, receipt, { pin }).key !== previous.key) {
         throw new Error('构建输入或运行证据已变动，请重新验收。');
     }
     return receipt;
@@ -100,13 +104,13 @@ function current(root, row, data, previous) {
 
 function verify(root, db, row, { trigger = 'author', since } = {}) {
     const data = locked(root, row);
-    managed(root);
+    const pin = managed(root);
     const previous = row.result && JSON.parse(row.result);
     // Stop can acknowledge an explicit verification from this turn, including
     // a performance run. A new explicit verify still requests new timing data.
     if (trigger === 'stop' && previous?.finished >= since && previous.key) {
         let verified;
-        try { verified = current(root, row, data, previous); }
+        try { verified = current(root, row, data, previous, pin); }
         catch { /* Re-test changed inputs with the original, locked criteria. */ }
         if (verified) {
             if (!db.prepare('SELECT 1 FROM goal WHERE id=? AND revision=?').get(row.id, row.revision)) {
@@ -121,12 +125,12 @@ function verify(root, db, row, { trigger = 'author', since } = {}) {
         locked(root, row);
         if (receipt.status === 'PASS') {
             if (receipt.plan_sha256 !== row.digest) throw new Error('浏览器使用了不同的验收方案。');
-            checked = proof(root, data, receipt, true);
+            checked = proof(root, data, receipt, { freshlyChecked: true });
             receipt.qa = checked.summary;
         } else if (receipt.status === 'FAIL' && receipt.stage === 'browser' && receipt.plan_sha256 === row.digest &&
             receipt.build_inputs && receipt.local_resources_only) {
             // Keep the first diagnostic even if the SDK is no longer available.
-            try { checked = proof(root, data, receipt, true); } catch { /* No reuse. */ }
+            try { checked = proof(root, data, receipt, { freshlyChecked: true }); } catch { /* No reuse. */ }
         }
     } catch (error) {
         Object.assign(receipt, invalid(error.message));
@@ -168,7 +172,10 @@ function command(root, action, id) {
             return { goal: id, status: 'CLEARED' };
         }
         if (action === 'pause' || action === 'resume') {
-            if (action === 'resume') assertReplayBudget(planOf(locked(root, row)));
+            if (action === 'resume') {
+                managed(root);
+                assertReplayBudget(planOf(locked(root, row)));
+            }
             const changed = db.prepare('UPDATE goal SET paused=?,revision=revision+1 WHERE id=? AND revision=?')
                 .run(Number(action === 'pause'), row.id, row.revision);
             if (!changed.changes) throw new Error('目标已变化。');
@@ -181,11 +188,12 @@ function command(root, action, id) {
         try {
             if (action === 'verify') return { ...base, ...verify(root, db, row) };
             const data = locked(root, row);
+            const pin = managed(root);
             if (!row.result) return { ...base, status: 'ACTIVE' };
             const previous = JSON.parse(row.result);
             if (previous.receipt.status !== 'PASS') return { ...base, status: 'ACTIVE', last: previous.receipt.status,
                 diagnostic: previous.receipt.diagnostic, evidence: previous.receipt.evidence };
-            const receipt = current(root, row, data, previous);
+            const receipt = current(root, row, data, previous, pin);
             return { ...base, status: 'PASS', evidence: receipt.evidence, qa: receipt.qa };
         } catch (error) { return { ...base, ...invalid(error.message) }; }
     });

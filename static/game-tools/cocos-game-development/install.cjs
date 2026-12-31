@@ -751,41 +751,83 @@ function addConfigFiles(configs, folder, include = () => true) {
     }
 }
 
+// Discover project-local Codex layers only for explicit legacy cleanup.
+// Do not follow directory links or read arbitrary project files. A nested
+// package can still explicitly run a tool from its parent via "../".
+function codexConfigFiles(project) {
+    const configs = [];
+    const folders = [project];
+    while (folders.length) {
+        const folder = folders.pop();
+        for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+            if (entry.name.toLowerCase() === '.codex') {
+                addConfigFiles(configs, path.join(folder, entry.name), name => /^(?:hooks\.json|config\.toml)$/i.test(name));
+            } else if (entry.isDirectory() && !/^(?:\.git|\.cocos-agent|node_modules)$/i.test(entry.name)
+                && !(folder === project && /^(?:build|temp|library)$/i.test(entry.name))) {
+                folders.push(path.join(folder, entry.name));
+            }
+        }
+    }
+    return configs;
+}
+
 // Reference checks are an additional veto on explicit cleanup. An empty
 // result never authorizes an ordinary upgrade to remove project files.
-function retiredReferences(layout, retired) {
+function retiredReferences(project, layout, retired) {
     const targets = retired.map(name => path.posix.join(layout, name).toLowerCase());
+    const absolute = targets.map(name => path.resolve(project, name).replaceAll('\\', '/').toLowerCase());
     const names = new Set(retired.map(name => path.posix.basename(name).toLowerCase()));
-    return content => {
-        const text = content.replace(/[\\/]+/g, '/').toLowerCase();
-        if (targets.some(target => text.includes(target))) return true;
-        const paths = (text.match(/[\w./-]+/g) || []).filter(file => names.has(path.posix.basename(file)));
+    return (content, codexRoot) => {
+        const origin = codexRoot ?? project;
+        const text = content.replace(/\\(["'])/g, '$1').replace(/[\\/]+/g, '/').toLowerCase();
+        if ((origin === project ? targets : absolute).some(target => text.includes(target))) return true;
+        const paths = (text.match(/[\p{L}\p{N}_./-]+/gu) || []).filter(file => names.has(path.posix.basename(file)));
         if (!paths.length) return false;
-        const matches = dir => paths.some(file => targets.includes(path.posix.join(dir, file)));
-        if (matches('.')) return true;
+        // A Codex layer can run below its own directory. Excess ".." may
+        // ascend from that deeper session to the project, even in a cd chain.
+        const from = (base, file) => {
+            const joined = path.posix.join(base, file).replace(/\/$/, '');
+            return codexRoot ? joined.replace(/^(?:\.\.(?:\/|$))+/, '') || '.' : joined;
+        };
+        if (codexRoot) {
+            // A variable may point at the project or a subtree. Never expand
+            // it using the installer's environment or execute hook commands.
+            const variables = /(?:\$(?:[\w:]+|\{[^}\r\n]+\}|\([^)\r\n]+\))|%[\w:]+%)["']?\/([\p{L}\p{N}_./-]+)/gu;
+            for (const [, suffix] of text.matchAll(variables)) {
+                const tail = from('.', suffix);
+                if (targets.some(target => target === tail || target.endsWith('/' + tail))) return true;
+            }
+        }
+        const matches = dir => paths.some(file => targets.includes(from(dir, file)));
+        const start = path.relative(project, origin).replaceAll('\\', '/').toLowerCase() || '.';
+        if (matches(start)) return true;
 
-        const defaults = text.matchAll(/\b(?:working-directory|cwd)["']?\s*[:=]\s*["']?([^\s"',}]+)/g);
-        const changes = text.matchAll(/\b(?:cd|chdir|pushd|set-location|push-location)\s+(?:(?:\/d|--|-(?:literal)?path)\s+)?["']?([^\s"'`;&|,)]+)/g);
-        const bases = new Set(['.']);
-        for (const [, dir] of [...defaults, ...changes]) {
+        const defaults = text.matchAll(/\b(?:working-directory|cwd)["']?\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\s"',}]+))/g);
+        const changes = text.matchAll(/\b(?:cd|chdir|pushd|set-location|push-location)\s+(?:(?:\/d|--|-p|-(?:literal)?path)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s"'`;&|,)]+))/g);
+        const bases = new Set([start]);
+        for (const [, quoted, literal, bare] of [...defaults, ...changes]) {
+            const dir = quoted ?? literal ?? bare;
             if (/[$%]/.test(dir)) return true; // An unresolved base might select this layout.
             for (const base of [...bases]) {
-                const cwd = path.posix.join(base, dir);
+                const cwd = path.isAbsolute(dir)
+                    ? path.relative(project.toLowerCase(), dir).replaceAll('\\', '/') || '.'
+                    : from(base, dir);
                 if (matches(cwd)) return true;
-                // Allow chained cd commands without accumulating unrelated workflow paths.
-                if (targets.some(target => target.startsWith(cwd + '/'))) bases.add(cwd);
+                // Include intermediate ascents from nested hooks, e.g.
+                // assets/ui -> assets -> project -> docs -> game-agent.
+                if (cwd === '.' || start.startsWith(cwd + '/') || targets.some(target => target.startsWith(cwd + '/'))) bases.add(cwd);
             }
         }
         return false;
     };
 }
 
-function automationReferences(project, layout, retired, ignored = []) {
+function automationReferences(project, layout, retired, ignored = [], codexFiles) {
     const gitHooks = gitHooksPath(project);
     if (layout !== TOOLS_PATH && gitHooks === path.join(project, layout, 'hooks')) return true;
     const configs = ['AGENTS.md', '.cocos-agent/web-request.py',
         '.vscode/settings.json', '.pre-commit-config.yaml'].map(name => path.join(project, name));
-    addConfigFiles(configs, path.join(project, '.codex'), name => /^(?:hooks\.json|config\.toml)$/i.test(name));
+    if (retired.length) configs.push(...(codexFiles ?? codexConfigFiles(project)));
     addConfigFiles(configs, path.join(project, '.claude'), name => /^settings(?:\.local)?\.json$/i.test(name));
     addConfigFiles(configs, path.join(project, '.github/hooks'), name => name.endsWith('.json'));
     addConfigFiles(configs, path.join(project, '.github/workflows'), name => /\.ya?ml$/i.test(name));
@@ -793,7 +835,7 @@ function automationReferences(project, layout, retired, ignored = []) {
     if (gitHooks && !path.relative(project, gitHooks).startsWith('..')) {
         addConfigFiles(configs, gitHooks, name => !name.endsWith('.sample'));
     }
-    const refersToRetired = retiredReferences(layout, retired);
+    const refersToRetired = retiredReferences(project, layout, retired);
     const scripts = readJSON(path.join(project, 'package.json')).scripts;
     if (isRecord(scripts) && Object.values(scripts).some(script => typeof script === 'string' && refersToRetired(script))) {
         return true;
@@ -807,7 +849,9 @@ function automationReferences(project, layout, retired, ignored = []) {
         if (info?.isSymbolicLink()) return true;
         if (!info?.isFile()) continue;
         const content = fs.readFileSync(filename, 'utf8');
-        if (refersToRetired(content)) return true;
+        const folder = path.dirname(filename);
+        const origin = path.basename(folder).toLowerCase() === '.codex' ? path.dirname(folder) : undefined;
+        if (refersToRetired(content, origin)) return true;
         if (/\.ya?ml$/i.test(filename)) {
             for (const [, location] of content.matchAll(/\buses\s*:\s*["']?\.\/([^"'\r\n#,}]*)/g)) {
                 const directory = path.posix.normalize(location.trim()).replace(/\/$/, '');
@@ -823,8 +867,8 @@ function automationReferences(project, layout, retired, ignored = []) {
     return false;
 }
 
-function customReferences(project, layout, hashes, retired) {
-    if (automationReferences(project, layout, retired)) return true;
+function customReferences(project, layout, hashes, retired, codexFiles) {
+    if (automationReferences(project, layout, retired, [], codexFiles)) return true;
     const folder = path.join(project, layout);
     if (!lstat(folder)?.isDirectory()) return false;
     for (const info of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
@@ -868,6 +912,7 @@ function finishMigration(project, pinkDocs, { upgrade, cleanupLegacy }, transact
         [docs, SKILL_RECEIPT, name => !name.endsWith('.md')],
         [TOOLS_PATH, TOOLS_RECEIPT, name => name.endsWith('.py')],
     ];
+    let codexFiles;
     for (const [layout, receipt, isRetired] of layouts) {
         const target = checkedPath(project, layout);
         const manifest = checkedPath(project, receipt);
@@ -876,12 +921,13 @@ function finishMigration(project, pinkDocs, { upgrade, cleanupLegacy }, transact
         const retired = Object.keys(previous).filter(isRetired);
         const oldReceipt = layout === docs ? checkedPath(target, OLD_RECEIPT) : null;
         if (retired.length === 0 && !(oldReceipt && lstat(oldReceipt)?.isFile())) continue;
+        if (retired.length) codexFiles ??= codexConfigFiles(project);
         // A modified entry can import an unchanged helper. Keep the whole
         // group, including its original hashes, until it can be retired safely.
         if (retired.some(name => {
             const current = localHash(target, name);
             return current !== null && current !== previous[name];
-        }) || customReferences(project, layout, previous, retired)) {
+        }) || customReferences(project, layout, previous, retired, codexFiles)) {
             console.log(`保留 ${layout} 中有本地修改或引用的旧工具和依赖。`);
             continue;
         }

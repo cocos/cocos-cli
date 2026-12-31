@@ -110,18 +110,24 @@ test('refuse malformed, locally modified or competing hooks and preserve concurr
     assert.throws(() => planHost(game, 'claude')(), /依赖/);
 });
 
-test('Codex configuration keeps referenced legacy tools until the last command migrates', t => {
-    const { install, file, write } = fixture(t);
+function legacyFixture(t) {
+    const project = fixture(t);
+    const { install, write } = project;
     const layout = 'docs/game-agent/cocos-game-development';
     const entry = 'scripts/engine_update.py';
-    const script = '# Legacy tool\n';
+    const script = 'console.log("legacy fixture");\n';
     const hash = createHash('sha256').update(script).digest('hex');
     write(layout + '/' + entry, script);
     write(layout + '/.cocos-game-development-install.json',
         { format: 1, skill: 'cocos-game-development', files: { [entry]: hash } });
+    const cleanup = () => install('codex', ['--upgrade', '--cleanup-legacy']);
+    return { ...project, layout, entry, script, cleanup };
+}
+
+test('Codex configuration keeps referenced legacy tools until the last command migrates', t => {
+    const { file, write, layout, entry, script, cleanup } = legacyFixture(t);
     const group = { hooks: [{ type: 'command', command: 'python3 ' + layout + '/' + entry + ' check' }] };
     write(config.codex, { hooks: { UserPromptSubmit: [group] } });
-    const cleanup = () => install('codex', ['--upgrade', '--cleanup-legacy']);
     cleanup();
     const settings = JSON.parse(read(file(config.codex)));
     assert.deepEqual(settings.hooks.UserPromptSubmit.shift(), group);
@@ -133,6 +139,84 @@ test('Codex configuration keeps referenced legacy tools until the last command m
     write('.codex/config.toml', '[features]\n');
     cleanup();
     assert.equal(fs.existsSync(file(layout + '/' + entry)), false);
+});
+
+test('nested Codex commands retain only the legacy paths they resolve from their working directories', t => {
+    const { file, write, layout, entry, script, cleanup, run } = legacyFixture(t);
+    const target = layout + '/' + entry;
+    const settings = 'assets/.codex/hooks.json';
+    const hooks = command => ({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command }] }] } });
+    write(settings, hooks('node ../' + target));
+    const invoke = () => {
+        const command = JSON.parse(read(file(settings))).hooks.UserPromptSubmit[0].hooks[0].command;
+        assert.equal(run(process.execPath, [command.slice('node '.length)], undefined, file('assets')).trim(), 'legacy fixture');
+    };
+    invoke();
+    cleanup();
+    invoke();
+    // The host can load assets/.codex from a still deeper session directory.
+    write('assets/ui/player.ts', '');
+    write(settings, hooks('node ../../' + target));
+    cleanup();
+    assert.equal(run(process.execPath, ['../../' + target], undefined, file('assets/ui')).trim(), 'legacy fixture');
+    write(settings, hooks('cd ../.. && cd docs && cd game-agent/cocos-game-development && node ' + entry));
+    cleanup();
+    assert.equal(read(file(target)), script);
+    write(settings, hooks('node "$GAME_ROOT/' + target + '"'));
+    cleanup();
+    assert.equal(read(file(target)), script);
+    write(settings, hooks('node ./unrelated/' + entry));
+    const nested = 'assets/ui/cards/';
+    write(nested + '.codex/config.toml', 'cwd = "../"\ncommand = "cd .. && cd ../docs/ && cd game-agent/cocos-game-development && node ' + entry + '"\n');
+    cleanup();
+    assert.equal(read(file(target)), script);
+    write(nested + '.codex/config.toml', '[features]\n');
+    write(nested + 'package.json', {});
+    write(nested + config.codex, hooks('cd /d ..\\..\\..\\' + layout.replaceAll('/', '\\') + ' && node ' + entry));
+    cleanup();
+    assert.equal(read(file(target)), script);
+    write(nested + config.codex, hooks('Set-Location -LiteralPath "' + file(layout) + '"; node ' + entry));
+    cleanup();
+    assert.equal(read(file(target)), script);
+    write(nested + target, '// local to nested package');
+    write(nested + config.codex, hooks('node ' + target));
+    cleanup();
+    assert.equal(fs.existsSync(file(target)), false);
+    assert.equal(read(file(nested + target)), '// local to nested package');
+});
+
+test('ordinary install and upgrade do not walk the project to discover nested Codex settings', t => {
+    const { game, file, write, home, run } = fixture(t);
+    write('assets/ui/.codex/hooks.json', { hooks: {} });
+    const probe = join(home, 'no-scan.cjs');
+    fs.writeFileSync(probe, `
+        const fs = require('node:fs');
+        const read = fs.readdirSync;
+        fs.readdirSync = function (dir, ...args) {
+            if (dir === ${JSON.stringify(file('assets/ui'))}) throw new Error('Unnecessary Codex discovery');
+            return read(dir, ...args);
+        };
+    `);
+    const args = ['--require', probe, join(__dirname, '../setup.cjs'), game, '--host', 'codex'];
+    run(process.execPath, args);
+    run(process.execPath, [...args, '--upgrade']);
+    run(process.execPath, [...args, '--upgrade', '--cleanup-legacy']); // Nothing to retire.
+});
+
+test('cleanup leaves linked Codex settings alone and does not descend into dependency and output trees', t => {
+    const { file, write, layout, entry, script, cleanup, home } = legacyFixture(t);
+    const target = layout + '/' + entry;
+    for (const dir of ['node_modules/dependency', 'library', 'build', 'temp', '.git']) {
+        write(dir + '/.codex/config.toml', 'command = "node ' + file(target).replaceAll('\\', '/') + '"\n');
+    }
+    const link = file('assets/.codex');
+    fs.symlinkSync(home, link, 'junction');
+    cleanup();
+    assert.equal(read(file(target)), script);
+    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+    fs.unlinkSync(link);
+    cleanup();
+    assert.equal(fs.existsSync(file(target)), false);
 });
 
 test('Codex skips unrelated child settings and stops at nested project boundaries', t => {

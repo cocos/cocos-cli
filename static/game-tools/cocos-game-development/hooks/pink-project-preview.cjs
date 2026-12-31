@@ -205,8 +205,22 @@ function clientPin(project) {
     return undefined;
 }
 
-function assertManagedProtocol(project, path, sceneFormat = projectSceneFormat(project)) {
-    const source = readFileSync(path, 'utf8');
+const GOAL_RECEIPTS = '// cocos-game-goal-receipts:v1';
+
+function supportsGoalReceipts(source) {
+    if (source.startsWith(GOAL_RECEIPTS + '\n')) return true;
+    // Before the header, managed Goal bundles already emitted both pieces of
+    // build evidence. Recognize only that unversioned format, never run it.
+    return source.startsWith("'use strict';\nconst factories = {") &&
+        source.includes('function attachGoalIdentity(') && source.includes('result.build_inputs = inputs.digest;') &&
+        source.includes('result.build_identity = identity;') && source.includes('launchScenes');
+}
+
+function assertManagedProtocol(project, path, sceneFormat = projectSceneFormat(project),
+    { source = readFileSync(path, 'utf8'), goal = false } = {}) {
+    if (goal && !supportsGoalReceipts(source)) {
+        throw new Error('当前工程的试玩客户端不支持 Game Goal 验收回执，请先运行 cocos agent install --upgrade。');
+    }
     // Older managed launchers accepted host-only overrides for normal runs.
     if (!source.includes('cocos-engine-host-v2')) {
         const installed = ['web-install.json', 'web-install.pending.json'].some(file => fileInfo(join(project, '.cocos-agent', file))?.isFile());
@@ -330,5 +344,5 @@ function main(args) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { PIN, CLIENT, MANAGED_CLIENT, assertManagedProtocol, authoredClient, projectClient, clientPin,
+module.exports = { PIN, CLIENT, MANAGED_CLIENT, GOAL_RECEIPTS, assertManagedProtocol, authoredClient, projectClient, clientPin,
     matchesCompilerCache, guidance, record, play, main };

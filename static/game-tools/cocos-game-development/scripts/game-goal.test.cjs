@@ -22,6 +22,14 @@ const report = { ...plan, launchScenes: [launch, launch], status: 'PASS', steps:
         frames: [{ name: 'game-only.png', visibleSamples: 4, gameColors: 3, range: 24, contentFraction: 0.1 }] },
     screenshots: ['start.png', 'step-1.png', 'game-only.png'] };
 
+const currentClient = require('../web-playtest/install.cjs').clientSource(null).toString('utf8');
+const legacyClient = '// cocos-engine-host-v2\n// Ordinary .scene and .tscene preview without Goal receipts.\n';
+
+function pinClient(write, source) {
+    write(preview.MANAGED_CLIENT, source);
+    write(preview.PIN, sha(source));
+}
+
 function fixture(t) {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-goal ')));
     t.after(() => fs.rmSync(root, { force: true, recursive: true }));
@@ -32,8 +40,7 @@ function fixture(t) {
     }
     write('package.json', { version: '2.4.15', creator: { version: '4.0.0' } });
     write('settings/game-agent-playtest.json', plan);
-    write(preview.MANAGED_CLIENT, 'not executed');
-    write(preview.PIN, sha('not executed'));
+    pinClient(write, currentClient);
     return { root, write };
 }
 
@@ -104,6 +111,56 @@ test('Goal rechecks the project format before freezing, resuming or running a pl
     write('cocos.config.json', {});
     assert.equal(command(root, 'status').goal, goal);
     assert.equal(command(root, 'status').status, 'ACTIVE');
+});
+
+test('a pinned preview-only client cannot lock a Goal or create any Goal state', t => {
+    const { root, write } = fixture(t);
+    const client = path.join(root, preview.MANAGED_CLIENT);
+    const marker = path.join(root, 'executed');
+    pinClient(write, legacyClient + `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected');`);
+    preview.assertManagedProtocol(root, client);
+    assert.throws(() => command(root, 'set'), /Game Goal.*cocos agent install --upgrade/);
+    assert.equal(command(root, 'status').status, 'EMPTY');
+    assert.equal(fs.existsSync(path.join(root, '.cocos-agent/game-goal.sqlite3')), false);
+    assert.equal(fs.existsSync(path.join(root, '.cocos-agent/.gitignore')), false);
+    assert.equal(fs.existsSync(marker), false);
+    pinClient(write, currentClient);
+    assert.equal(command(root, 'set').status, 'ACTIVE');
+});
+
+test('Goal checks the actual launcher and pin before suggesting an upgrade', t => {
+    const { root, write } = fixture(t);
+    write(preview.MANAGED_CLIENT, legacyClient);
+    assert.throws(() => command(root, 'set'), /已登记的托管 Web 客户端/);
+    pinClient(write, currentClient);
+    write('bench-preview.cjs', currentClient);
+    assert.throws(() => command(root, 'set'), /已登记的托管 Web 客户端/);
+    assert.equal(command(root, 'status').status, 'EMPTY');
+});
+
+test('Goal compatibility follows the pinned launcher, including pre-header Goal bundles', t => {
+    const { root, write } = fixture(t);
+    const play = t.mock.method(preview, 'play', () => assert.fail('must not launch a legacy client'));
+    assert.ok(currentClient.startsWith(preview.GOAL_RECEIPTS + '\n'));
+    pinClient(write, currentClient.replace(preview.GOAL_RECEIPTS, '// cocos-game-goal-receipts:v2'));
+    assert.throws(() => command(root, 'set'), /Game Goal.*cocos agent install --upgrade/);
+    const unmarked = currentClient.slice(currentClient.indexOf("'use strict';"));
+    pinClient(write, unmarked);
+    const first = command(root, 'set');
+    assert.equal(first.status, 'ACTIVE');
+    pinClient(write, legacyClient);
+    for (const result of [command(root, 'status'), command(root, 'verify'), stop(root, 0)]) {
+        assert.equal(result.status, 'UNVERIFIED');
+        assert.match(result.diagnostic, /cocos agent install --upgrade/);
+    }
+    assert.equal(play.mock.callCount(), 0);
+    assert.equal(command(root, 'pause').status, 'PAUSED');
+    assert.throws(() => command(root, 'resume'), /cocos agent install --upgrade/);
+    assert.equal(command(root, 'status').status, 'PAUSED');
+    pinClient(write, currentClient);
+    assert.equal(command(root, 'resume').goal, first.goal);
+    pinClient(write, legacyClient);
+    assert.equal(command(root, 'clear', first.goal).status, 'CLEARED');
 });
 
 test('goal management is opt-in, preserves frozen criteria, pauses, and rejects late results', t => {
@@ -531,5 +588,12 @@ test('Goal reuses a verified turn only with the same normalized build environmen
     const mismatch = command(root, 'verify');
     assert.equal(mismatch.status, 'UNVERIFIED');
     assert.match(mismatch.diagnostic, /宿主/);
+    assert.equal(scan.mock.callCount(), scans);
+
+    // A client or host returning preview-only evidence is not a changed build.
+    play.mock.mockImplementation(() => ({ ...hosted, build_inputs: undefined, build_identity: undefined }));
+    const incomplete = command(root, 'verify');
+    assert.equal(incomplete.status, 'UNVERIFIED');
+    assert.match(incomplete.diagnostic, /回执.*cocos agent install --upgrade/);
     assert.equal(scan.mock.callCount(), scans);
 });
