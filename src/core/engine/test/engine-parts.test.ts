@@ -294,6 +294,33 @@ describe('starting an engine from parts', () => {
         expect(resolveEngineSelection(root, { projectRoot, explicitPath: other })).toMatchObject({ source: 'explicit', version: VERSION });
     });
 
+    it('refuses direct installation into a registered custom directory before creating files', async () => {
+        const target = fresh('custom');
+        write(process.env.COCOS_ENGINE_STORE!, 'config.json', { engineSdk: { customEngines: [target] } });
+        await expect(installEngine(target, VERSION, registry)).rejects.toMatchObject({ code: 'ENGINE_TYPE_MISMATCH', path: target });
+        expect(existsSync(target)).toBe(false);
+    });
+
+    it('checks custom registrations again before replacing files after a download', async () => {
+        const target = await managedEngine();
+        const loader = 'bin/.cache/dev-cli/web/loader.js';
+        write(target, loader, 'custom');
+        const client = require('../parts/registry') as typeof import('../parts/registry');
+        const download = client.downloadRegistryFile;
+        const request = jest.spyOn(client, 'downloadRegistryFile').mockImplementationOnce(async (...args) => {
+            const result = await download(...args);
+            write(process.env.COCOS_ENGINE_STORE!, 'config.json', { engineSdk: { customEngines: [target] } });
+            return result;
+        });
+        try {
+            await expect(ensureEngineParts(['browser-engine'], { enginePath: target })).rejects.toMatchObject({ code: 'ENGINE_TYPE_MISMATCH', path: target });
+        } finally {
+            request.mockRestore();
+        }
+        expect(readFileSync(join(target, loader), 'utf8')).toBe('custom');
+        expect(installed(target)).toEqual(['core']);
+    });
+
     it('never treats a copied managed install as a writable custom engine', async () => {
         const store = process.env.COCOS_ENGINE_STORE!;
         const target = join(store, 'team');
@@ -308,6 +335,7 @@ describe('starting an engine from parts', () => {
             await prepareEngine(options);
             expect(() => resolveEngineSelection(root, options)).toThrow(/custom.*\.engine-parts/i);
         }
+        await expect(ensureEngineParts(['browser-engine'], { enginePath: target })).rejects.toMatchObject({ code: 'ENGINE_TYPE_MISMATCH', path: target });
         expect(readFileSync(join(target, loader), 'utf8')).toBe('custom');
         expect(installed(target)).toEqual(['core']);
     });

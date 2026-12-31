@@ -137,6 +137,14 @@ function registryOf(managed: { registry?: string } | undefined): string | undefi
     return shared.engineRegistry(GlobalPaths.workspace) ?? managed?.registry ?? entryRegistry();
 }
 
+// PinK can register a directory while the installer is waiting for a lock or a download.
+function assertOfficialInstallTarget(directory: string): void {
+    if (isCustomPath(directory)) {
+        throw Object.assign(new Error(`Cannot install official engine into a registered custom directory: ${directory}`),
+            { code: 'ENGINE_TYPE_MISMATCH', path: directory });
+    }
+}
+
 /** 同一个引擎目录一次只让一个进程装分包。占着锁的进程已经不在了就接手 */
 function withEngineLock<T>(enginePath: string, action: () => Promise<T>): Promise<T> {
     return shared.withDirectoryLock(join(enginePath, shared.STATE_DIR, 'lock'), action, {
@@ -181,6 +189,7 @@ async function installPart(enginePath: string, name: string, key: string, artifa
         onProgress: percent => console.log(`[Engine] Downloading part ${name}: ${percent}%`),
         // 先去掉旧记录：解压中途失败时，不能留着一份说“已装好”的记录
         beforeExtract: async () => {
+            assertOfficialInstallTarget(enginePath);
             // Wait for a verified download before invalidating parts from the previous host.
             obsolete.add(name);
             for (const part of obsolete) {
@@ -251,6 +260,7 @@ export async function ensureEngineParts(names: readonly string[], options: Ensur
     const parts = enginePartsCatalog();
     // 分包齐不齐是按这个 CLI 的切法问的，先确认目录里装的也是这个切法
     if (!managedEngine(enginePath) || !shared.missingParts(parts, enginePath, names).length) return [];
+    assertOfficialInstallTarget(enginePath);
     return queued(enginePath, async () => {
         const missing = shared.missingParts(parts, enginePath, names);
         if (!missing.length) return [];
@@ -297,6 +307,7 @@ async function isReadyForFirstInstall(directory: string): Promise<boolean> {
 
 /** 在一个空目录里开始装某个版本的引擎，记下来源后再装基础分包 */
 export async function installEngine(target: string, version: string, registry: string, root?: EngineRegistryIndex): Promise<void> {
+    assertOfficialInstallTarget(target);
     // engine.json 里记的下载源要在别的工作目录下也指向同一处
     registry = shared.normalizeRegistry(registry);
     const policy = readPolicy(GlobalPaths.workspace);
@@ -316,6 +327,7 @@ export async function installEngine(target: string, version: string, registry: s
             }
             const state: ManagedEngine = { schemaVersion: 1, engineVersion: version, registry, catalog: index.builtFrom?.catalog,
                 ...(index.standalone ? { standalone: true } : { revision: index.revision }) };
+            assertOfficialInstallTarget(target);
             await writeJson(join(target, shared.STATE_DIR, 'engine.json'), state);
         }
         await installMissingPartsLocked(target, enginePartsCatalog().base, {}, index, registry);
@@ -359,7 +371,6 @@ export async function prepareEngine(request: EngineRequest = {}): Promise<void> 
     const index = await readRegistryIndex(registry);
     const version = located.version ?? index.default;
     const target = located.configured ? located.path : join(located.store, version);
-    if (!located.configured && isCustomPath(target)) throw new Error(`Cannot install official engine into a registered custom directory: ${target}`);
     await installEngine(target, version, registry, index);
 }
 
