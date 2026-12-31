@@ -17150,8 +17150,6 @@ declare class EngineService extends BaseService<IEngineEvents> implements IEngin
     private geometryRenderer;
     private _sceneTick;
     private _nodeChangeTimer;
-    private _particleSelectedUUIDs;
-    private _stoppedParticleSet;
     init(): Promise<void>;
     setTimeout(callback: any, time: number): void;
     clearTimeout(): void;
@@ -17182,7 +17180,6 @@ declare class EngineService extends BaseService<IEngineEvents> implements IEngin
     get capture(): boolean;
     set capture(b: boolean);
     private _getNodeByPath;
-    private _getNodeByUuid;
     onEditorOpened(): void;
     onEditorClosed(): void;
     onEditorReload(): void;
@@ -17195,11 +17192,6 @@ declare class EngineService extends BaseService<IEngineEvents> implements IEngin
     onSelectionSelect(path: string, paths: string[]): void;
     onSelectionUnselect(path: string, paths: string[]): void;
     onSelectionClear(): void;
-    private _playParticlesOnSelect;
-    private _pauseParticlesOnUnselect;
-    private _stopAllParticles;
-    private _getSelectedParticleSystems;
-    private _isParticleSystem3D;
 }
 declare enum EventSourceType {
     EDITOR = "editor",
@@ -18619,13 +18611,15 @@ declare enum OptimizationPolicy {
 }
 declare class ParticleService extends BaseService<Pick<INodeEvents, 'node:change'>> implements IParticleService {
     private _selectedUUIDs;
-    private _stoppedSet;
+    private _previews;
     private _getSelectedParticleSystemComponents;
     get isPlaying(): boolean;
     onSelectionSelect(path: string, paths: string[]): void;
     onSelectionUnselect(path: string, paths: string[]): void;
+    private _updateParticleSelection;
     onSelectionClear(): void;
     onComponentAdded(comp: Component): void;
+    onComponentRemoved(comp: Component): void;
     onEditorDisposed(): void;
     queryPlayInfo(uuid: string): {
         speed: any;
@@ -18634,6 +18628,7 @@ declare class ParticleService extends BaseService<Pick<INodeEvents, 'node:change
         isPlaying: boolean;
     } | null;
     setPlaySpeed(uuid: string, speed: number): void;
+    private _controlSelected;
     play(): void;
     stop(): void;
     pause(): void;

@@ -10,7 +10,6 @@ import { Service, queryRegisteredService } from './core/decorator';
 import type { ICustomLayerConfig, IEngineEvents, IEngineService } from '../../common';
 import { NodeEventType } from '../../common';
 import { Rpc } from '../rpc';
-import { serviceManager } from './service-manager';
 import { TimerUtil } from './utils/timer-util';
 
 const tickTime = 1000 / 60;
@@ -53,9 +52,6 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
     private _sceneTick = false;// tick 是否暂停
     private _nodeChangeTimer = new TimerUtil();
 
-    // 与 cocos-editor ParticleManager 一致：跟踪选中的粒子和手动停止状态
-    private _particleSelectedUUIDs: string[] = [];
-    private _stoppedParticleSet = new WeakSet<Component>();
     public async init() {
         cc.game.pause(); // 暂停引擎的 mainLoop
         this.geometryRenderer = new GeometryRenderer() as GeometryRenderer & Pick<CCGeometryRenderer, typeof GeometryMethods[number]>;
@@ -422,13 +418,6 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
         return EditorExtends?.Node?.getNodeByPath?.(path) ?? null;
     }
 
-    private _getNodeByUuid(uuid: string): Node | null {
-        const EditorExtends = (cc as any).EditorExtends || (globalThis as any).EditorExtends;
-        return EditorExtends?.Node?.getNode?.(uuid) ?? null;
-    }
-
-    //
-
     onEditorOpened() {
         void this.repaintInEditMode();
     }
@@ -467,9 +456,6 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
         const nodes = this._getSelectedNodes();
         if (comp.node && nodes.includes(comp.node)) {
             this.checkToSetAnimState(nodes);
-            if (this._isParticleSystem3D(comp) && !(comp as any).isPlaying) {
-                (comp as any).play();
-            }
         }
         void this.repaintInEditMode();
     }
@@ -495,7 +481,7 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
         return nodes;
     }
 
-    // 与 cocos-editor SceneSelection 一致：选中/反选时检查粒子/地形组件
+    // ParticleService controls playback. EngineService only schedules the editor frames.
     onSelectionSelect(path: string, paths: string[]) {
         const nodes: Node[] = [];
         for (const p of paths) {
@@ -503,8 +489,6 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
             if (node) nodes.push(node);
         }
         this.checkToSetAnimState(nodes);
-        const uuids = nodes.map(n => n.uuid);
-        this._playParticlesOnSelect(uuids);
         void this.repaintInEditMode();
     }
 
@@ -517,108 +501,13 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
         }
         const remaining = nodes.filter(n => n !== unselectedNode);
         this.checkToSetAnimState(remaining);
-        const uuids = nodes.map(n => n.uuid);
-        this._pauseParticlesOnUnselect(uuids);
         void this.repaintInEditMode();
     }
 
     onSelectionClear() {
         this.checkToSetAnimState([]);
-        this._stopAllParticles();
         void this.repaintInEditMode();
     }
-
-    // 与 cocos-editor ParticleManager 一致：选中时播放粒子系统
-    private _playParticlesOnSelect(uuids: string[]) {
-        this._particleSelectedUUIDs = uuids.slice();
-        const components = this._getSelectedParticleSystems();
-        const willPlay = components.some(item => !this._stoppedParticleSet.has(item));
-        if (willPlay) {
-            components.forEach(item => this._stoppedParticleSet.delete(item));
-        }
-        components.forEach((ps: any) => {
-            if (!ps.isPlaying && !this._stoppedParticleSet.has(ps)) {
-                ps.play();
-            }
-        });
-    }
-
-    // 与 cocos-editor ParticleManager 一致：取消选中时暂停粒子系统
-    private _pauseParticlesOnUnselect(uuids: string[]) {
-        this._getSelectedParticleSystems().forEach((ps: any) => {
-            if (!uuids.includes(ps.node.uuid) && ps.isPlaying) {
-                ps.pause();
-            }
-        });
-        this._particleSelectedUUIDs = uuids.slice();
-    }
-
-    private _stopAllParticles() {
-        this._getSelectedParticleSystems().forEach((ps: any) => {
-            if (ps.isPlaying) {
-                ps.stop();
-            }
-        });
-        this._particleSelectedUUIDs = [];
-    }
-
-    // 与 cocos-editor ParticleManager.getSelectedParticleSystemComponents 一致
-    private _getSelectedParticleSystems(): Component[] {
-        const result: Component[] = [];
-
-        const addUnique = (comps: Component[]) => {
-            for (const comp of comps) {
-                if (!result.includes(comp)) {
-                    result.push(comp);
-                }
-            }
-        };
-
-        const collectInChildren = (node: Node): Component[] => {
-            const found: Component[] = [];
-            if (node.components) {
-                for (const comp of node.components) {
-                    if (this._isParticleSystem3D(comp)) {
-                        found.push(comp);
-                    }
-                }
-            }
-            if (node.children) {
-                for (const child of node.children) {
-                    found.push(...collectInChildren(child));
-                }
-            }
-            return found;
-        };
-
-        const recursivelyAdd = (node: Node) => {
-            const hasParticle = node.components?.some((c: Component) => this._isParticleSystem3D(c));
-            if (hasParticle) {
-                const parent = node.parent;
-                if (parent && parent.components?.some((c: Component) => this._isParticleSystem3D(c))) {
-                    recursivelyAdd(parent);
-                } else {
-                    addUnique(collectInChildren(node));
-                }
-            }
-        };
-
-        for (const uuid of this._particleSelectedUUIDs) {
-            const node = this._getNodeByUuid(uuid);
-            if (node) {
-                recursivelyAdd(node);
-            }
-        }
-
-        return result.filter((comp: any) => comp.enabled);
-    }
-
-    // 与 cocos-editor ParticleManager 一致：只处理 3D ParticleSystem
-    // ParticleSystem2D 通过 onFocusInEditor → _startPreview 自行处理
-    private _isParticleSystem3D(comp: Component): boolean {
-        return cc.js.getClassName(comp) === 'cc.ParticleSystem';
-    }
-
 }
 
 export { NeedAnimState };

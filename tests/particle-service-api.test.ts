@@ -230,7 +230,7 @@ describe('ParticleService 对齐 cocos-editor ParticleManager', () => {
     });
 
     describe('play / stop / pause / restart', () => {
-        it('play 会调用 comp.play 且清除 stoppedSet', () => {
+        it('resumes playback for a selected particle', () => {
             const comp = createFakeParticle();
             selectedComps.push(comp);
 
