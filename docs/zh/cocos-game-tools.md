@@ -26,6 +26,8 @@ cocos agent goal status
 
 一次只跟踪一项计划。项目本地状态在忽略的 `.cocos-agent/game-goal.sqlite3`。可用 `pause`、`resume` 暂停或恢复。变更目标须先征得开发者同意，使用 `clear <id>` 清除后重设。此约定用于防止意外漂移，具有项目写权限的人仍能修改本地数据。锁定后不会自动评价未写进方案的需求。
 
+建议在同一终端环境执行 `goal verify` 和 `goal status`。如果试玩宿主使用的工具或构建环境与调用端不同，目标验收会改在调用端执行，需要能在本地启动浏览器。普通试玩仍可使用宿主。
+
 聊天里保留本轮原文绑定。由助手执行开工提示中的 `cocos tools playtest bind`，再用 `cocos agent goal verify` 一次完成试玩和复核。Stop 复核本轮同版证据，失效才重测。单独在终端运行不需要聊天绑定。检查失败时从 diagnostic 和 evidence 找首错，修实现后重试。退出码 0、1、2 分别对应验收通过、验收失败、无法确认。status 查询本身不发起浏览器。自有试玩脚本继续用原流程，不会直接签发托管 Game Goal。
 
 ### 画面、性能与编辑器状态
@@ -43,7 +45,7 @@ cocos agent goal status
 
 浏览器在最后一步后统计 Cocos 帧计数前进时的帧间隔，每次请求性能验收重新采样。游戏截图隐藏统计面板后，按左上角为原点的归一化矩形核对目标颜色占比。该结果不代表真机 GPU 耗时或主观美术质量。详细观测、无输入对照、截图和逐帧数据留在 evidence 对应目录。
 
-在 JSON 场景中，`cocos tools headless snapshot --node Canvas/Score` 复用已就绪的 MCP 工程后端。需要核对预期时运行 `cocos tools headless verify --scene db://assets/Goal.scene --node Canvas/Score --component cc.Label --property string --equals '"Cocos QA"' --asset db://assets/Goal.scene`。命令只读当前打开的场景。缺少后端或所需查询时返回 UNVERIFIED。持久化要另行保存、重开。
+在 JSON 场景中，`cocos tools headless snapshot --node Canvas/Score` 复用已就绪的 MCP 工程后端。需要核对预期时运行 `cocos tools headless verify --scene db://assets/Goal.scene --node Canvas/Score --component cc.Label --property string --equals '"Cocos QA"' --asset db://assets/Goal.scene`。用 `--node / --property name` 读取根节点名称。打开预制体时，`--scene` 传预制体的资源地址，后端需要支持按 UUID 查询资源。命令只读。缺少后端或所需查询时返回 UNVERIFIED。持久化要另行保存、重开。
 
 文本场景连接编辑器且提供当前场景查询时，可用 `cocos tools headless snapshot` 核对场景身份。当前 MCP 不提供文本场景的实时节点和组件查询。读取已保存的 YAML，用 `tscene-validate` 校验文件，运行时行为另行试玩。
 

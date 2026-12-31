@@ -9,19 +9,37 @@ const config = { codex: '.codex/hooks.json', claude: '.claude/settings.json' };
 const bridge = base.TOOLS_PATH + '/hooks/host-bridge.cjs';
 const owned = /(?:host-bridge|pink-startup-check|pink-preview-feedback|pink-delivery-stop|web-request)\.cjs\b/;
 
-function registrations(host, mode) {
-    // Codex starts in the session directory. Do not cross a nested checkout or
-    // use a machine-specific absolute path in a shared hooks.json.
-    const action = base.hookAction(bridge, 0, [host, mode]);
-    const handler = host === 'codex' ? {
-        type: 'command',
-        command: 'while [ ! -f .codex/hooks.json ]; do [ ! -e .git ] && [ "$PWD" != / ] && cd .. || exit 1; done; ' + action.command,
-        // Codex can use cmd.exe on Windows. The existing launcher is PowerShell.
-        commandWindows: 'powershell.exe -NoProfile -NonInteractive -Command "'
-            + 'while (!(Test-Path -LiteralPath .codex/hooks.json -PathType Leaf)) { '
+// Codex starts in the session directory. An unrelated child .codex directory
+// is not an installation. Stop at the same boundaries as playtestProject()
+// before reading a project-local Node executable, even with no Node on PATH.
+function codexLauncher(action, legacy) {
+    const boundaries = ['.git', 'package.json', 'project.json', 'cocos.config.json'];
+    const markers = ['package.json', '.cocos-agent/agent-release.json', config.codex];
+    const shell = legacy
+        ? 'while [ ! -f .codex/hooks.json ]; do [ ! -e .git ] && [ "$PWD" != / ] && cd .. || exit 1; done; '
+        : 'while [ ! -e .cocos-agent ] && [ ! -L .cocos-agent ]; do '
+            + 'if [ "$PWD" = / ] || ' + boundaries.map(name => '[ -e ' + name + ' ] || [ -L ' + name + ' ]').join(' || ')
+            + "; then echo '{}'; exit 0; fi; cd -P .. || exit 1; done; "
+            + 'if [ -L .cocos-agent ] || ' + markers.map(name => '[ ! -f ' + name + ' ]').join(' || ')
+            + "; then echo '{}'; exit 0; fi; ";
+    const windows = legacy
+        ? 'while (!(Test-Path -LiteralPath .codex/hooks.json -PathType Leaf)) { '
             + 'if ((Test-Path -LiteralPath .git) -or !(Split-Path -Parent (Get-Location).Path)) { exit 1 }; '
-            + 'Set-Location .. -ErrorAction Stop }; ' + action.windows + '"',
-    } : {
+            + 'Set-Location .. -ErrorAction Stop }; '
+        : 'while (!(Test-Path -LiteralPath .cocos-agent)) { '
+            + 'if ((Test-Path -LiteralPath ' + boundaries.join(',') + ') -contains $true -or !(Split-Path -Parent (Get-Location).Path)) '
+            + "{ Write-Output '{}'; exit 0 }; Set-Location .. -ErrorAction Stop }; "
+            + 'if ((Test-Path -LiteralPath ' + markers.join(',') + " -PathType Leaf) -contains $false) { Write-Output '{}'; exit 0 }; ";
+    return {
+        type: 'command',
+        command: shell + action.command,
+        commandWindows: 'powershell.exe -NoProfile -NonInteractive -Command "' + windows + action.windows + '"',
+    };
+}
+
+function registrations(host, mode, legacy = false) {
+    const action = base.hookAction(bridge, 0, [host, mode]);
+    const handler = host === 'codex' ? codexLauncher(action, legacy) : {
         // Claude Code expands this as one argument even for paths containing shell metacharacters.
         type: 'command', command: 'node',
         args: ['--disable-warning=ExperimentalWarning', '${CLAUDE_PROJECT_DIR}/' + bridge, host, mode],
@@ -55,6 +73,48 @@ function checkRuntime(project, host, custom) {
     }
 }
 
+// Only replace an exact previously shipped registration. Keep the preview
+// mode, locally edited groups, removed events and unrelated commands intact.
+function migrateCodex(data) {
+    if (!base.isRecord(data?.hooks)) return false;
+    const variants = ['web', 'custom'].map(mode => ({
+        original: registrations('codex', mode, true), current: registrations('codex', mode),
+    }));
+    let changed = false;
+    for (const event of Object.keys(variants[0].original)) {
+        const groups = data.hooks[event];
+        if (!Array.isArray(groups)) continue;
+        const matches = groups.filter(group => owned.test(JSON.stringify(group)));
+        if (!matches.length) continue;
+        const variant = matches.length === 1 && variants.find(v => isDeepStrictEqual(matches[0], v.original[event]));
+        if (variant) {
+            groups[groups.indexOf(matches[0])] = variant.current[event];
+            changed = true;
+        } else if (matches.length > 1 || !variants.some(v => isDeepStrictEqual(matches[0], v.current[event]))) {
+            console.warn('保留自定义 Codex Hook，请核对 ' + config.codex + ' 的 ' + event + ' 启动命令。');
+        }
+    }
+    return changed;
+}
+
+function planCodexUpgrade(project, hosts) {
+    if (!hosts?.includes('codex')) return;
+    const target = base.checkedPath(project, config.codex);
+    if (!base.lstat(target)?.isFile()) return;
+    const previous = base.fileHash(target);
+    let data;
+    try { data = base.readJSON(target); } catch (error) {
+        if (error instanceof SyntaxError) {
+            console.warn('保留无法解析的 Codex Hook，请核对 ' + config.codex + '。');
+            return;
+        }
+        throw error;
+    }
+    if (!migrateCodex(data)) return;
+    const mode = base.lstat(target).mode & 0o777;
+    return write => write(target, base.jsonBytes(data), mode, previous);
+}
+
 function planHost(project, host, { custom = false } = {}) {
     if (!Object.hasOwn(config, host)) throw new Error('未知 Hook 宿主：' + host);
     const target = base.checkedPath(project, config[host]);
@@ -68,7 +128,7 @@ function planHost(project, host, { custom = false } = {}) {
         throw new Error('保留已有 Hook，请核对另一份配置中的 Cocos 命令：' + extra);
     }
     const managed = registrations(host, custom ? 'custom' : 'web');
-    let changed = false;
+    let changed = host === 'codex' && migrateCodex(data);
     for (const [name, group] of Object.entries(managed)) {
         const groups = data.hooks[name] === undefined ? [] : data.hooks[name];
         if (!Array.isArray(groups) || groups.some(item => !Array.isArray(item?.hooks))) conflict();
@@ -88,4 +148,4 @@ function planHost(project, host, { custom = false } = {}) {
     };
 }
 
-module.exports = { planHost };
+module.exports = { planHost, planCodexUpgrade };

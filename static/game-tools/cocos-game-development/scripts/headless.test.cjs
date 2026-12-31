@@ -3,11 +3,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { run } = require('./headless.cjs');
+const { DumpConverter } = require('tsx/cjs/api').require('../../../../src/core/scene/main-process/proxy/dump-converter.ts', __filename);
 
 const scene = 'db://assets/Arena.scene';
 const node = 'Canvas/Score';
 const label = { type: 'cc.Label', path: node + '/cc.Label', uuid: 'label-id', enabled: true };
 const check = ['verify', '--scene', scene, '--node', node, '--component', label.type, '--property', 'string', '--equals', '"Ready"'];
+const field = value => ({ value });
 
 function fixture(overrides = {}, { tools, code = 200 } = {}) {
     const data = {
@@ -100,9 +102,72 @@ test('headless rejects an ambiguous type and uses the exact indexed component pa
     assert.equal((await run(check.map(v => v === label.type ? label.path : v), connect)).status, 'UNVERIFIED');
 });
 
+test('a scene root without a component list still supports node reads and typed checks', async () => {
+    const root = DumpConverter.toNode({
+        isScene: true, uuid: field('root-id'), name: field('Arena'), active: field(false),
+        children: [{ value: { uuid: 'canvas-id' }, __path__: 'Canvas', __name__: 'Canvas' }],
+    });
+    const { connect, calls } = fixture({ 'scene-query-node': root });
+    const result = await run(['snapshot', '--node', '/', '--property', 'name'], connect);
+    assert.equal(result.status, 'OBSERVED');
+    assert.equal(result.property.value, 'Arena');
+    assert.deepEqual(result.children.paths, ['Canvas']);
+    assert.equal(Object.hasOwn(result, 'components'), false);
+    const args = ['verify', '--scene', scene, '--node', '/'];
+    assert.equal((await run([...args, '--property', 'active', '--equals', 'false'], connect)).status, 'PASS');
+    assert.equal((await run([...args, '--component', 'cc.Label'], connect)).status, 'UNVERIFIED');
+    root.components = [];
+    assert.equal((await run([...args, '--component', 'cc.Label'], connect)).status, 'FAIL');
+    assert.equal(calls.some(c => c.name === 'scene-query-component'), false);
+});
+
+test('an open prefab uses its asset UUID, independently of live root and source node IDs', async () => {
+    const prefab = DumpConverter.toNode({
+        uuid: field('live-root'), name: field('Card'), active: field(true),
+        position: field({}), rotation: field({}), scale: field({}), mobility: field(0), layer: field(0),
+        __prefab__: { __root__: { nodeId: 'live-root' }, __asset__: { uuid: 'card-id', data: { nodeId: 'source-root' } } },
+    });
+    const card = { uuid: 'card-id', url: 'db://assets/Card.prefab', type: 'cc.Prefab', imported: true, invalid: false };
+    const { connect, calls, data } = fixture({ 'scene-query-current': prefab, 'assets-query-asset-info': card });
+    const snapshot = await run(['snapshot'], connect);
+    assert.equal(snapshot.status, 'OBSERVED');
+    assert.deepEqual(snapshot.scene, { url: card.url, uuid: card.uuid });
+    assert.equal(calls[1].args.urlOrUUIDOrPath, card.uuid);
+    const checked = await run(['verify', '--scene', card.url, '--asset', card.url, '--node', node], connect);
+    assert.equal(checked.status, 'PASS');
+    assert.equal(checked.asset.uuid, card.uuid);
+    assert.equal((await run(['verify', '--scene', scene], connect)).status, 'FAIL');
+    data['scene-query-node'] = { ...prefab, path: '/' };
+    assert.equal((await run(['snapshot', '--node', '/'], connect)).status, 'OBSERVED');
+    data['scene-query-node'].nodeId = 'source-root';
+    assert.equal((await run(['snapshot', '--node', '/'], connect)).status, 'UNVERIFIED');
+    let reads = 0;
+    data['scene-query-current'] = () => ++reads === 1 ? prefab : { ...prefab, prefab: { asset: { uuid: 'other' } } };
+    assert.equal((await run(['snapshot'], connect)).status, 'UNVERIFIED');
+});
+
+test('incomplete scene or prefab identities cannot borrow another asset or node UUID', async () => {
+    const root = { nodeId: 'root', prefab: { asset: { uuid: 'card-id' } } };
+    const card = { uuid: 'card-id', url: 'db://assets/Card.prefab' };
+    for (const current of [
+        { ...root, assetUrl: scene }, { ...root, assetUuid: '' }, { ...root, assetType: 'cc.SceneAsset' }, { nodeId: 'card-id' },
+        { ...root, prefab: { ...root.prefab, root: { nodeId: 'someone-else' } } },
+    ]) {
+        const { connect, calls } = fixture({ 'scene-query-current': current, 'assets-query-asset-info': card });
+        assert.equal((await run(['snapshot'], connect)).status, 'UNVERIFIED');
+        assert.deepEqual(calls.map(c => c.name), ['scene-query-current']);
+    }
+    const missing = fixture({ 'scene-query-current': root }, { tools: ['scene-query-current'] });
+    assert.equal((await run(['snapshot'], missing.connect)).status, 'UNVERIFIED');
+    const { connect, data } = fixture({ 'scene-query-current': root });
+    assert.equal((await run(['snapshot'], connect)).status, 'UNVERIFIED');
+    data['assets-query-asset-info'] = { ...card, type: 'cc.SceneAsset' };
+    assert.equal((await run(['snapshot'], connect)).status, 'UNVERIFIED');
+    data['scene-query-current'] = { assetUrl: scene, assetUuid: 'scene-id', prefab: root.prefab };
+    assert.equal((await run(['verify', '--scene', scene], connect)).status, 'PASS');
+});
+
 test('snapshot and verify read the Scene API dump shapes without losing falsy values', async () => {
-    const { DumpConverter } = require('tsx/cjs/api').require('../../../../src/core/scene/main-process/proxy/dump-converter.ts', __filename);
-    const field = value => ({ value });
     const component = { component_path: label.path, type: label.type, cid: 'label-class', value: {
         uuid: field(label.uuid), name: field('Score<Label>'), enabled: field(false),
         string: field(''), type: field(0), font: field(null),

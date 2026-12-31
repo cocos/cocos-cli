@@ -1056,6 +1056,29 @@ test('hoisted imports invalidate the actual build without a local dependency lin
     assert.equal((await run(engineA)).reused, false);
 });
 
+test('Goal requests negotiate the full build environment without changing ordinary preview routing', async t => {
+    const { root, run, engineA, withHost } = splitFixture(t);
+    const host = { TERM_PROGRAM: 'Apple_Terminal', GAME_VARIANT: 'blue' };
+    const caller = { ...host, TERM_PROGRAM: 'vscode' };
+    const goal = ['--goal'];
+    await withHost({ env: host }, async () => {
+        assert.equal((await run(engineA, { env: caller })).transport, 'project-host');
+        const foreground = await run(engineA, { env: caller, args: ['--prepare-engine', ...goal] });
+        assert.equal(foreground.transport, undefined);
+        assert.equal(foreground.reused, false);
+        const repeated = await run(engineA, { env: caller, args: goal });
+        assert.equal(repeated.reused, true);
+        assert.equal(repeated.evidence, foreground.evidence);
+        assert.equal((await run(engineA, { env: host, args: goal })).transport, 'project-host');
+        const changed = await run(engineA, { env: { ...host, GAME_VARIANT: 'green' }, args: goal });
+        assert.equal(changed.transport, undefined);
+        assert.equal(changed.reused, false);
+        const db = openState(path.join(root, 'temp/game-agent-web/host.sqlite3'), 0x43574831);
+        try { assert.equal(db.prepare('SELECT count(*) AS n FROM requests').get().n, 0); }
+        finally { db.close(); }
+    });
+});
+
 test('clients bypass active leases issued before engine identity negotiation', async t => {
     const { root, run, engineA, engineB, explicit } = splitFixture(t);
     const folder = path.join(root, 'temp/game-agent-web');

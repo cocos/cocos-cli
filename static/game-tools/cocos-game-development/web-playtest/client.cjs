@@ -9,7 +9,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
 const { matchesPlaytestEngine, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
 const { buildPlatform, projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
-const { buildEnvironment, matchesLaunchScenes, receiptKeyFor, toolKey } = require('../scripts/playtest-identity.cjs');
+const { buildEnvironment, executionKey, matchesLaunchScenes, receiptKeyFor, toolKey } = require('../scripts/playtest-identity.cjs');
 const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
 const { validateEvidence } = require('../scripts/playtest-quality.cjs');
 const { requestTimeoutMs, replayTimeout } = require('../scripts/playtest-budget.cjs');
@@ -306,7 +306,17 @@ async function run(context, signal) {
     if (context.requestEngineKey !== undefined && context.requestEngineKey !== resolved.engineKey) {
         return { retryInForeground: true };
     }
-    const tools = activeTools(context, resolved);
+    let tools;
+    try { tools = activeTools(context, resolved); }
+    catch (error) {
+        if (context.requestExecutionKey) return { retryInForeground: true };
+        throw error;
+    }
+    // A Goal must be reproducible by the calling terminal at status/Stop.
+    // Fall back before provisioning, copying the game or running a browser.
+    if (context.requestExecutionKey && executionKey(tools) !== context.requestExecutionKey) {
+        return { retryInForeground: true };
+    }
     const { sdk, node } = tools;
     assertUnlinked(root, path.relative(root, artifacts));
     fs.mkdirSync(artifacts, { recursive: true });
@@ -588,8 +598,8 @@ async function serve(context) {
             }
             const deadline = performance.now() + requestTimeoutMs - (now() - job.created) * 1000;
             // Only compare a digest. Never accept a path or arguments from the project-writable queue.
-            const requestEngineKey = job.id.split(':')[0];
-            let result = sameClient() ? await checkedRun({ ...context, deadline, requestEngineKey }, controller.signal) : undefined;
+            const [requestEngineKey, , requestExecutionKey] = job.id.split(':');
+            let result = sameClient() ? await checkedRun({ ...context, deadline, requestEngineKey, requestExecutionKey }, controller.signal) : undefined;
             if (!result || !sameClient()) result = receipt('UNVERIFIED', 'host', '已登记客户端发生变化，请维护者重启本工程试玩宿主。');
             respond.run(JSON.stringify({ ...result, transport: 'project-host' }), job.id, owner);
             prune.run(now() - 480);
@@ -622,6 +632,8 @@ async function requestOrRun(context) {
         const selected = plan
             ? resolvePlaytestEngine(context.root, context, { prepare: context.prepareEngine }) : undefined;
         request = (selected?.engineKey ?? '') + ':' + randomUUID();
+        // Ordinary preview callers can still delegate to a browser-only host.
+        if (context.goal && selected) request += ':' + executionKey(activeTools(context, selected));
         db.prepare('INSERT INTO requests VALUES (?,?,?,NULL)').run(request, owner.owner, now());
         const response = db.prepare('SELECT result FROM requests WHERE id=?');
         while (performance.now() < deadline) {
@@ -666,6 +678,8 @@ async function main(args, options) {
         }
         // Resolve the new engine before deriving the queue identity. The
         // request never grants the host permission to download a base SDK.
+        context.goal = args.at(-1) === '--goal';
+        if (context.goal) args = args.slice(0, -1);
         context.prepareEngine = args.length === 1 && args[0] === '--prepare-engine';
         result = await requestOrRun(context);
     } catch (error) { result = receipt('UNVERIFIED', 'host', error.message.slice(0, 1000)); }

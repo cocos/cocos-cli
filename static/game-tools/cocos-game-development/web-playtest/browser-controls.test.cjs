@@ -1,7 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -171,6 +172,67 @@ test('quality uses nearest-rank P95 and distinguishes missing measurements from 
 });
 
 describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGHT_MODULE to run the browser checks' }, () => {
+    test('Goal verify and status agree across terminals using the installed project host', async t => {
+        const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-goal-host-')));
+        t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+        const root = path.join(dir, 'game');
+        const sdk = path.join(dir, 'sdk');
+        const put = (name, data) => {
+            const file = path.join(dir, name);
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data));
+        };
+        put('sdk/packages/engine/package.json', { version: '4.0.0' });
+        const page = `<canvas id="GameCanvas" tabindex="0"></canvas><script>
+            const door = { name: 'Door', open: false };
+            window.cc = { director: { getScene: () => ({ name: 'Main', uuid: '${launchUuid}', children: [door] }) } };
+            document.querySelector('canvas').getContext('2d').fillRect(50, 50, 30, 30);
+            onkeydown = () => { door.open = true; };
+        </script>`;
+        put('sdk/dist/cli.js', `const fs = require('node:fs'), path = require('node:path');
+            const config = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf('--build-config') + 1]));
+            const out = path.join(config.buildPath, config.outputName);
+            fs.mkdirSync(out, { recursive: true });
+            fs.writeFileSync(path.join(out, 'index.html'), ${JSON.stringify(page)});
+            console.log(process.env.TERM_PROGRAM);`);
+        put('game/package.json', { creator: { version: '4.0.0' } });
+        put('game/assets/Main.scene', []);
+        put('game/assets/Main.scene.meta', { uuid: launchUuid });
+        put('game/settings/game-agent-playtest.json', { scene: 'assets/Main.scene', intent: 'open', steps: [{
+            requirement: 'open', inputs: [{ key: 'Space' }], observe: { node: 'Door', field: 'open' },
+            before: false, after: true, timeoutMs: 500,
+        }] });
+        const env = { ...process.env, HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir, XDG_CONFIG_HOME: dir,
+            COCOS_AGENT_SDK: sdk, COCOS_ENGINE_ROOT: '', COCOS_AGENT_NODE: process.execPath,
+            CHROME_BIN: chrome || process.env.CHROME_BIN || '', TERM_PROGRAM: 'vscode' };
+        const hostEnv = { ...env, TERM_PROGRAM: 'Apple_Terminal' };
+        function goal(action, selected = env, expected = 0) {
+            const result = spawnSync(process.execPath, [require.resolve('../scripts/game-goal.cjs'), action, '--full'],
+                { cwd: root, env: selected, encoding: 'utf8', timeout: 45000 });
+            assert.equal(result.status, expected, result.stderr + result.stdout);
+            return JSON.parse(result.stdout);
+        }
+        require('./install.cjs').installClient(root);
+        assert.equal(goal('set').status, 'ACTIVE');
+        const client = path.join(root, require('../hooks/pink-project-preview.cjs').MANAGED_CLIENT);
+        const host = spawn(process.execPath, [client, '--serve'], { cwd: root, env: hostEnv, stdio: ['ignore', 'pipe', 'inherit'] });
+        const closed = once(host, 'close');
+        try {
+            assert.match(String((await Promise.race([once(host.stdout, 'data'), closed]))[0]), /试玩宿主已就绪/);
+            const first = goal('verify');
+            assert.equal(first.status, 'PASS');
+            assert.equal(first.transport, undefined);
+            assert.equal(fs.readFileSync(path.join(root, first.build_evidence), 'utf8').trim(), env.TERM_PROGRAM);
+            assert.equal(goal('status').status, 'PASS');
+            assert.equal(goal('status', { ...env, GAME_VARIANT: 'other' }, 2).status, 'UNVERIFIED');
+            const hosted = goal('verify', hostEnv);
+            assert.equal(hosted.transport, 'project-host');
+            assert.equal(fs.readFileSync(path.join(root, hosted.build_evidence), 'utf8').trim(), hostEnv.TERM_PROGRAM);
+            assert.equal(hosted.status, 'PASS');
+            assert.equal(goal('status', hostEnv).status, 'PASS');
+        } finally { host.kill('SIGTERM'); await closed; }
+    });
+
     test('a different launch scene with the same name and working input cannot pass', () => {
         const result = runCase('FAIL', { timeoutMs: 350, init: `
             currentScene.uuid = '${otherUuid}';

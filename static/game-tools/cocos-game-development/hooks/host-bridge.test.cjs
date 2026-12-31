@@ -2,11 +2,13 @@
 
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
-const { planHost } = require('./host-install.cjs');
+const { planHost, planCodexUpgrade } = require('./host-install.cjs');
+const { hookAction } = require('../install.cjs');
 const { sourceFingerprint } = require('../scripts/project-files.cjs');
 
 const config = { codex: '.codex/hooks.json', claude: '.claude/settings.json' };
@@ -106,6 +108,109 @@ test('refuse malformed, locally modified or competing hooks and preserve concurr
     assert.deepEqual(JSON.parse(read(file(config.claude))), { custom: true });
     write(tools + '/hooks/host-bridge.cjs', 'local edit');
     assert.throws(() => planHost(game, 'claude')(), /依赖/);
+});
+
+test('Codex configuration keeps referenced legacy tools until the last command migrates', t => {
+    const { install, file, write } = fixture(t);
+    const layout = 'docs/game-agent/cocos-game-development';
+    const entry = 'scripts/engine_update.py';
+    const script = '# Legacy tool\n';
+    const hash = createHash('sha256').update(script).digest('hex');
+    write(layout + '/' + entry, script);
+    write(layout + '/.cocos-game-development-install.json',
+        { format: 1, skill: 'cocos-game-development', files: { [entry]: hash } });
+    const group = { hooks: [{ type: 'command', command: 'python3 ' + layout + '/' + entry + ' check' }] };
+    write(config.codex, { hooks: { UserPromptSubmit: [group] } });
+    const cleanup = () => install('codex', ['--upgrade', '--cleanup-legacy']);
+    cleanup();
+    const settings = JSON.parse(read(file(config.codex)));
+    assert.deepEqual(settings.hooks.UserPromptSubmit.shift(), group);
+    assert.equal(read(file(layout + '/' + entry)), script);
+    write(config.codex, settings);
+    write('.codex/config.toml', 'cwd = "' + layout + '"\ncommand = "python3 ' + entry + ' check"\n');
+    cleanup();
+    assert.equal(read(file(layout + '/' + entry)), script);
+    write('.codex/config.toml', '[features]\n');
+    cleanup();
+    assert.equal(fs.existsSync(file(layout + '/' + entry)), false);
+});
+
+test('Codex skips unrelated child settings and stops at nested project boundaries', t => {
+    const { install, file, write, hook } = fixture(t);
+    install('codex');
+    write('assets/.codex/hooks.json', { hooks: {} });
+    const prompt = { prompt: 'Explain the scene' };
+    assert.match(hook('codex', 'UserPromptSubmit', prompt, file('assets')).hookSpecificOutput.additionalContext, /Cocos 开工检查/);
+    for (const boundary of ['.git', 'package.json', 'project.json', 'cocos.config.json', '.cocos-agent/partial']) {
+        const nested = 'assets/nested-' + boundary.replaceAll('/', '-');
+        write(nested + '/' + boundary, '{}');
+        write(nested + '/deep/.codex/hooks.json', { hooks: {} });
+        assert.deepEqual(hook('codex', 'UserPromptSubmit', prompt, file(nested + '/deep')), {});
+        assert.equal(fs.existsSync(file(nested + '/temp')), false);
+    }
+});
+
+// Recreate exactly the launcher shipped before host-aware root discovery.
+function oldCodex(settings, mode = 'web') {
+    const action = hookAction(tools + '/hooks/host-bridge.cjs', 0, ['codex', mode]);
+    for (const groups of Object.values(settings.hooks)) {
+        const handler = groups.at(-1).hooks[0];
+        handler.command = 'while [ ! -f .codex/hooks.json ]; do [ ! -e .git ] && [ "$PWD" != / ] && cd .. || exit 1; done; ' + action.command;
+        handler.commandWindows = 'powershell.exe -NoProfile -NonInteractive -Command "'
+            + 'while (!(Test-Path -LiteralPath .codex/hooks.json -PathType Leaf)) { '
+            + 'if ((Test-Path -LiteralPath .git) -or !(Split-Path -Parent (Get-Location).Path)) { exit 1 }; '
+            + 'Set-Location .. -ErrorAction Stop }; ' + action.windows + '"';
+    }
+    return settings;
+}
+
+test('upgrading an existing Codex project migrates shipped commands without restoring removed or edited hooks', t => {
+    const { install, file, write, game, run, hook } = fixture(t);
+    install('codex');
+    const current = read(file(config.codex));
+    const previous = oldCodex(JSON.parse(current));
+    write(config.codex, previous);
+    install('codex', ['--upgrade']);
+    assert.equal(read(file(config.codex)), current);
+    const group = { hooks: [{ type: 'command', command: 'my-own-hook' }] };
+    previous.hooks.UserPromptSubmit.unshift(group);
+    previous.hooks.Stop[0].hooks[0].timeout = 42;
+    delete previous.hooks.PreToolUse;
+    write(config.codex, previous);
+    const warn = t.mock.method(console, 'warn', () => {});
+    const apply = planCodexUpgrade(game, ['codex']);
+    assert.match(warn.mock.calls[0].arguments[0], /保留.*Stop/);
+    write(config.codex, { concurrent: true });
+    assert.throws(() => apply(require('../install.cjs').writeFile), /发生变化/);
+    assert.deepEqual(JSON.parse(read(file(config.codex))), { concurrent: true });
+    write(config.codex, previous);
+    run(process.execPath, [join(__dirname, '../setup.cjs'), game, '--upgrade']);
+    const migrated = JSON.parse(read(file(config.codex)));
+    assert.deepEqual(migrated.hooks.Stop, previous.hooks.Stop);
+    assert.equal(migrated.hooks.PreToolUse, undefined);
+    assert.deepEqual(migrated.hooks.UserPromptSubmit, [group, ...JSON.parse(current).hooks.UserPromptSubmit]);
+    write('assets/.codex/hooks.json', { hooks: {} });
+    assert.match(hook('codex', 'UserPromptSubmit', { prompt: 'Explain the scene' }, file('assets'))
+        .hookSpecificOutput.additionalContext, /Cocos 开工检查/);
+});
+
+test('confirmed release upgrades migrate existing custom preview launchers and never re-register deleted hooks', t => {
+    const { install, file, game, write, run } = fixture(t);
+    write('bench-preview.cjs', '// custom client\n');
+    install('codex', ['--use-project-preview']);
+    const current = read(file(config.codex));
+    write(config.codex, oldCodex(JSON.parse(current), 'custom'));
+    const update = file(tools + '/scripts/agent-update.cjs');
+    for (const sceneFormat of ['text', 'json']) {
+        write('settings/cocos.config.json', { sceneFormat });
+        const id = /--confirm ([0-9a-f]{16})/.exec(run(process.execPath, [update]))[1];
+        assert.match(run(process.execPath, [update, '--confirm', id]), /AGENT_UPDATED/);
+        if (sceneFormat === 'text') {
+            assert.equal(read(file(config.codex)), current);
+            fs.unlinkSync(file(config.codex));
+        } else assert.equal(fs.existsSync(file(config.codex)), false);
+    }
+    assert.equal(fs.existsSync(join(game, '.github/hooks')), false);
 });
 
 test('Codex Stop continues the existing request once, binds the original requirement and isolates Claude', t => {

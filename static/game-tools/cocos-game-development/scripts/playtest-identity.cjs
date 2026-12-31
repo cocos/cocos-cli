@@ -30,13 +30,21 @@ function toolKey({ engineKey, node, playwright, chrome }) {
     return sha(JSON.stringify([engineKey, node, playwright, chrome]));
 }
 
+// Compare the same inputs before assigning a Goal to a project host. Keep
+// the original receipt encoding and never put environment values in the queue.
+function executionInputs(tools, env = buildEnvironment(tools.node, tools.sdk)) {
+    return [toolKey(tools), Object.keys(env).sort().map(key => [key, env[key]])];
+}
+
+function executionKey(tools) {
+    return sha(JSON.stringify(executionInputs(tools)));
+}
+
 // The client and Goal must agree on every input, including the actual build
 // environment. Only its digest leaves the process. Capture it before assigning
 // scratch paths and apply the final SDK snapshot after a cold build.
-function receiptKeyFor({ source, planDigest, pin, tools, env = buildEnvironment(tools.node, tools.sdk) }) {
-    const context = sha(JSON.stringify([
-        source, planDigest, pin, toolKey(tools), Object.keys(env).sort().map(key => [key, env[key]]),
-    ]));
+function receiptKeyFor({ source, planDigest, pin, tools, env }) {
+    const context = sha(JSON.stringify([source, planDigest, pin, ...executionInputs(tools, env)]));
     return inputs => inputs?.reusable ? sha(context + inputs.digest) : undefined;
 }
 
@@ -49,4 +57,4 @@ function matchesLaunchScenes(plan, report, uuid) {
     return count > 0 && launches.length === count && launches.every(scene => scene?.uuid === uuid && scene.name === name);
 }
 
-module.exports = { buildEnvironment, receiptKeyFor, toolKey, matchesLaunchScenes };
+module.exports = { buildEnvironment, executionKey, receiptKeyFor, toolKey, matchesLaunchScenes };

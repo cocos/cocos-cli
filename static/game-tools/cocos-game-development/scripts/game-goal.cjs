@@ -69,14 +69,22 @@ function proof(root, data, receipt, freshlyChecked = false) {
     // Only the pinned client knows whether the actual build was reusable.
     // A one-off run can still pass QA, but cannot satisfy a later status or Stop.
     const identity = receipt.build_identity;
-    if (!freshlyChecked || !/^[a-f0-9]{64}$/.test(receipt.build_inputs)) {
+    const freshInputs = freshlyChecked && /^[a-f0-9]{64}$/.test(receipt.build_inputs);
+    // Reconcile a hosted PASS with the caller, even for an older launcher.
+    // The pinned client already scanned these files at the end of the run.
+    if (!freshInputs || (identity && receipt.transport === 'project-host')) {
         const browser = require('../web-playtest/portable-tools.cjs').locateBrowser(root, tools);
         const active = { ...tools, ...browser };
-        const inputs = require('../web-playtest/build-inputs.cjs').buildInputFingerprint(active,
-            root, path.join(root, 'temp/game-agent-web'), performance.now() + 60000);
+        const inputs = freshInputs ? { digest: receipt.build_inputs, reusable: true }
+            : require('../web-playtest/build-inputs.cjs').buildInputFingerprint(active,
+                root, path.join(root, 'temp/game-agent-web'), performance.now() + 60000);
         if (!inputs?.digest) throw new Error(inputs?.diagnostic || '无法复核当前构建输入。');
         const key = receiptKeyFor({ source: receipt.source, planDigest: receipt.plan_sha256, pin, tools: active });
-        if (!identity || identity !== key(inputs)) throw new Error('构建输入或环境已变动，请重新验收。');
+        if (!identity || identity !== key(inputs)) {
+            throw new Error(freshInputs
+                ? '试玩宿主与当前验收环境不一致。请核对工程试玩客户端版本及工具配置后再验收。'
+                : '构建输入或环境已变动，请重新验收。');
+        }
     }
     const { digest, summary } = receipt.status === 'FAIL' ? { digest: 'failed' } : audit(root, data, receipt);
     return { key: identity && sha(JSON.stringify([identity, digest])), summary };
@@ -107,7 +115,7 @@ function verify(root, db, row, { trigger = 'author', since } = {}) {
             return { ...verified, reused: true };
         }
     }
-    const receipt = preview.play(root, 480, { trigger });
+    const receipt = preview.play(root, 480, { trigger, goal: true });
     let checked;
     try {
         locked(root, row);

@@ -521,4 +521,15 @@ test('Goal reuses a verified turn only with the same normalized build environmen
     assert.equal(command(root, 'status').status, 'UNVERIFIED');
     assert.equal(stop(root, 0).status, 'PASS');
     assert.equal(play.mock.callCount(), 4);
+
+    // An older host may return a PASS without negotiating the caller's environment.
+    const hosted = { ...play.mock.calls.at(-1).result, transport: 'project-host' };
+    play.mock.mockImplementation(() => ({ ...hosted }));
+    const scans = scan.mock.callCount();
+    assert.equal(command(root, 'verify').status, 'PASS');
+    process.env.GAME_VARIANT = 'red';
+    const mismatch = command(root, 'verify');
+    assert.equal(mismatch.status, 'UNVERIFIED');
+    assert.match(mismatch.diagnostic, /宿主/);
+    assert.equal(scan.mock.callCount(), scans);
 });

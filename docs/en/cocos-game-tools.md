@@ -28,6 +28,8 @@ In a chat, the assistant binds the original request using the startup hint and r
 
 One local goal is stored under the ignored `.cocos-agent/game-goal.sqlite3`. Use `pause` and `resume` as needed. Only after the developer accepts a new scope, use `clear <id>` and set a new goal. This prevents accidental plan drift. It does not isolate users with write access or prove requirements missing from the plan. Project-owned preview scripts keep their original workflow. Goal verification requires the managed Web client.
 
+Run `goal verify` and `goal status` in the same terminal environment. If the project playtest host uses different tools or build settings, the caller runs the verification locally and needs access to a browser. Ordinary preview requests can still use the host.
+
 ## Add measurable budgets
 
 Merge this optional property into an existing plan. Choose the bounds and thresholds before implementing the change.
@@ -50,6 +52,6 @@ cocos tools headless snapshot --node Canvas/Score
 cocos tools headless verify --scene db://assets/Goal.scene --node Canvas/Score --component cc.Label --property string --equals '"Cocos QA"' --asset db://assets/Goal.scene
 ```
 
-These JSON scene examples use one read-only session on an existing MCP backend. A missing backend or required query yields UNVERIFIED. Check persistence by saving and reopening through the editor API.
+These JSON scene examples use one read-only session on an existing MCP backend. Use `--node / --property name` to read the root name. For an open prefab, pass its URL to `--scene`. The backend must support asset lookup by UUID. A missing backend or required query yields UNVERIFIED. Check persistence by saving and reopening through the editor API.
 
 For text scenes, an attached editor can expose the current scene identity through `cocos tools headless snapshot`. Live node and component queries are unavailable. Read the saved YAML and use `tscene-validate` to check the file. Verify player behavior separately in the Web replay.

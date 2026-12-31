@@ -470,6 +470,7 @@ function planReleaseUpdate(project, previous, target, sceneFormat = projectScene
     const canonical = release(HERE, sceneFormat);
     checkFormatUpgrade(normalizedPrevious, canonical, sceneFormat);
     const { pinkDocs, web, hosts } = normalizedPrevious;
+    const upgradeCodex = require('./hooks/host-install.cjs').planCodexUpgrade(project, hosts);
     const switching = previousFormat !== sceneFormat;
     validateNodeRuntime();
     validateProject(project);
@@ -499,10 +500,11 @@ function planReleaseUpdate(project, previous, target, sceneFormat = projectScene
     return () => withInstallRollback(project, transaction => {
         for (const plan of plans) applyTree(plan, transaction);
         const { formatConflicts, preservedGuides, write } = transaction;
+        if (upgradeCodex) upgradeCodex(write);
         const hash = record(module.exports, project, normalizedPrevious, canonical, { pinkDocs, web, sceneFormat, formatConflicts, preservedGuides }, write);
         return {
             hash, formatConflicts, preservedGuides,
-            count: plans.reduce((count, plan) => count + plan.writes.length, 0),
+            count: plans.reduce((count, plan) => count + plan.writes.length, upgradeCodex ? 1 : 0),
             kept: plans.reduce((count, plan) => count + plan.kept, 0),
         };
     });
@@ -762,7 +764,7 @@ function retiredReferences(layout, retired) {
         const matches = dir => paths.some(file => targets.includes(path.posix.join(dir, file)));
         if (matches('.')) return true;
 
-        const defaults = text.matchAll(/\b(?:working-directory|cwd)["']?\s*:\s*["']?([^\s"',}]+)/g);
+        const defaults = text.matchAll(/\b(?:working-directory|cwd)["']?\s*[:=]\s*["']?([^\s"',}]+)/g);
         const changes = text.matchAll(/\b(?:cd|chdir|pushd|set-location|push-location)\s+(?:(?:\/d|--|-(?:literal)?path)\s+)?["']?([^\s"'`;&|,)]+)/g);
         const bases = new Set(['.']);
         for (const [, dir] of [...defaults, ...changes]) {
@@ -781,8 +783,10 @@ function retiredReferences(layout, retired) {
 function automationReferences(project, layout, retired, ignored = []) {
     const gitHooks = gitHooksPath(project);
     if (layout !== TOOLS_PATH && gitHooks === path.join(project, layout, 'hooks')) return true;
-    const configs = ['AGENTS.md', '.claude/settings.json', '.claude/settings.local.json', '.cocos-agent/web-request.py',
+    const configs = ['AGENTS.md', '.cocos-agent/web-request.py',
         '.vscode/settings.json', '.pre-commit-config.yaml'].map(name => path.join(project, name));
+    addConfigFiles(configs, path.join(project, '.codex'), name => /^(?:hooks\.json|config\.toml)$/i.test(name));
+    addConfigFiles(configs, path.join(project, '.claude'), name => /^settings(?:\.local)?\.json$/i.test(name));
     addConfigFiles(configs, path.join(project, '.github/hooks'), name => name.endsWith('.json'));
     addConfigFiles(configs, path.join(project, '.github/workflows'), name => /\.ya?ml$/i.test(name));
     addConfigFiles(configs, path.join(project, '.husky'));

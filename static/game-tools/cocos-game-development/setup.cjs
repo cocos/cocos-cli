@@ -222,7 +222,9 @@ function setup(project, values) {
         }
     }
     const custom = !installedWeb && !standaloneWeb && !legacy && Boolean(authored);
-    const registerHost = host && host !== 'pink' && require('./hooks/host-install.cjs').planHost(project, host, { custom });
+    const { planHost, planCodexUpgrade } = require('./hooks/host-install.cjs');
+    const registerHost = host && host !== 'pink' && planHost(project, host, { custom });
+    const upgradeCodex = upgrade && host !== 'codex' && planCodexUpgrade(project, previous?.hosts);
     const registerPreview = custom && base.planPinkPlaytest(project, pinkDocs, upgrade, useProject, pink);
     if (pink && !custom && !standaloneWeb) base.previewHookTarget(project);
 
@@ -274,6 +276,7 @@ function setup(project, values) {
         }
         if (pink) base.progressHook(project, pinkDocs, upgrade, write);
         if (registerHost) registerHost(write);
+        if (upgradeCodex) upgradeCodex(write);
         if (workspace.data) {
             const mode = workspace.old === null ? 0o644 : fs.statSync(workspace.filename).mode & 0o777;
             write(workspace.filename, workspace.data, mode, workspace.old);

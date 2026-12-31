@@ -240,14 +240,16 @@ function pinnedCommand(client, args = []) {
         env: { ...process.env, COCOS_PREVIEW_CLIENT_SHA256: client.expected } };
 }
 
-function projectReceipt(project, timeout, engine, trigger) {
+function projectReceipt(project, timeout, engine, trigger, goal) {
     try {
         const client = approvedClient(project, engine);
         if (!client) return unverified('请核对工程已登记的试玩客户端和摘要。');
         // Only a foreground playtest can provision a new base engine. Stop,
         // receipt comparisons and custom clients never request installation.
         const prepare = trigger === 'author' && client.path === join(project, MANAGED_CLIENT);
-        const { argv, env } = pinnedCommand(client, prepare ? ['--prepare-engine'] : []);
+        const args = prepare ? ['--prepare-engine'] : [];
+        if (goal && client.path === join(project, MANAGED_CLIENT)) args.push('--goal');
+        const { argv, env } = pinnedCommand(client, args);
         const receipt = executeReceipt(project, argv, timeout, env);
         if (client.path !== join(project, MANAGED_CLIENT)) delete receipt.compiler_cache;
         if (engine && receipt.status === 'PASS' && (!receipt.engine || realpathSync.native(receipt.engine) !== engine)) {
@@ -275,12 +277,12 @@ function matchesCompilerCache(project, receipt, before, after, key = value => va
         key(change.before) === before && key(change.after) === after);
 }
 
-function play(project, timeout = 480, { trigger = 'author', engine } = {}) {
+function play(project, timeout = 480, { trigger = 'author', engine, goal = false } = {}) {
     let receipt;
     try {
         const { gameFingerprint } = require('../scripts/playtest-gate.cjs');
         const before = trigger === 'stop' ? null : gameFingerprint(project);
-        receipt = projectReceipt(project, timeout, engine, trigger);
+        receipt = projectReceipt(project, timeout, engine, trigger, goal);
         if (before) {
             const after = gameFingerprint(project);
             if (before !== after && !matchesCompilerCache(project, receipt, before, after)) {

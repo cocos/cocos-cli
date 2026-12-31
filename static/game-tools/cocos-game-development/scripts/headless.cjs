@@ -11,7 +11,7 @@ cocos tools headless verify --scene DB_URL [--node PATH] [--component TYPE_OR_PA
   --url URL           Use an explicit loopback MCP endpoint instead of project discovery
   --sdk-root SDK      CLI installation with the MCP client (default: current CLI)
   --scene DB_URL      Require the already open scene or prefab to match
-  --node PATH         Use a node addressing path, e.g. Canvas/Score
+  --node PATH         Use / for the root or a node addressing path, e.g. Canvas/Score
   --component TYPE_OR_PATH  Use a unique type or the full path returned by snapshot
   --property NAME     Read one node or component property, e.g. name, active, enabled or string
   --equals JSON       Compare without coercion, e.g. true, 3 or '"Victory"'
@@ -58,8 +58,21 @@ function requireEvidence(ok, message) {
     if (!ok) throw new CliError(message);
 }
 
-const identity = x => typeof x === 'string' && x.length > 0;
+const identity = x => typeof x === 'string' && x.trim().length > 0;
 const compact = rows => ({ count: rows.length, paths: rows.slice(0, 12).map(row => row.path) });
+
+function documentIdentity(current) {
+    // EditorProxy returns a scene or the live root node of a prefab. A scene
+    // may itself reference a prefab. Never fill gaps in its own identity from that reference.
+    if (['assetUuid', 'assetUrl', 'assetType', 'assetName'].some(key => Object.hasOwn(current, key))) {
+        requireEvidence(identity(current.assetUrl) && identity(current.assetUuid), 'Incomplete scene identity.');
+        return { url: current.assetUrl, uuid: current.assetUuid };
+    }
+    const { nodeId, prefab } = current;
+    requireEvidence(identity(nodeId) && identity(prefab?.asset?.uuid) && (!prefab.root || prefab.root.nodeId === nodeId),
+        'Incomplete prefab root identity.');
+    return { root: nodeId, uuid: prefab.asset.uuid };
+}
 
 function readProperty(target, key, isComponent) {
     // DumpConverter lifts these fields out of properties. Other component keys
@@ -100,22 +113,35 @@ async function observe({ call, list }, options) {
             name === 'scene-query-current' ? 'No confirmed open scene or prefab.' : `No valid data from ${name}.`);
         return response.data;
     }
+    function assetInfo(key) {
+        requireEvidence(tools.has('assets-query-asset-info'), 'Cannot resolve the open prefab without assets-query-asset-info.');
+        return read('assets-query-asset-info', { urlOrUUIDOrPath: key, dataKeys: ['uuid', 'url', 'type', 'imported', 'invalid'] });
+    }
     const current = await read('scene-query-current');
-    const { assetUrl, assetUuid } = current;
-    requireEvidence(identity(assetUrl) && identity(assetUuid), 'Incomplete scene identity.');
+    const opened = documentIdentity(current);
+    const assetUuid = opened.uuid;
+    const prefabInfo = opened.root ? await assetInfo(assetUuid) : undefined;
+    if (prefabInfo) {
+        requireEvidence(prefabInfo.uuid === assetUuid && (prefabInfo.type === undefined || prefabInfo.type === 'cc.Prefab')
+            && identity(prefabInfo.url) && prefabInfo.url.startsWith('db://'),
+            'Cannot resolve the open prefab in the asset database.');
+    }
+    const assetUrl = opened.url ?? prefabInfo.url;
     const evidence = { scene: { url: assetUrl, uuid: assetUuid } };
     const fail = reason => ({ status: 'FAIL', reason, ...evidence });
     if (scene && assetUrl !== scene) return fail('Different scene open.');
     if (!node && Array.isArray(current.children)) evidence.children = compact(current.children);
     if (node) {
         const info = await read('scene-query-node', { options: { path: node, includeComponents: true, includeChildren: true } });
-        requireEvidence(info.path === node && identity(info.nodeId) && Array.isArray(info.components), 'Cannot confirm the requested node.');
+        requireEvidence(info.path === node && identity(info.nodeId), 'Cannot confirm the requested node.');
+        if (opened.root && node === '/') requireEvidence(info.nodeId === opened.root, 'Different prefab root returned.');
         evidence.node = { path: node, id: info.nodeId, active: info.properties?.active };
         let target = info;
         if (!component) {
-            evidence.components = compact(info.components);
+            if (Array.isArray(info.components)) evidence.components = compact(info.components);
             if (Array.isArray(info.children)) evidence.children = compact(info.children);
         } else {
+            requireEvidence(Array.isArray(info.components), 'Component list is unavailable.');
             const matches = info.components.filter(c => component.includes('/') ? c.path === component : c.type === component);
             if (!matches.length) return fail('Component not found on this node.');
             requireEvidence(matches.length === 1, 'Multiple components of this type. Use the full path.');
@@ -137,16 +163,16 @@ async function observe({ call, list }, options) {
         }
     }
     if (asset) {
-        const data = await read('assets-query-asset-info', { urlOrUUIDOrPath: asset });
+        const data = prefabInfo && asset === assetUrl ? prefabInfo : await assetInfo(asset);
         const { url, uuid, type, imported, invalid } = data;
         requireEvidence(url === asset && identity(uuid) && typeof imported === 'boolean' && typeof invalid === 'boolean',
             'Unable to confirm asset identity or import state.');
         if (url === assetUrl) requireEvidence(uuid === assetUuid, 'Open scene and asset database disagree.');
         evidence.asset = { url, uuid, type, imported, invalid };
     }
-    if (node || asset) {
-        const last = await read('scene-query-current');
-        requireEvidence(last.assetUrl === assetUrl && last.assetUuid === assetUuid, 'Scene changed during inspection.');
+    if (node || asset || prefabInfo) {
+        const last = documentIdentity(await read('scene-query-current'));
+        requireEvidence(isDeepStrictEqual(last, opened), 'Scene or prefab changed during inspection.');
     }
     if (mode === 'verify') {
         if (asset && (!evidence.asset.imported || evidence.asset.invalid)) return fail('Asset is not valid and imported.');
