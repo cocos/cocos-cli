@@ -5,7 +5,7 @@
 import { basename, isAbsolute, join } from 'path';
 import { BundleCompressionTypes } from './bundle-utils';
 import { pluginManager } from '../manager/plugin';
-import { IBuildSceneItem, IBuildTaskItemJSON, IBuildTaskOption } from '../@types';
+import { IBuildSceneItem, IBuildTaskItemJSON, IBuildTaskOption, IBundleOptions } from '../@types';
 import { IInternalBuildSceneItem } from '../@types/options';
 import { BuildCheckResult, BundleCompressionType, IInternalBuildOptions, IInternalBundleBuildOptions } from '../@types/protected';
 import i18n from '../../base/i18n';
@@ -37,12 +37,110 @@ export const overwriteModuleConfig: Record<string, ModuleConfig> = {
     },
 };
 
+type SceneAssetLike = {
+    url?: string;
+    uuid?: string;
+    invalid?: boolean;
+    imported?: boolean;
+    meta?: { userData?: { bundleFilterConfig?: unknown[] } };
+};
+
+function asSceneAsset(asset: unknown): SceneAssetLike | null {
+    return asset && typeof asset === 'object' ? asset as SceneAssetLike : null;
+}
+
+function isSceneImportFailed(asset: SceneAssetLike | null | undefined): boolean {
+    return !!asset && (asset.invalid === true || asset.imported === false);
+}
+
+function sceneImportError(url: string): Error {
+    return new Error(i18n.t('builder.error.scene_import_failed', { url }));
+}
+
+function queryProjectScenes(): SceneAssetLike[] {
+    return (assetManager.queryAssets({ ccType: 'cc.SceneAsset', pattern: '!db://internal/default_file_content/**/*' }) || []) as SceneAssetLike[];
+}
+
+export function getSceneImportError(uuidOrUrl?: string): Error | null {
+    if (!uuidOrUrl) {
+        return null;
+    }
+    const asset = asSceneAsset(assetManager.queryAsset(uuidOrUrl));
+    if (!isSceneImportFailed(asset)) {
+        return null;
+    }
+    return sceneImportError(asset?.url || uuidOrUrl);
+}
+
+/**
+ * 配了过滤规则的 bundle 根目录。里面的场景是否参与构建要看过滤结果，
+ * 交给构建时的 BundleManager 在应用过滤之后检查。
+ */
+function queryFilteredBundleRoots(): string[] {
+    const roots: string[] = [];
+    for (const dir of (assetManager.queryAssets({ isBundle: true }) || []) as SceneAssetLike[]) {
+        const filters = dir.meta?.userData?.bundleFilterConfig;
+        if (dir.url && Array.isArray(filters) && filters.length > 0) {
+            roots.push(dir.url);
+        }
+    }
+    return roots;
+}
+
+function findBuildSceneImportError(scenes?: IBuildSceneItem[], bundleConfigs?: IBundleOptions[]): Error | null {
+    // bundleConfigs 决定哪些 bundle 输出、场景归到哪个 bundle，这里不重复推算，交给构建时的 BundleManager 检查
+    if (Array.isArray(bundleConfigs) && bundleConfigs.length) {
+        return null;
+    }
+    let filteredRoots: string[] | undefined;
+    const check = (asset: SceneAssetLike | null, fallback?: string): Error | null => {
+        if (!asset || !isSceneImportFailed(asset)) {
+            return null;
+        }
+        const url = asset.url || '';
+        filteredRoots = filteredRoots || queryFilteredBundleRoots();
+        if (filteredRoots.some((root) => url.startsWith(root + '/'))) {
+            return null;
+        }
+        return sceneImportError(url || fallback || '');
+    };
+    const targets = Array.isArray(scenes) && scenes.length ? scenes : getDefaultScenes();
+    for (const scene of targets) {
+        // Null entries are reported by checkScenes. Do not read uuid before that check.
+        if (!scene || typeof scene !== 'object') {
+            continue;
+        }
+        const id = scene.uuid || scene.url;
+        const error = id ? check(asSceneAsset(assetManager.queryAsset(id)), id) : null;
+        if (error) {
+            return error;
+        }
+    }
+    if (!Array.isArray(scenes) || !scenes.length) {
+        for (const asset of queryProjectScenes()) {
+            const error = check(asset, asset.uuid);
+            if (error) {
+                return error;
+            }
+        }
+    }
+    return null;
+}
+
+export function getBuildSceneImportError(scenes?: IBuildSceneItem[]): Error | null {
+    return findBuildSceneImportError(scenes);
+}
+
 /**
  * 校验场景数据
  * @returns 校验结果
  * @param scenes
  */
 export function checkScenes(scenes: IBuildSceneItem[]): boolean | Error {
+    return validateScenes(scenes);
+}
+
+function validateScenes(scenes: IBuildSceneItem[], bundleConfigs?: IBundleOptions[]): boolean | Error {
     if (!Array.isArray(scenes) || !scenes.length) {
         return new Error('Scenes is empty');
     }
@@ -58,7 +156,27 @@ export function checkScenes(scenes: IBuildSceneItem[]): boolean | Error {
             url: validScenes[invalidIndex].url,
         }));
     }
+    const importError = findBuildSceneImportError(validScenes, bundleConfigs);
+    if (importError) {
+        return importError;
+    }
     return true;
+}
+
+/**
+ * 启动场景是否可用：资源存在，且不在自定义 Asset Bundle 里。
+ * 导入失败另查，避免把这次构建不会用到的场景提前拦下。
+ */
+function getStartSceneEligibilityError(uuidOrUrl: string): Error | null {
+    const asset = asSceneAsset(assetManager.queryAsset(uuidOrUrl));
+    if (!asset) {
+        return new Error(`can not find asset by uuid or url ${uuidOrUrl}`);
+    }
+    const bundleDirInfos = (assetManager.queryAssets({ isBundle: true }) || []) as SceneAssetLike[];
+    if (bundleDirInfos.find((info) => (asset.url || '').startsWith((info.url || '') + '/'))) {
+        return new Error(`asset ${uuidOrUrl} is in bundle, can not be set as start scene`);
+    }
+    return null;
 }
 
 /**
@@ -66,13 +184,13 @@ export function checkScenes(scenes: IBuildSceneItem[]): boolean | Error {
   * @param uuidOrUrl 
   */
 export function checkStartScene(uuidOrUrl: string): boolean | Error {
-    const asset = assetManager.queryAsset(uuidOrUrl);
-    if (!asset) {
-        return new Error(`can not find asset by uuid or url ${uuidOrUrl}`);
+    const eligibilityError = getStartSceneEligibilityError(uuidOrUrl);
+    if (eligibilityError) {
+        return eligibilityError;
     }
-    const bundleDirInfos = assetManager.queryAssets({ isBundle: true });
-    if (bundleDirInfos.find((info) => asset.url.startsWith(info.url + '/'))) {
-        return new Error(`asset ${uuidOrUrl} is in bundle, can not be set as start scene`);
+    const importError = getSceneImportError(uuidOrUrl);
+    if (importError) {
+        return importError;
     }
 
     return true;
@@ -202,16 +320,17 @@ function checkIncludeModules(modules: string[]): boolean | string {
 // }
 
 export function getDefaultScenes(): IInternalBuildSceneItem[] {
-    const scenes = assetManager.queryAssets({ ccType: 'cc.SceneAsset', pattern: '!db://internal/default_file_content/**/*' });
+    const scenes = queryProjectScenes();
     if (!scenes) {
         return [];
     }
-    const directory = assetManager.queryAssets({ isBundle: true });
+    const directory = (assetManager.queryAssets({ isBundle: true }) || []) as SceneAssetLike[];
     return scenes.map((asset) => {
+        const url = asset.url || '';
         return {
-            url: asset.url,
-            uuid: asset.uuid,
-            bundle: directory.find((dir) => asset.url.startsWith(dir.url + '/'))?.url || '',
+            url,
+            uuid: asset.uuid || '',
+            bundle: directory.find((dir) => url.startsWith((dir.url || '') + '/'))?.url || '',
         };
     });
 }
@@ -253,7 +372,16 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
     switch (key) {
         case 'scenes':
             {
-                const error = checkScenes(value) || false;
+                const malformed = !Array.isArray(value) || value.some((scene: unknown) => !scene || typeof scene !== 'object');
+                if (!malformed) {
+                    const importError = findBuildSceneImportError(value, options?.bundleConfigs);
+                    if (importError) {
+                        // Empty arrays still pass the builder "valid" rule, so abort with a null replacement.
+                        res = createInvalidCheckResult(importError.message, null);
+                        return res;
+                    }
+                }
+                const error = validateScenes(value, options?.bundleConfigs) || false;
                 if (error instanceof Error) {
                     res = createInvalidCheckResult(error.message, getDefaultScenes());
                 }
@@ -261,9 +389,18 @@ export async function checkBuildCommonOptionsByKey(key: string, value: any, opti
             }
         case 'startScene':
             {
+                // 先判断配置的启动场景能不能用。不能用时回退到默认场景，再检查这次真正会启动的场景有没有导入失败。
+                const fallback = getDefaultStartScene();
+                const eligible = !!value && !getStartSceneEligibilityError(value);
+                const startScene = eligible ? value : fallback;
+                const importError = getSceneImportError(startScene);
+                if (importError) {
+                    res = createInvalidCheckResult(importError.message, null);
+                    return res;
+                }
                 const error = checkStartScene(value) || false;
                 if (error instanceof Error) {
-                    res = createInvalidCheckResult(error.message, getDefaultStartScene());
+                    res = createInvalidCheckResult(error.message, fallback);
                 }
                 return res;
             }
