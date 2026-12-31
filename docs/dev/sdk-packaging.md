@@ -92,12 +92,12 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 | CLI 组件 | `*-npm-components.zip` | `COCOS_CLI_REGISTRY` |
 | 引擎 | `*-npm-parts.zip` | `COCOS_ENGINE_REGISTRY` |
 
-CLI 组件 ZIP 默认包含 `npm` 在 `fat` 环境发布的全部平台插件。打包机可以通过环境变量选择发布方和环境。GitHub Actions 发布时读取同名仓库变量。
+CLI 组件 ZIP 默认包含 `npm` 在 `prod` 环境发布的全部平台插件。打包机可以通过环境变量选择发布方和环境。GitHub Actions 发布时读取同名仓库变量。
 
 | 环境变量 | 含义 |
 | --- | --- |
 | `COCOS_NPM_COMPONENTS_PARTNERS` | 发布方名称，默认 `npm`。多个名称用逗号隔开，每个登录通道只能选一个发布方 |
-| `COCOS_NPM_COMPONENTS_ENVIRONMENT` | 平台包的加密环境，默认 `fat`。一个组件 ZIP 只放一个环境的包 |
+| `COCOS_NPM_COMPONENTS_ENVIRONMENT` | 平台包的加密环境，默认 `prod`。一个组件 ZIP 只放一个环境的包 |
 | `COCOS_NPM_COMPONENTS_PLATFORM_URL` | 不重新发布、直接用已发布的平台包时的下载目录。带多个合作方时在地址里合作方名字的位置写 `{partner}` |
 
 - 每个平台插件按登录通道登记在索引的 `partners.<通道名>` 下。`npm` 发布的插件使用默认的 `cocos-cli` 通道。CLI 和入口包由各通道共用。
