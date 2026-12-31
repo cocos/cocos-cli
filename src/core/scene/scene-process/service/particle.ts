@@ -94,6 +94,13 @@ export class ParticleService extends BaseService<Pick<INodeEvents, 'node:change'
         if (isParticleSystem3D(comp)) this._previews.delete(comp);
     }
 
+    onEditorOpened() {
+        // Reload can replace the component index without removal events, or leave the old scene live.
+        for (const system of this._previews) {
+            if (!system.isValid) this._previews.delete(system);
+        }
+    }
+
     onEditorDisposed() {
         this._previews.clear();
         this._selectedUUIDs = [];

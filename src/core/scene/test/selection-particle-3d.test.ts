@@ -1,4 +1,5 @@
 import { Service, ServiceEvents } from '../scene-process/service/core';
+import { InternalServiceEvents } from '../scene-process/service/core/internal-events';
 import { serviceManager } from '../scene-process/service/service-manager';
 import { NodeEventType } from '../common';
 import '../scene-process/service/engine';
@@ -65,7 +66,7 @@ function createScene() {
         },
     };
     serviceManager.initialize('http://test');
-    return { child, playing: () => emitters.map((emitter) => emitter.isPlaying) };
+    return { child, separate, playing: () => emitters.map((emitter) => emitter.isPlaying) };
 }
 
 const previousCc = (globalThis as any).cc;
@@ -121,5 +122,36 @@ it('stops a newly enabled emitter started by the preview controls when selection
     expect(playing()).toEqual([true, true, false]);
 
     Service.Selection.clear();
+    expect(playing()).toEqual([false, false, false]);
+});
+
+it('forgets destroyed emitters on reload while keeping the replacement under selection control', () => {
+    const { separate } = createScene();
+    Service.Selection.select('D');
+    ServiceEvents.emit(InternalServiceEvents.EditorReloadClose);
+
+    // Reload drops the entire component index without individual removal events.
+    const oldValidity = jest.fn(() => false);
+    Object.defineProperty(separate.components[0], 'isValid', { get: oldValidity });
+    const { separate: replacement } = createScene();
+    const emitter = replacement.components[0];
+    ServiceEvents.emit('component:added', emitter);
+    ServiceEvents.emit(InternalServiceEvents.EditorReloadOpen);
+    expect(emitter.isPlaying).toBe(true);
+
+    oldValidity.mockClear();
+    Service.Selection.unselect('D');
+    expect(emitter.isPlaying).toBe(false);
+    expect(oldValidity).not.toHaveBeenCalled();
+});
+
+it('keeps the live preview under selection control when reload fails before swapping scenes', () => {
+    const { playing } = createScene();
+    Service.Selection.select('A');
+    ServiceEvents.emit(InternalServiceEvents.EditorReloadClose);
+    ServiceEvents.emit(InternalServiceEvents.EditorReloadOpen);
+    expect(playing()).toEqual([true, true, false]);
+
+    Service.Selection.unselect('A');
     expect(playing()).toEqual([false, false, false]);
 });

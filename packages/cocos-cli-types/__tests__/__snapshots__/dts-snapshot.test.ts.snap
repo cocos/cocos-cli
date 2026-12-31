@@ -18620,6 +18620,7 @@ declare class ParticleService extends BaseService<Pick<INodeEvents, 'node:change
     onSelectionClear(): void;
     onComponentAdded(comp: Component): void;
     onComponentRemoved(comp: Component): void;
+    onEditorOpened(): void;
     onEditorDisposed(): void;
     queryPlayInfo(uuid: string): {
         speed: any;
