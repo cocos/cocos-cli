@@ -1,4 +1,5 @@
 import { ACCESS_TOKEN_ENV, buildTokenDigest, resolveBuildToken } from '../../auth/build-token';
+import type { PlatformKeyHold } from './platform-key';
 import { OAUTH_CLIENT_ID, resolveClientId } from '../../auth/oauth';
 
 /**
@@ -31,12 +32,16 @@ export interface PlatformTokenOptions {
     env?: NodeJS.ProcessEnv;
     sessionFile?: string;
     warn?: (message: string) => void;
-    /**
-     * Given for a package with a server-managed key: the authorization this task runs with, as the digest of the
-     * token its key was asked for with (buildTokenDigest). The platform works with that token.
-     */
-    authorized?: string;
-    pinkToken?: string;
+    /** The authorization held for the lifetime of this task. */
+    key?: PlatformKeyHold;
+}
+
+// PlatformKeyHold is public SDK API. Never put a session or a token accessor on the handle.
+const pinkSessions = new WeakMap<PlatformKeyHold, string>();
+
+export function bindPinkSession(key: PlatformKeyHold, token: string): () => void {
+    pinkSessions.set(key, token);
+    return () => { pinkSessions.delete(key); };
 }
 
 interface Handed {
@@ -71,15 +76,17 @@ export function holdPlatformAccessToken(platform: string, packageOptions: Record
     if (platform !== TOKEN_PLATFORM) {
         return nothingToRelease;
     }
-    const clientId = options.pinkToken ? 'pink' : resolveClientId(env);
-    const readToken = () => options.pinkToken ? { accessToken: options.pinkToken }
+    const authorized = options.key?.signIn;
+    const pinkToken = options.key && pinkSessions.get(options.key);
+    const clientId = pinkToken ? 'pink' : resolveClientId(env);
+    const readToken = () => pinkToken ? { accessToken: pinkToken }
         : resolveBuildToken({ env, sessionFile: options.sessionFile });
     // Read the way the plugin reads it, by truthiness, so that nothing it takes as an address passes as "not set" here.
     const ownAddress = Boolean(packageOptions?.uploadBaseUrl || env[UPLOAD_ADDRESS_ENV]);
     /** Whether the build is authorized with this token. Asked only for a package with a server-managed key. */
-    const isAuthorized = (token: string) => buildTokenDigest(clientId, token) === options.authorized;
+    const isAuthorized = (token: string) => buildTokenDigest(clientId, token) === authorized;
     const changed = () => new Error(`The authorization of this build of ${platform} changed while its task was starting. Build again.`);
-    if (clientId !== OAUTH_CLIENT_ID && options.authorized === undefined) {
+    if (clientId !== OAUTH_CLIENT_ID && authorized === undefined) {
         return nothingToRelease;
     }
     const handed = handedByEnv.get(env) ?? { holders: 0, withheld: 0 };
@@ -99,7 +106,7 @@ export function holdPlatformAccessToken(platform: string, packageOptions: Record
     if (inVariable || packageOptions?.accessToken) {
         // What the plugin will take as its token: the option before the variable, as a string, trimmed.
         const given = String(packageOptions?.accessToken || env[ACCESS_TOKEN_ENV]).trim();
-        if (options.authorized !== undefined && !ownAddress && !isAuthorized(given)) {
+        if (authorized !== undefined && !ownAddress && !isAuthorized(given)) {
             const where = packageOptions?.accessToken ? 'the accessToken build option' : ACCESS_TOKEN_ENV;
             throw new Error(`This build of ${platform} is authorized with the active session (client ${clientId}), and ${where} gives ${platform} another token to work with: it would act as another account than the one the build is authorized for. Remove that token to use the session that authorized the build.`);
         }
@@ -121,7 +128,7 @@ export function holdPlatformAccessToken(platform: string, packageOptions: Record
 
     const token = readToken();
     if (token.accessToken === undefined) {
-        if (options.authorized !== undefined && handed.holders === 0) {
+        if (authorized !== undefined && handed.holders === 0) {
             throw changed();
         }
         // No sign-in to hand over. The platform reports the missing token where it needs one.
@@ -132,12 +139,12 @@ export function holdPlatformAccessToken(platform: string, packageOptions: Record
         return nothingToRelease;
     }
     if (handed.holders === 0) {
-        if (options.authorized !== undefined && !isAuthorized(token.accessToken)) {
+        if (authorized !== undefined && !isAuthorized(token.accessToken)) {
             throw changed();
         }
         env[ACCESS_TOKEN_ENV] = token.accessToken;
         handed.token = token.accessToken;
-    } else if (options.authorized !== undefined && !isAuthorized(handed.token!)) {
+    } else if (authorized !== undefined && !isAuthorized(handed.token!)) {
         // The variable holds what the running task was given. A task with a key of its own does not start beside one (platform-key.ts).
         throw new Error(`Another task of ${platform} is working with another authorization than this one. Run this task after it has ended.`);
     }

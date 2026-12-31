@@ -52,8 +52,9 @@ import * as oauth from '../../auth/oauth';
 import { PluginManager } from '../manager/plugin';
 import {
     closePlatformKeys, isPlatformKeyOpen, openPlatformKey, PlatformKeyError, readPlatformKeyIdentity, usePlatformKey,
-    type PlatformKeyIdentity,
+    type PlatformKeyHold, type PlatformKeyIdentity,
 } from '../manager/platform-key';
+import { holdPlatformAccessToken } from '../manager/platform-token';
 
 type Internals = {
     platformRegisterInfoPool: Map<string, { path: string; hooks?: string; config: { displayName?: string } }>;
@@ -142,6 +143,15 @@ describe('platform packages released with a server-managed key', () => {
         writeFileSync(join(target, 'loader', 'hooks.cjs'), `module.exports = require('./loader.cjs')('hooks');`);
         return target;
     };
+
+    function taskToken(key: PlatformKeyHold) {
+        const env = {} as NodeJS.ProcessEnv;
+        const release = holdPlatformAccessToken('openpaas', {}, { env, key, sessionFile });
+        const token = env.OPENPAAS_ACCESS_TOKEN;
+        release();
+        expect(env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+        return token;
+    }
 
     const loaderOf = (directory: string): LoaderState => shared.__loaders?.[directory] ?? { requests: [], open: false, closed: 0, configLoads: 0 };
 
@@ -450,20 +460,20 @@ describe('platform packages released with a server-managed key', () => {
                 ]);
                 expect(loaderOf(directory).requests.map(r => r.accessToken)).toEqual([OTHER_TOKEN, TOKEN]);
                 const key = await usePlatformKey(directory, 'openpaas', pink);
-                expect(key.pinkToken?.()).toBe(TOKEN);
+                expect(taskToken(key)).toBe(TOKEN);
                 key.release();
-                expect(key.pinkToken?.()).toBeUndefined();
+                expect(() => taskToken(key)).toThrow(/authorization.*changed/);
             });
 
             it('holds the session used by the loader even if PinK rotates it on every lookup', async () => {
                 mockGetSession.mockResolvedValueOnce({ accessToken: OTHER_TOKEN });
                 const key = await usePlatformKey(directory, 'openpaas', pink);
                 expect(mockGetSession).toHaveBeenCalledTimes(1);
-                expect(key.pinkToken?.()).toBe(OTHER_TOKEN);
+                expect(taskToken(key)).toBe(OTHER_TOKEN);
                 expect(JSON.stringify(key)).not.toContain(OTHER_TOKEN);
                 await key.run(async () => {
                     const nested = await usePlatformKey(directory, 'openpaas', pink);
-                    expect(nested.pinkToken?.()).toBe(OTHER_TOKEN);
+                    expect(taskToken(nested)).toBe(OTHER_TOKEN);
                     nested.release();
                 });
                 key.release();
@@ -572,6 +582,8 @@ describe('platform packages released with a server-managed key', () => {
 
         it('reads the key a package names, and refuses one that names it incompletely', () => {
             expect(readPlatformKeyIdentity({}, 'web-mobile')).toBeUndefined();
+            expect(() => readPlatformKeyIdentity({ cocosPlatformAuth: 'pink' }, 'openpaas')).toThrow('remote-key package');
+            expect(() => readPlatformKeyIdentity({ cocosPlatformAuth: 'pink', cocosPlatformKey: IDENTITY }, 'openpaas')).toThrow('invalid authentication mode');
             expect(readPlatformKeyIdentity({ cocosPlatformKey: { ...IDENTITY, extra: 1 } }, 'openpaas')).toEqual(IDENTITY);
             expect(() => readPlatformKeyIdentity({ cocosPlatformTargets: ['win32-x64'] }, 'openpaas')).toThrow('remote-key package');
             for (const broken of [null, 'dev', {}, { ...IDENTITY, platformCode: 'another' }, { ...IDENTITY, releaseId: '' }, { ...IDENTITY, environment: undefined }]) {
@@ -628,7 +640,8 @@ describe('platform packages released with a server-managed key', () => {
                 expect(mockGetSession).toHaveBeenCalledWith('pink', [], { createIfNone: true });
                 expect(read).not.toHaveBeenCalled();
                 expect(loaderOf(dir).requests).toEqual([{ accessToken: TOKEN, environment: 'dev' }]);
-                expect(key?.pinkToken?.()).toBe(TOKEN);
+                expect(key).not.toHaveProperty('pinkToken');
+                expect(taskToken(key!)).toBe(TOKEN);
             } finally {
                 key?.release();
             }
@@ -825,6 +838,22 @@ describe('platform packages released with a server-managed key', () => {
             await expect(manager.usePlatformKey('web-mobile')).resolves.toBeUndefined();
             await expect(manager.usePlatformKey('no-such-platform')).resolves.toBeUndefined();
             expect(read).not.toHaveBeenCalled();
+            expect(service).not.toHaveBeenCalled();
+        });
+
+        it('rejects a single-target loader without a remote key before loading it, leaving Web usable', async () => {
+            jest.spyOn(console, 'error').mockImplementation(() => undefined);
+            plainPlugin(builtin, 'web-mobile', 'web-mobile', 'built-in');
+            const directory = plainPlugin(extra, 'legacy', 'legacy', 'legacy');
+            mkdirSync(join(directory, 'loader'));
+            writeFileSync(join(directory, 'loader', 'loader.cjs'), 'module.exports = {};');
+            writeFileSync(join(directory, 'config.js'), 'throw new Error("legacy configuration ran");');
+            await manager.init();
+            await expect(manager.ensurePlatform('web-mobile')).resolves.toBe(true);
+            await expect(manager.ensurePlatform('legacy')).rejects.toMatchObject({
+                failure: 'unsupported', message: expect.stringContaining('remote-key package'),
+            });
+            expect(mockGetSession).not.toHaveBeenCalled();
             expect(service).not.toHaveBeenCalled();
         });
 

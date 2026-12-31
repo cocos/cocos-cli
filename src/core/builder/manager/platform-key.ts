@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'async_hooks';
+import { existsSync } from 'fs';
 import { join } from 'path';
 import { ACCESS_TOKEN_ENV, buildTokenDigest, describeMissingBuildToken, resolveBuildToken, type BuildToken } from '../../auth/build-token';
-import { isPlatformAccessTokenGiven } from './platform-token';
+import { bindPinkSession, isPlatformAccessTokenGiven } from './platform-token';
 
 /**
  * Platform packages released with a server-managed key.
@@ -76,10 +77,12 @@ const IDENTITY_FIELDS = ['releaseId', 'channelCode', 'platformCode', 'environmen
  * The key a package.json names, or undefined for a package that needs none.
  * A `cocosPlatformKey` that is not four non-empty strings is a broken package, not an unprotected one.
  */
-export function readPlatformKeyIdentity(manifest: { cocosPlatformKey?: unknown; cocosPlatformTargets?: unknown; cocosPlatformAuth?: unknown }, platform: string): PlatformKeyIdentity | undefined {
+export function readPlatformKeyIdentity(manifest: { cocosPlatformKey?: unknown; cocosPlatformTargets?: unknown; cocosPlatformAuth?: unknown }, platform: string, root?: string): PlatformKeyIdentity | undefined {
     const value = manifest.cocosPlatformKey;
     if (value === undefined) {
-        if (manifest.cocosPlatformTargets !== undefined) {
+        // A single-host protected package can omit cocosPlatformTargets.
+        if (manifest.cocosPlatformTargets !== undefined || manifest.cocosPlatformAuth !== undefined ||
+            (root && existsSync(join(root, 'loader', 'loader.cjs')))) {
             throw new PlatformKeyError(platform, 'unsupported', `Platform ${platform} requires a remote-key package. Update the platform plugin.`);
         }
         return undefined;
@@ -89,7 +92,12 @@ export function readPlatformKeyIdentity(manifest: { cocosPlatformKey?: unknown; 
         throw new PlatformKeyError(platform, 'unsupported', `The package of platform ${platform} names its key incompletely or for a different platform (cocosPlatformKey in its package.json).`);
     }
     const identity = Object.fromEntries(IDENTITY_FIELDS.map((field) => [field, record[field]])) as unknown as PlatformKeyIdentity;
-    if (manifest.cocosPlatformAuth === 'pink' && identity.channelCode === 'pink') identity.auth = 'pink';
+    if (manifest.cocosPlatformAuth !== undefined) {
+        if (manifest.cocosPlatformAuth !== 'pink' || identity.channelCode !== 'pink') {
+            throw new PlatformKeyError(platform, 'unsupported', `Platform ${platform} has an invalid authentication mode for its key. Update the platform plugin.`);
+        }
+        identity.auth = 'pink';
+    }
     return identity;
 }
 
@@ -118,8 +126,6 @@ const holding = new AsyncLocalStorage<ReadonlyMap<string, symbol>>();
 export interface PlatformKeyHold {
     /** The authorization the task runs with: the digest of its token (buildTokenDigest). */
     signIn: string;
-    /** Only available to OpenPaaS during a PinK task. Keep the token out of serialized handles. */
-    pinkToken?: () => string | undefined;
     /** Runs the task. What it starts for this package inside belongs to its authorization, and does not ask again. */
     run<T>(task: () => Promise<T>): Promise<T>;
     /** Called when the task has ended, however it ended. */
@@ -209,7 +215,7 @@ export async function usePlatformKey(root: string, platform: string, identity: P
         const held = open.get(root);
         if (held && held.signIn === signIn && !held.taken) {
             held.taken = true;
-            return hold(root, signIn, Symbol(platform), token);
+            return hold(root, signIn, Symbol(platform), platform === 'openpaas' ? token : undefined);
         }
         const authorized = await ask(root, platform, identity, token, signIn, options.load);
         // PinK can issue a different token on each session lookup. Keep the one used to initialize the loader.
@@ -217,7 +223,7 @@ export async function usePlatformKey(root: string, platform: string, identity: P
             const current = open.get(root);
             if (current && !current.taken && current.signIn === buildTokenDigest(authorized.clientId, authorized.accessToken)) {
                 current.taken = true;
-                return hold(root, current.signIn, Symbol(platform), authorized);
+                return hold(root, current.signIn, Symbol(platform), platform === 'openpaas' ? authorized : undefined);
             }
         }
     }
@@ -304,15 +310,15 @@ function hold(root: string, signIn: string, name: symbol, token?: BuildToken): P
     running.set(root, (running.get(root) ?? 0) + 1);
     holder.set(root, { name, token: token?.source === 'pink' ? token : undefined });
     let released = false;
-    return {
+    const key: PlatformKeyHold = {
         signIn,
-        ...(token?.source === 'pink' ? { pinkToken: () => released ? undefined : token.accessToken } : {}),
         run: (task) => holding.run(new Map(holding.getStore()).set(root, name), task),
         release() {
             if (released) {
                 return;
             }
             released = true;
+            forgetSession?.();
             const left = (running.get(root) ?? 1) - 1;
             if (left > 0) {
                 running.set(root, left);
@@ -325,6 +331,8 @@ function hold(root: string, signIn: string, name: symbol, token?: BuildToken): P
             wake(root);
         },
     };
+    const forgetSession = token?.source === 'pink' ? bindPinkSession(key, token.accessToken) : undefined;
+    return key;
 }
 
 /** Resolves when no task runs with the package any more. */

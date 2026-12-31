@@ -214,7 +214,7 @@ function getRegisterInfo(
         // 还没领到的只记下来，不加载配置，也不在扫目录时去领：用到这个平台时才领。
         let identity: PlatformKeyIdentity | undefined;
         try {
-            identity = readPlatformKeyIdentity(packageJSON, builder.platform);
+            identity = readPlatformKeyIdentity(packageJSON, builder.platform, root);
         } catch (error) {
             // 密钥写得不全的包：加载不了，但它在这儿。记下原因，用到这个平台时报出来，不当成没有这个包（否则同名的自带平台会悄悄顶上）
             locked.set(builder.platform, { root, broken: error });

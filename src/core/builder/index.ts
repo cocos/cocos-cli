@@ -96,7 +96,7 @@ interface PlatformHold {
 async function holdPlatform(platform: string, packageOptions: Record<string, unknown> | undefined): Promise<PlatformHold> {
     const key = await pluginManager.usePlatformKey(platform);
     try {
-        const releaseAccessToken = holdPlatformAccessToken(platform, packageOptions, { authorized: key?.signIn, pinkToken: key?.pinkToken?.() });
+        const releaseAccessToken = holdPlatformAccessToken(platform, packageOptions, { key });
         return {
             run: (task) => key ? key.run(task) : task(),
             release: () => {
