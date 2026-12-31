@@ -451,8 +451,7 @@ function matchesPlaytestEngine(result, resolved) {
 }
 
 module.exports = {
-    engineOverrideFor, matchesPlaytestEngine, playtestBinding, resolvePlaytestEngine,
-    environmentCliSdk, findCli, mergeSection, missing, projectConfigSection, projectEngineConfig, projectSceneFormat,
-    readJson, readToolProfile, realPath, resolveExecutable,
+    engineOverrideFor, inspectionEngineOverride, matchesPlaytestEngine, playtestBinding, resolvePlaytestEngine,
+    environmentCliSdk, findCli, globalEngineConfigPath, legacyEngineConfig, mergeSection, missing, projectConfigSection, projectEngineConfig, projectSceneFormat, readJson, readToolProfile, realPath, resolveExecutable,
     sameSdk, sdkComponentManagerPath, selectCliSdk, selectedEngine, selectToolPaths, splitEngineSelection, statIfPresent, toolProfile,
 };

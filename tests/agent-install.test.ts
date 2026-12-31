@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolveFreshProjectFormatMode } from '../src/core/tscene/format-registry';
 import { EDITOR_PREVIEW_TOOLS, LIVE_SCENE_AUTHORING_TOOLS, TEXT_SCENE_FILE_TOOLS } from '../src/mcp/project-mode';
 

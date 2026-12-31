@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { EngineSdkConfiguration } from '../../core/engine/selection';
+import { readProjectEngineConfig, selectEngine } from '../../../workflow/engine-selection';
 import { importPackModule } from '../../core/packs';
 import { MetadataProvider, resolveEngineIdentity, runIsolatedRuntimeExtraction, type RuntimeCompilationContext } from '../../core/metadata';
 import { buildAssetIndex } from '../../core/tscene/asset-index';
@@ -29,18 +29,10 @@ import type { DecodeDiagnostic, TextEdit } from '../../core/tscene/decode';
 import type { QuantizeReport } from '../../core/tscene/encode';
 import type { ProjectFormatMode } from '../../core/tscene/format-registry';
 import {
-    EngineSelection,
     getEnginePathOverride,
     getEngineSelection,
     GlobalPaths,
 } from '../../global';
-
-const { resolveEngineSelection } = require('../../../workflow/engine-path') as {
-    resolveEngineSelection: (
-        root: string,
-        options?: { explicitPath?: string; projectRoot?: string; projectConfig?: EngineSdkConfiguration },
-    ) => EngineSelection;
-};
 
 export {
     inspectConversionRecovery as checkProjectFormatConversionRecovery,
@@ -102,58 +94,12 @@ export interface ConvertProjectOptions {
     onProgress?: (event: ConvertProgressEvent) => void;
 }
 
-function readProjectEngineSdkConfig(projectPath: string): EngineSdkConfiguration {
-    const configPath = join(projectPath, 'settings', 'cocos.config.json');
-    if (!existsSync(configPath)) return {};
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
-    } catch {
-        return {};
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const engineSdk = (parsed as Record<string, unknown>).engineSdk;
-    if (!engineSdk || typeof engineSdk !== 'object' || Array.isArray(engineSdk)) return {};
-    const record = engineSdk as Record<string, unknown>;
-    const config: EngineSdkConfiguration = {};
-    if (Object.hasOwn(record, 'path')) config.path = record.path as string | undefined;
-    if (Object.hasOwn(record, 'version')) config.version = record.version as string | undefined;
-    return config;
-}
-
-function hasProjectEngineSdkConfig(config: EngineSdkConfiguration): boolean {
-    return Object.hasOwn(config, 'path') || Object.hasOwn(config, 'version');
-}
-
 function resolveValidatedEnginePath(resolvedProjectPath: string, explicitEnginePath?: string): string {
-    const projectConfig = readProjectEngineSdkConfig(resolvedProjectPath);
-    const engineOverride = getEnginePathOverride();
-    const activeSelection = getEngineSelection();
-
-    const trimmedExplicitEnginePath = explicitEnginePath?.trim();
-    let candidatePath: string;
-    if (trimmedExplicitEnginePath) {
-        candidatePath = resolveEngineSelection(GlobalPaths.workspace, {
-            explicitPath: trimmedExplicitEnginePath,
-        }).path;
-    } else if (engineOverride !== undefined) {
-        candidatePath = resolveEngineSelection(GlobalPaths.workspace, {
-            explicitPath: engineOverride,
-        }).path;
-    } else if (hasProjectEngineSdkConfig(projectConfig)) {
-        candidatePath = resolveEngineSelection(GlobalPaths.workspace, {
-            projectRoot: resolvedProjectPath,
-            projectConfig,
-        }).path;
-    } else if (activeSelection?.path) {
-        candidatePath = activeSelection.path;
-    } else {
-        candidatePath = resolveEngineSelection(GlobalPaths.workspace, {
-            projectRoot: resolvedProjectPath,
-            projectConfig,
-        }).path;
-    }
-
+    const explicitPath = explicitEnginePath?.trim() || getEnginePathOverride();
+    const active = getEngineSelection();
+    const candidatePath = !explicitPath && active && !readProjectEngineConfig(resolvedProjectPath).selection
+        ? active.path
+        : selectEngine({ cliRoot: GlobalPaths.workspace, projectRoot: resolvedProjectPath, explicitPath }).path;
     return resolveEngineIdentity({ enginePath: candidatePath, projectPath: resolvedProjectPath }).enginePath;
 }
 

@@ -8,7 +8,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { parseArgs } = require('node:util');
 const { STATE_FILE, learningBindings } = require('./engine-state.cjs');
-const { environmentCliSdk, projectSceneFormat, readJson, readToolProfile, realPath, resolveExecutable, statIfPresent } = require('./engine-selection.cjs');
+const { environmentCliSdk, inspectionEngineOverride, projectSceneFormat, readToolProfile, realPath, resolveExecutable, statIfPresent } = require('./engine-selection.cjs');
 const { discover, gameMetadata, selectLearningBindings } = require('./engine-sources.cjs');
 
 const ROUTES = {

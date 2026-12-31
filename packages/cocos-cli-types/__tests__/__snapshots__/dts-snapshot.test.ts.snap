@@ -14387,6 +14387,7 @@ export declare class Project_2 implements IProject {
     getInfo(): ProjectInfo;
     getInfo(key: string): any;
     updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean>;
+    private saveInfo;
     open(projectPath: string): Promise<boolean>;
     close(): Promise<boolean>;
     private static generateProjectInfo;
@@ -15092,6 +15093,7 @@ export declare class Project implements IProject {
     getInfo(): ProjectInfo;
     getInfo(key: string): any;
     updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean>;
+    private saveInfo;
     open(projectPath: string): Promise<boolean>;
     close(): Promise<boolean>;
     private static generateProjectInfo;

@@ -188,6 +188,17 @@ describe('Project', () => {
             expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(project.getInfo());
         });
 
+        test('preserves concurrent PinK selection changes when saving direct edits', async () => {
+            const selection = { type: 'official', version: '4.0.0' };
+            writeFileSync(file, JSON.stringify({ ...mockProjectInfo, engineSdk: { selection } }));
+            project.getInfo().creator.version = 'edited';
+            project.getInfo().engineSdk = { fallbackCli: { version: '0.2.0' } };
+            expect(await project.close()).toBe(true);
+            const saved = JSON.parse(readFileSync(file, 'utf8'));
+            expect(saved.creator.version).toBe('edited');
+            expect(saved.engineSdk).toEqual({ selection, fallbackCli: { version: '0.2.0' } });
+        });
+
         test('updates the engineSdk selection as a nested project binding', async () => {
             const engine = { type: 'official', version: '4.0.0' };
             expect(await project.updateInfo('engineSdk.selection', engine)).toBe(true);

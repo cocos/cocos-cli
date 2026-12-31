@@ -1,6 +1,6 @@
 import { gt } from 'semver';
 import { realpathSync } from 'node:fs';
-import path, { join, relative } from 'path';
+import path, { join } from 'path';
 import fse from 'fs-extra';
 import { newConsole } from '../../base/console';
 import * as utils from './utils';

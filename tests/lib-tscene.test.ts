@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { assetDBManager, assetManager } from '../src/core/assets';
 import { assertProjectFormatAllowsPath, resolveFreshProjectFormatMode } from '../src/core/tscene/format-registry';
 import { DiagnosticCode } from '../src/core/tscene/codes';
@@ -69,6 +69,7 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
     const tempDirs: string[] = [];
 
     afterEach(() => {
+        jest.restoreAllMocks();
         while (tempDirs.length > 0) {
             const dir = tempDirs.pop()!;
             TScene.clearProjectFormatModeCache(dir);
@@ -180,15 +181,23 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
         expect(singleRes.message).toBeTruthy();
     });
 
-    it('honors settings/cocos.config.json engineSdk.path when getEngineSelection() is undefined', () => {
+    it('resolves package.json engineSdk.selection against registered custom engines before conversion', () => {
         expect(getEngineSelection()).toBeUndefined();
-
-        // Invalid engineSdk.path must fail fast instead of falling back to CLI default packages/engine
-        const badConfigProject = createTempProject({
-            engineSdk: { path: './missing-project-engine' },
-        });
-        tempDirs.push(badConfigProject);
-        writeJsonSceneAndPrefab(badConfigProject);
+        const store = createTempProject();
+        tempDirs.push(store);
+        jest.replaceProperty(process, 'env', { ...process.env, COCOS_ENGINE_STORE: store });
+        writeFileSync(join(store, 'config.json'), JSON.stringify({ engineSdk: { customEngines: [ENGINE_PATH] } }));
+        const { version } = JSON.parse(readFileSync(join(ENGINE_PATH, 'package.json'), 'utf8'));
+        const createBoundProject = (dirName: string) => {
+            const project = createTempProject();
+            tempDirs.push(project);
+            writeFileSync(join(project, 'package.json'), JSON.stringify({
+                engineSdk: { selection: { type: 'custom', dirName, version } },
+            }));
+            writeJsonSceneAndPrefab(project);
+            return project;
+        };
+        const badConfigProject = createBoundProject('missing-project-engine');
 
         const failed = TScene.convertProject(badConfigProject);
         expect(failed.status).toBe('error');
@@ -196,17 +205,7 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
         expect(existsSync(join(badConfigProject, 'assets/Main.scene'))).toBe(true);
         expect(existsSync(join(badConfigProject, 'assets/Main.tscene'))).toBe(false);
 
-        // Valid relative engineSdk.path resolves relative to projectPath and converts cleanly
-        const goodConfigProject = createTempProject();
-        tempDirs.push(goodConfigProject);
-        const relEnginePath = relative(goodConfigProject, ENGINE_PATH);
-        mkdirSync(join(goodConfigProject, 'settings'), { recursive: true });
-        writeFileSync(
-            join(goodConfigProject, 'settings/cocos.config.json'),
-            `${JSON.stringify({ engineSdk: { path: relEnginePath } }, null, 2)}\n`,
-            'utf8',
-        );
-        writeJsonSceneAndPrefab(goodConfigProject);
+        const goodConfigProject = createBoundProject('engine');
 
         const ok = TScene.convertProject(goodConfigProject);
         expect(ok.status).toBe('ok');
@@ -225,7 +224,12 @@ describe('TScene SDK facade (src/lib/tscene)', () => {
 
         const bareEngine = mkdtempSync(join(tmpdir(), 'cocos-lib-tscene-engine-'));
         tempDirs.push(bareEngine);
-        writeFileSync(join(bareEngine, 'package.json'), JSON.stringify({ version: '9.9.9' }));
+        writeFileSync(join(bareEngine, 'package.json'), JSON.stringify({ version: '4.0.0' }));
+        const { requiredFiles } = JSON.parse(readFileSync(join(__dirname, '../engine-compatibility.json'), 'utf8'));
+        for (const file of requiredFiles.source) {
+            mkdirSync(dirname(join(bareEngine, file)), { recursive: true });
+            writeFileSync(join(bareEngine, file), '{}');
+        }
         mkdirSync(join(bareEngine, 'bin/.cache/dev-cli'), { recursive: true });
         writeFileSync(join(bareEngine, 'bin/.cache/dev-cli/node-build.json'), JSON.stringify({ artifacts: `lib-${Date.now()}-${Math.random()}` }));
         const notReady = TScene.convertProject(projectPath, { dryRun: true, enginePath: bareEngine });
