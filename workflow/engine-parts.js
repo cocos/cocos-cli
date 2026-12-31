@@ -139,7 +139,17 @@ function readLocalConfig(root) {
 
 /** Where downloaded engines live. */
 function engineStoreRoot(env = process.env) {
-    return path.resolve(env.COCOS_ENGINE_STORE || path.join(os.homedir(), '.cocos', 'engines'));
+    if (env.COCOS_ENGINE_STORE) return path.resolve(env.COCOS_ENGINE_STORE);
+    switch (os.platform()) {
+        case 'darwin':
+            return path.join(os.homedir(), 'Library', 'Application Support', 'engines');
+        case 'win32': {
+            const roaming = env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+            return path.resolve(roaming, 'cocos-default', 'engines');
+        }
+        default:
+            return path.join(os.homedir(), '.cocos', 'engines');
+    }
 }
 
 const isUrl = value => /^[a-z][a-z0-9+.-]*:\/\//i.test(value);

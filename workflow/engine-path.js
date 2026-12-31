@@ -1,5 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { engineStoreRoot, findManagedEngine, readLocalConfig, readManagedEngine, withDirectoryLockSync } = require('./engine-parts');
 
@@ -32,7 +33,8 @@ function resolveEnginePath(root, explicitPath) {
 }
 
 // PinK and the CLI can read and update these files without starting a project or loading engine code.
-const globalEngineConfigPath = () => path.join(engineStoreRoot(), 'config.json');
+// Machine settings stay in ~/.cocos even when the OS has a separate install directory.
+const globalEngineConfigPath = () => path.resolve(process.env.COCOS_ENGINE_STORE || path.join(os.homedir(), '.cocos', 'engines'), 'config.json');
 
 function readObject(file, optional = false) {
     let value;

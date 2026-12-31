@@ -267,7 +267,7 @@ npm run test:engine-parts
 
 使用下载源：设置环境变量 `COCOS_ENGINE_REGISTRY`，或在 CLI 根目录的 `config.local.json` 里写 `engineRegistry`，值是 http(s) 地址或本机目录。两处都没写时，按组件下载的 CLI 用入口包 `cli-entry.json` 里带的引擎下载源。给一个已经装好的引擎补分包时顺序是：环境变量和 `config.local.json` → 装这个引擎时记在 `engine.json` 里的地址 → 入口包带的地址。从镜像装的引擎，之后不设环境变量也接着从那个镜像补。
 
-- 项目或全局指定官方引擎时，按精确版本安装到 `<officialLocation>/engines/<version>`，默认在 `~/.cocos/engines/<version>`。自定义引擎按 `dirName` 和版本从本机 `engineSdk.customEngines` 列表匹配，缺失或冲突时报错。安装目录和全局默认版本见[环境配置](environment-setup.md)。
+- 项目或全局指定官方引擎时，按精确版本安装到 `<officialLocation>/engines/<version>`。未设置 `officialLocation` 时使用[系统默认安装目录](environment-setup.md)。自定义引擎按 `dirName` 和版本从本机 `engineSdk.customEngines` 列表匹配，缺失或冲突时报错。
 - 未指定版本、没有本机路径和内置引擎时，使用已装且兼容的最新分包引擎。没有可用版本时安装下载源的默认版本。
 - 显式指定的目录（`--engine-path` 或 CLI 根目录 `config.local.json` 的 `enginePath`）不存在或为空时，引擎装在该目录里。
 - 只有这样装出来的引擎目录会被补装分包。源码目录和整份 Engine SDK 当作完整引擎使用，CLI 不向里面下载，也不检查分包。

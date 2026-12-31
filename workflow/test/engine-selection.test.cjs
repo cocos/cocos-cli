@@ -622,6 +622,49 @@ test('legacy relocation keeps the old pin until package.json contains a valid re
     assert.deepEqual(migrated.engine, { keep: true });
 });
 
+for (const [platform, relativeStore] of [
+    ['darwin', 'Library/Application Support/engines'],
+    ['win32', 'redirected-roaming/cocos-default/engines'],
+    ['linux', '.cocos/engines'],
+]) {
+    test(platform + ' official installs use the platform store without relocating global settings', t => {
+        const home = fs.realpathSync(fixture(t));
+        const api = require('cocos-cli/engine-selection');
+        const { engineStoreRoot } = require('../engine-parts');
+        t.mock.method(os, 'platform', () => platform);
+        t.mock.method(os, 'homedir', () => home);
+        const originalAppData = process.env.APPDATA;
+        t.after(() => {
+            if (originalAppData === undefined) delete process.env.APPDATA;
+            else process.env.APPDATA = originalAppData;
+        });
+        process.env.APPDATA = path.join(home, 'redirected-roaming');
+        delete process.env.COCOS_ENGINE_STORE;
+        const store = path.join(home, relativeStore);
+        const config = path.join(home, '.cocos/engines/config.json');
+        assert.equal(engineStoreRoot(), store);
+        assert.equal(api.globalEngineConfigPath(), config);
+        assert.equal(api.locateEngine({ cliRoot: home }).store, store);
+        api.writeGlobalEngineConfig({ selection: { type: 'official', version: '4.0.0' } });
+        assert.equal(api.locateEngine().path, path.join(store, '4.0.0'));
+        assert.equal(fs.existsSync(path.join(store, '4.0.0')), false);
+        const installed = engine(store, '4.0.0');
+        assert.equal(api.selectEngine().path, installed);
+        assert.equal(resolveRuntimeEnginePath(home), installed);
+        assert.equal(JSON.parse(fs.readFileSync(config)).engineSdk.officialLocation, undefined);
+
+        const customRoot = path.join(home, 'other');
+        api.writeGlobalEngineConfig({ officialLocation: customRoot });
+        assert.equal(api.locateEngine().path, path.join(customRoot, 'engines/4.0.0'));
+        api.writeGlobalEngineConfig({ officialLocation: null });
+        assert.equal(api.locateEngine().path, path.join(store, '4.0.0'));
+        if (platform === 'win32') {
+            delete process.env.APPDATA;
+            assert.equal(engineStoreRoot(), path.join(home, 'AppData/Roaming/cocos-default/engines'));
+        }
+    });
+}
+
 test('default global file is independent of redirected installations and preserves unrelated data', t => {
     const home = fixture(t);
     const env = { ...process.env, HOME: home, USERPROFILE: home };

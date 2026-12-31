@@ -63,7 +63,15 @@ CLI 和 PinK 共用 `cocos-cli/engine-selection`。按以下顺序选择，命�
 
 CLI 和 PinK 按路径末级目录名和引擎 `package.json.version` 匹配自定义引擎。换机时只需在新设备上登记同名同版本的目录。未登记时报告 `ENGINE_NOT_REGISTERED`，同名同版本对应多条路径时报告 `ENGINE_SELECTION_AMBIGUOUS`。移除重复记录或更改目录名后重新添加即可。
 
-官方引擎安装在 `<officialLocation>/engines/<version>`，默认在 `~/.cocos/engines/<version>`。`COCOS_ENGINE_STORE` 可替换默认目录及其中的 `config.json`。Windows 路径请包含盘符或使用 UNC 共享路径。自定义目录不能与官方安装目录重合，不能包含官方安装器的 `.engine-parts/engine.json`。CLI 不会向自定义目录补装官方分包。
+设置 `engineSdk.officialLocation` 后，官方引擎安装在 `<officialLocation>/engines/<version>`。未设置时，CLI 和 PinK 在下列目录中按版本号创建或查找子目录。
+
+| 系统 | 默认官方引擎目录 |
+| --- | --- |
+| macOS | `~/Library/Application Support/engines` |
+| Windows | `%APPDATA%\cocos-default\engines` |
+| Linux 等其他系统 | `~/.cocos/engines` |
+
+全局配置文件仍位于 `~/.cocos/engines/config.json`。`COCOS_ENGINE_STORE` 可覆盖默认引擎目录，并将配置文件位置改为 `<COCOS_ENGINE_STORE>/config.json`。Windows 路径请包含盘符或使用 UNC 共享路径。自定义目录不能与官方安装目录重合，不能包含官方安装器的 `.engine-parts/engine.json`。CLI 不会向自定义目录补装官方分包。
 
 ### PinK 独立调用
 
