@@ -88,7 +88,7 @@ if (target) {
 }
 ```
 
-`resolveConfiguredEngine({ projectRoot })` 优先读取项目 `package.json` 的 `engineSdk.selection`，项目未指定时使用全局配置。省略 `projectRoot` 时只查询全局配置。也可调用 `createEngineSelector({ projectRoot }).resolveConfiguredEngine()`。
+`resolveConfiguredEngine({ projectRoot })` 优先读取项目 `package.json` 的 `engineSdk.selection`，项目未指定时使用全局配置。省略 `projectRoot` 时只查询全局配置。传入空字符串、纯空白字符串或 `null` 会触发 `ENGINE_CONFIG_INVALID`。在项目中启用自定义引擎时，传入这些值也会被拒绝，避免误改全局默认引擎。也可调用 `createEngineSelector({ projectRoot }).resolveConfiguredEngine()`。
 
 | 配置情况 | 结果 |
 | --- | --- |

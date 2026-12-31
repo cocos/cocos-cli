@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
     absoluteDirectory, sameInstallation, isDefaultOfficialPath, customPaths, uniqueCustomPaths, customCandidates, sdkDirectory, setSelection, readEngineIdentity, readEngineInstallation, updateMachine,
-    locateEngine: locate, resolveConfiguredEngine, globalEngineConfigPath, officialStore, readProjectEngineConfig, writeProjectEngineConfig,
+    locateEngine: locate, resolveConfiguredEngine, globalEngineConfigPath, officialStore, resolveProjectRoot, readProjectEngineConfig, writeProjectEngineConfig,
     readGlobalEngineConfig, writeGlobalEngineConfig,
 } = require('./engine-path');
 const { engineStoreRoot, readManagedEngine } = require('./engine-parts');
@@ -70,7 +70,7 @@ function inspectCustomEngine(directory, options) {
 
 function inspectRegistration(settings, directory, { projectRoot, cliRoot, version }) {
     // A project pin leaves the global official binding in place. Global activation replaces it.
-    if (projectRoot && isDefaultOfficialPath(directory, settings)) {
+    if (projectRoot !== undefined && isDefaultOfficialPath(directory, settings)) {
         return {
             path: directory, status: 'incompatible', code: 'ENGINE_TYPE_MISMATCH',
             reason: 'Cannot use the global official installation as a custom project engine: ' + directory,
@@ -87,7 +87,7 @@ function selectedPath(settings, active, options) {
 
 function listCustomEngines({ projectRoot, cliRoot } = {}) {
     const settings = readGlobalEngineConfig();
-    const project = projectRoot && readProjectEngineConfig(projectRoot).selection;
+    const project = projectRoot === undefined ? undefined : readProjectEngineConfig(projectRoot).selection;
     const active = project || settings.selection;
     const current = selectedPath(settings, active, { exact: !!project });
     const entries = customPaths(settings).map(directory => {
@@ -125,13 +125,14 @@ function addCustomEngine(directory, options) {
 function activateCustomEngine(directory, { projectRoot, cliRoot, version } = {}) {
     const settings = readGlobalEngineConfig();
     const target = registeredPath(settings, directory);
-    const active = (projectRoot && readProjectEngineConfig(projectRoot).selection) || settings.selection;
+    const project = projectRoot === undefined ? undefined : readProjectEngineConfig(projectRoot).selection;
+    const active = project || settings.selection;
     // An explicit panel choice can replace a stale pin. Otherwise guard against unnoticed version changes.
     const expected = version ?? (selectedPath(settings, active) === target ? active.version : undefined);
     const result = inspectRegistration(settings, target, { projectRoot, cliRoot, version: expected });
     if (result.status !== 'ready') throw Object.assign(new Error(result.reason), result);
     const selection = { type: 'custom', dirName: path.basename(target), version: result.version };
-    if (projectRoot) {
+    if (projectRoot !== undefined) {
         sdkDirectory(settings, selection);
         writeProjectEngineConfig(projectRoot, { selection });
     } else {
@@ -173,7 +174,7 @@ async function removeCustomEngine(directory, { trashItem } = {}) {
 // Only bind immutable paths. Re-read settings and installation state on every call.
 function createEngineSelector({ cliRoot = defaultCliRoot, projectRoot } = {}) {
     const root = path.resolve(cliRoot);
-    const context = { cliRoot: root, projectRoot: projectRoot === undefined ? undefined : path.resolve(projectRoot) };
+    const context = { cliRoot: root, projectRoot: projectRoot === undefined ? undefined : resolveProjectRoot(projectRoot) };
     return {
         getDefaultEngineInstallPath, getEngineInstallPath,
         resolveConfiguredEngine: () => resolveConfiguredEngine(context),

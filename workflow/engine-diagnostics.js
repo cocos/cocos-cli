@@ -54,10 +54,10 @@ function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
         engine: null, enginePending: false, compatibility: null, runtimeInterfaces: 'not-tested',
         parts: null, partsError: null, lastInitialization: null, warnings: [], errors: [],
     };
+    const request = { explicitPath, projectRoot };
     try {
         const policy = readPolicy(root);
         report.compatibility = { supported: describePolicy(policy), profile: 'web', passed: false };
-        const request = { explicitPath, projectRoot: report.project };
         report.enginePending = defaultEnginePending(root, request);
         const selection = resolveEngineSelection(root, request);
         report.engine = engineIdentity(selection);
@@ -75,7 +75,7 @@ function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
     } catch (error) {
         report.errors.push(error.message);
         try {
-            const target = !report.engine && locateEngine(root, { explicitPath, projectRoot: report.project });
+            const target = !report.engine && locateEngine(root, request);
             const registry = target && target.type !== 'custom' && !fs.existsSync(path.join(target.path, 'package.json')) && resolveRegistry(root, defaultRegistry);
             if (registry) report.warnings.push(`No engine is installed yet. It is downloaded from ${registry} when a project is first opened.`);
         } catch { /* the registry setting is reported where it is used */ }

@@ -25,6 +25,11 @@ describe('selecting the engine of a project without opening the project', () => 
     beforeAll(() => { base = mkdtempSync(join(tmpdir(), 'select-project-engine-')); workspace = join(base, 'cli'); mkdirSync(workspace); });
     afterAll(() => rmSync(base, { recursive: true, force: true }));
 
+    it('rejects an empty path before opening the current directory as a project', async () => {
+        await expect(selectProjectEngine('')).rejects.toMatchObject({ code: 'ENGINE_CONFIG_INVALID' });
+        expect(mockInitialize).not.toHaveBeenCalled();
+    });
+
     it('reads the engine from package.json and leaves its files alone', async () => {
         const engine = join(base, 'engine');
         mkdirSync(engine);

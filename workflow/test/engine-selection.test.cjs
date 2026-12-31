@@ -126,6 +126,27 @@ test('standalone directory validation returns stable reasons without touching pr
     assert.equal(fs.existsSync(process.env.COCOS_ENGINE_STORE), false);
 });
 
+test('an empty project path cannot turn a project activation into a global change', t => {
+    const api = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const custom = engine(root, 'team');
+    api.addCustomEngine(custom);
+    api.writeGlobalEngineConfig({ selection: { type: 'official', version: '4.0.0' } });
+    const file = api.globalEngineConfigPath();
+    const before = fs.readFileSync(file);
+    for (const projectRoot of ['', '   ', null]) {
+        const options = { projectRoot };
+        const error = { code: 'ENGINE_CONFIG_INVALID', message: /projectRoot/ };
+        assert.throws(() => api.activateCustomEngine(custom, options), error);
+        assert.deepEqual(fs.readFileSync(file), before);
+        assert.throws(() => api.createEngineSelector(options), error);
+        assert.throws(() => api.resolveConfiguredEngine(options), error);
+        assert.throws(() => api.locateEngine(options), error);
+        assert.throws(() => api.listCustomEngines(options), error);
+    }
+    assert.equal(api.resolveConfiguredEngine().source, 'global');
+});
+
 test('independent PinK selectors bind different projects and CLI policies and re-read the files', t => {
     const api = require('cocos-cli/engine-selection');
     const root = fixture(t);

@@ -31,6 +31,14 @@ function fixture(t) {
     write(project, 'settings/cocos.config.json', { version: '1.0.0', untouched: 123 });
     return { root, engine: fs.realpathSync(engine), project };
 }
+test('diagnostics distinguish an empty project path from an omitted project', t => {
+    const { root, engine } = fixture(t);
+    const report = diagnose(root, { projectRoot: '' });
+    assert.equal(report.engine, null);
+    assert.match(report.errors[0], /projectRoot/);
+    assert.equal(diagnose(root).engine.path, engine);
+});
+
 test('diagnostics report exact identity and are read-only', t => {
     const { root, engine, project } = fixture(t);
     const file = path.join(project, 'settings/cocos.config.json');

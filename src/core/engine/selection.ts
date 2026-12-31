@@ -2,6 +2,7 @@ import { resolve, relative } from 'path';
 import { activateEngine, getEnginePathOverride, GlobalPaths } from '../../global';
 
 import { selectEngine } from '../../../workflow/engine-selection';
+const { resolveProjectRoot } = require('../../../workflow/engine-path') as { resolveProjectRoot(directory: string): string };
 const { describePolicy, readPolicy } = require('../../../workflow/engine-compatibility');
 const warned = new Set<string>();
 
@@ -28,7 +29,7 @@ export interface SelectProjectEngineOptions {
 
 /** Prepare the project's settings and select the process engine before loading it. */
 export async function selectProjectEngine(projectPath?: string, enginePath?: string, options: SelectProjectEngineOptions = {}) {
-    const projectRoot = projectPath === undefined ? undefined : resolve(projectPath);
+    const projectRoot = projectPath === undefined ? undefined : resolveProjectRoot(projectPath);
     if (projectRoot && !options.readOnly) {
         const { configurationManager } = await import('../configuration');
         await configurationManager.initialize(projectRoot);

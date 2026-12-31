@@ -73,7 +73,16 @@ function validateEngineSdk(sdk, file) {
     return sdk;
 }
 
-function projectFile(projectRoot) {
+// Never let path.resolve('') turn a missing project path into the caller's working directory.
+function resolveProjectRoot(directory) {
+    if (typeof directory !== 'string' || !directory.trim()) {
+        throw Object.assign(new Error('projectRoot must be a non-empty directory path'), { code: 'ENGINE_CONFIG_INVALID' });
+    }
+    return path.resolve(directory);
+}
+
+function projectFile(directory) {
+    const projectRoot = resolveProjectRoot(directory);
     if (!fs.statSync(projectRoot, { throwIfNoEntry: false })?.isDirectory()) {
         throw new Error(`Not a project directory: ${projectRoot}`);
     }
@@ -336,9 +345,9 @@ function locateConfiguredEngine(root, { explicitPath, projectRoot, projectConfig
     }
     // Older game tools pass a settings snapshot, sometimes with a type field.
     // A project on disk always takes its binding from package.json.
-    const project = projectRoot ? readProjectEngineConfig(projectRoot).selection
+    const project = projectRoot !== undefined ? readProjectEngineConfig(projectRoot).selection
         : projectConfig === undefined ? undefined : validateEngineSdk(projectConfig, 'project configuration');
-    if (projectRoot && !project) checkLegacyEngineSettings(projectRoot);
+    if (projectRoot !== undefined && !project) checkLegacyEngineSettings(projectRoot);
     const machine = readGlobalEngineConfig();
     const target = configuredTarget(project, machine);
     if (target) return { ...target, configured: true };
@@ -417,5 +426,5 @@ function readEngineInstallation({ path: located, source, type, version: expected
 module.exports = {
     assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveRuntimeEnginePath, resolveEngineSelection, locateEngine, resolveConfiguredEngine,
     absoluteDirectory, sameInstallation, customPaths, uniqueCustomPaths, customCandidates, sdkDirectory, setSelection, readEngineIdentity, readEngineInstallation, updateMachine, isCustomPath, isDefaultOfficialPath,
-    globalEngineConfigPath, officialStore, updateProjectPackage, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
+    globalEngineConfigPath, officialStore, resolveProjectRoot, updateProjectPackage, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
 };
