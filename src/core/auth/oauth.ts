@@ -18,12 +18,15 @@ type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions)
  * an authorization request without a challenge and of a token request whose verifier is missing or wrong.
  *
  * The SUD login page is https://auth.sud.tech, or the same host with an environment label in front.
- * Those pages are not the OAuth endpoints: authorization is under /api/open/oauth2/authorize.
+ * The browser opens its OAuth page, /oauth/authorize, which signs the user in when needed and keeps the request.
+ * /api/open/oauth2/authorize is the interface behind that page, not a page: without a session it redirects to
+ * the login page of another product, which asks for a `channel` and reports a missing URL parameter.
  * A labelled login host exchanges the token on the matching CLI host. COCOS_AUTH_URL may name the
- * login page or that OAuth prefix. COCOS_TOKEN_URL overrides the token host.
+ * login page, its /oauth prefix or the interface prefix. COCOS_TOKEN_URL overrides the token host.
  *
- * A service that publishes its metadata (RFC 8414) is taken at its word instead of the paths below: its
- * endpoints and its issuer, which the callback is then checked against (RFC 9207).
+ * A SUD login host always opens its OAuth page, whatever its metadata (RFC 8414) advertises. The token
+ * endpoint is COCOS_TOKEN_URL when set, then the published one, then the one derived from the login host.
+ * Metadata also names the issuer the callback is checked against (RFC 9207).
  */
 export const OAUTH_CLIENT_ID = 'cocos-cli';
 
@@ -31,9 +34,7 @@ export const OAUTH_CLIENT_ID = 'cocos-cli';
  * The client this program runs as. COCOS_OAUTH_CLIENT_ID names another registered client, which is how a
  * partner's platform runs this program under its own identity; without it the client is the one above.
  *
- * Only the client above signs in here (startLogin). Another client takes the token its platform provides
- * (build-token.ts), so a sign-in made as that client would be read by nothing, and it would replace the one
- * stored for the client above.
+ * The PinK SDK uses the extension host. All CLI clients have separate OAuth sessions.
  */
 export function resolveClientId(env: NodeJS.ProcessEnv = process.env): string {
     const value = env.COCOS_OAUTH_CLIENT_ID?.trim();
@@ -60,8 +61,11 @@ export const OAUTH_ENDPOINTS = {
     auth: 'https://auth.sud.tech',
 };
 
-/** The SUD OAuth endpoints sit under this prefix of the login-page host. */
-const SUD_OAUTH_PREFIX = '/api/open/oauth2';
+/** The page the browser opens sits under this prefix of the login-page host. */
+const SUD_OAUTH_PAGE_PREFIX = '/oauth';
+
+/** The OAuth interfaces, the token endpoint among them, sit under this prefix. Never opened in a browser. */
+const SUD_OAUTH_API_PREFIX = '/api/open/oauth2';
 
 /** Production login host. A labelled deployment puts its environment name in front of this host. */
 const SUD_LOGIN_HOST = 'auth.sud.tech';
@@ -86,7 +90,7 @@ function sudLoginLabel(hostname: string): string | undefined {
 }
 
 /**
- * The OAuth bases of a SUD login-page address, or of that address already written with the OAuth prefix.
+ * The OAuth bases of a SUD login-page address, or of that address already written with one of the OAuth prefixes.
  * Any other path is left as the caller wrote it.
  */
 export function sudOauthBases(issuer: string): { authorizationBase: string; tokenBase: string } | undefined {
@@ -104,21 +108,20 @@ export function sudOauthBases(issuer: string): { authorizationBase: string; toke
         return undefined;
     }
     const path = trimSlash(url.pathname);
-    if (path && path !== SUD_OAUTH_PREFIX) {
+    if (path && path !== SUD_OAUTH_PAGE_PREFIX && path !== SUD_OAUTH_API_PREFIX) {
         return undefined;
     }
-    const authorizationBase = `${url.origin}${SUD_OAUTH_PREFIX}`;
     return {
-        authorizationBase,
+        authorizationBase: `${url.origin}${SUD_OAUTH_PAGE_PREFIX}`,
         tokenBase: label
-            ? `https://${label}-${SUD_CLI_HOST_SUFFIX}${SUD_OAUTH_PREFIX}`
-            : authorizationBase,
+            ? `https://${label}-${SUD_CLI_HOST_SUFFIX}${SUD_OAUTH_API_PREFIX}`
+            : `${url.origin}${SUD_OAUTH_API_PREFIX}`,
     };
 }
 
 /**
  * The issuer of a SUD login deployment is the login-page origin.
- * `/api/open/oauth2` is only where the endpoints sit, so both documented spellings name the same issuer.
+ * `/oauth` and `/api/open/oauth2` are only where the endpoints sit, so every documented spelling names the same issuer.
  * Any other address stays the issuer as configured.
  */
 export function sudDeploymentIssuer(configured: string): string {
@@ -161,8 +164,13 @@ export interface AuthEndpoints {
 }
 
 /**
- * The endpoints of the service the environment names: from its metadata when it publishes one, otherwise
- * the configured paths. COCOS_TOKEN_URL, when set, decides the token endpoint either way.
+ * The endpoints of the service the environment names.
+ *
+ * Authorization, highest first: the OAuth page of a SUD login host, the metadata, the generic `/authorize`.
+ * Token, highest first: COCOS_TOKEN_URL, the metadata, the host derived from a SUD login host, the generic `/token`.
+ *
+ * The derived token host is a guess from the login host's name, so what the service publishes wins over it.
+ * When there is metadata, its issuer is the one the callback is checked against.
  */
 export async function resolveEndpoints(
     env: NodeJS.ProcessEnv = process.env,
@@ -173,24 +181,30 @@ export async function resolveEndpoints(
     const configured = resolveIssuer(env);
     const issuer = sudDeploymentIssuer(configured);
     const tokenBase = resolveTokenUrl(env);
-    const tokenEndpoint = `${tokenBase}${OAUTH_PATHS.token}`;
+    const configuredTokenEndpoint = `${tokenBase}${OAUTH_PATHS.token}`;
     const metadata = await discoverMetadata(issuer, fetchImpl, timeoutMs);
+    const sud = sudOauthBases(configured);
+    // A configured SUD login host already names the browser page. Metadata must not send the
+    // browser to the interface behind that page.
+    const authorizationEndpoint = sud
+        ? `${sud.authorizationBase}${OAUTH_PATHS.authorize}`
+        : (metadata?.authorizationEndpoint ?? `${trimSlash(issuer)}${OAUTH_PATHS.authorize}`);
+    let tokenEndpoint = configuredTokenEndpoint;
+    if (!env.COCOS_TOKEN_URL?.trim()) {
+        if (metadata) {
+            tokenEndpoint = metadata.tokenEndpoint;
+        } else if (sud) {
+            tokenEndpoint = `${sud.tokenBase}${OAUTH_PATHS.token}`;
+        }
+    }
     if (!metadata) {
         // No metadata, or none that could be read this time. The service is still the one configured,
         // so a callback that names another issuer is refused; one that names none is how such a service answers.
-        const sud = sudOauthBases(configured);
-        const authorizationEndpoint = sud
-            ? `${sud.authorizationBase}${OAUTH_PATHS.authorize}`
-            : `${trimSlash(issuer)}${OAUTH_PATHS.authorize}`;
-        // COCOS_TOKEN_URL is the user's word. Without it a SUD login host uses the documented token host.
-        const resolvedToken = (env.COCOS_TOKEN_URL?.trim() || !sud)
-            ? tokenEndpoint
-            : `${sud.tokenBase}${OAUTH_PATHS.token}`;
-        return { authorizationEndpoint, tokenEndpoint: resolvedToken, issuer, issuerRequired: false };
+        return { authorizationEndpoint, tokenEndpoint, issuer, issuerRequired: false };
     }
     return {
-        authorizationEndpoint: metadata.authorizationEndpoint,
-        tokenEndpoint: env.COCOS_TOKEN_URL?.trim() ? tokenEndpoint : metadata.tokenEndpoint,
+        authorizationEndpoint,
+        tokenEndpoint,
         issuer: metadata.issuer,
         issuerRequired: metadata.issOnAuthorizationResponse,
     };
@@ -227,8 +241,10 @@ export function createPkcePair(): PkcePair {
     return { verifier, challenge: codeChallenge(verifier) };
 }
 
-export function defaultSessionFile(): string {
-    return join(homedir(), '.cocos-cli', 'auth.json');
+export function defaultSessionFile(clientId = resolveClientId()): string {
+    // Keep the original CLI session and avoid using a client ID as a path.
+    const name = clientId === OAUTH_CLIENT_ID ? 'auth' : 'auth-' + createHash('sha256').update(clientId).digest('hex');
+    return join(homedir(), '.cocos-cli', name + '.json');
 }
 
 export function buildAuthorizeUrl(
@@ -468,9 +484,6 @@ export async function startLogin(options: {
     const log = options.log ?? ((line: string) => console.log(line));
     // Fail on a bad COCOS_AUTH_URL, COCOS_TOKEN_URL or COCOS_OAUTH_CLIENT_ID before opening a browser or accepting a callback.
     const clientId = resolveClientId();
-    if (clientId !== OAUTH_CLIENT_ID) {
-        throw new Error(`cocos auth signs in as the client ${OAUTH_CLIENT_ID}, and COCOS_OAUTH_CLIENT_ID names ${clientId}. Another client does not sign in here: its platform provides the access token of its builds. Nothing was signed in, and the stored sign-in is unchanged. Unset COCOS_OAUTH_CLIENT_ID to sign in as ${OAUTH_CLIENT_ID}.`);
-    }
     const endpoints = await resolveEndpoints(process.env, options.fetchImpl, options.metadataTimeoutMs);
     const state = randomBytes(32).toString('base64url');
     // The verifier stays in this process; only its hash goes through the browser.

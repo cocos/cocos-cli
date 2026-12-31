@@ -4,7 +4,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
-const { assertEncryptedModules } = require('./platform-npm-record.cjs');
+const { assertEncryptedModules, npmComponentsChannel, npmComponentsDefaults, partnerName } = require('./platform-npm-record.cjs');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { foreignHostTool, hostToolArchive, requiredQuickGameTool } = require('./host-tools');
 const { isPlatformCache } = require('./release-files');
@@ -51,12 +51,33 @@ function usesPlatformReleaseLock() {
     return Boolean(process.env.COCOS_NPM_URL?.trim());
 }
 
+// The SDK ships one platform variant. Legacy CDN roots pointed at the embedded cocos-cli folder.
+function sdkPlatformSource(env = process.env, releaseType) {
+    const url = env.COCOS_NPM_URL?.trim();
+    const standard = /\/npm\/v1\/([^/]+)(?:\/(dev|fat|prod|\{environment\}))?\/?$/;
+    const match = url?.match(standard);
+    // Only literal path segments supply defaults. A placeholder still identifies a standard two-segment path.
+    const urlPartner = match?.[2] && match[1] !== '{partner}' ? match[1] : undefined;
+    const urlEnvironment = match?.[2] === '{environment}' ? undefined : match?.[2];
+    const partner = releaseType === 'nodejs' ? npmComponentsDefaults.partner
+        : env.COCOS_SDK_PLATFORM_PARTNER?.trim() || urlPartner || 'pink';
+    const environment = env.COCOS_NPM_COMPONENTS_ENVIRONMENT?.trim() || urlEnvironment || npmComponentsDefaults.environment;
+    if (!partnerName.test(partner) || !['dev', 'fat', 'prod'].includes(environment)) {
+        throw new Error('Invalid SDK platform partner or environment');
+    }
+    const downloadBase = url?.replace(standard, `/npm/v1/${partner}/${environment}/`)
+        .replaceAll('{partner}', partner).replaceAll('{environment}', environment);
+    return { partner, environment, downloadBase };
+}
+
 function platformEntryPath(entry) {
     return typeof entry === 'string' ? entry.replaceAll('\\', '/').replace(/^\.\//, '') : undefined;
 }
 
 async function prepareReleaseFiles(options) {
-    const prepared = await selectReleaseFiles(options);
+    const source = sdkPlatformSource(process.env, options.releaseType);
+    const pinkSdk = source.partner === 'pink' && (options.target === 'cli-sdk' || options.releaseType === 'electron');
+    const prepared = await selectReleaseFiles(options, source);
     // Release extensions may replace the local plugin tree with downloaded files.
     const host = process.platform + '-' + process.arch;
     const platformFiles = new Map();
@@ -111,13 +132,22 @@ async function prepareReleaseFiles(options) {
                 Object.assign(file, { content, bytes: content.length });
             }
         }
-        if (Object.hasOwn(manifest, 'cocosPlatformKey')) {
-            throw new Error('Cannot use a server-managed platform package in the SDK: ' + name);
+        const key = manifest.cocosPlatformKey;
+        if (Object.hasOwn(manifest, 'cocosPlatformKey') && (!key || typeof key.releaseId !== 'string' || !key.releaseId.trim() ||
+            key.channelCode !== npmComponentsChannel(source.partner) || key.environment !== source.environment ||
+            typeof key.platformCode !== 'string' || !key.platformCode.trim() || key.platformCode !== manifest.contributes?.builder?.platform)) {
+            throw new Error('Invalid server-managed platform key for SDK: ' + name);
         }
         const targets = manifest.cocosPlatformTargets;
         // Single-target plugins can use the protected loader without declaring a target list.
-        const { builder, pinkBuilder } = manifest.contributes ?? {};
-        if (targets === undefined && platformEntryPath(builder?.config) !== 'loader/config.cjs') continue;
+        const { builder, pinkBuilder, pinkBuildPlatforms, pinkBuildPlugins } = manifest.contributes ?? {};
+        if (!key && targets === undefined && !builder?.config && !builder?.hooks && !platformFiles.has(prefix + 'loader/loader.cjs')) {
+            // A PinK-only contribution can run even when the CLI has no builder entry to scan.
+            if (pinkBuilder?.customExtensionHost || pinkBuilder?.customView || pinkBuildPlatforms?.length || pinkBuildPlugins?.length) {
+                throw new Error('SDK platform requires a server-managed key: ' + name);
+            }
+            continue;
+        }
         if (targets !== undefined && (!Array.isArray(targets) || !targets.includes(host))) {
             throw new Error(`Platform plugin ${name} does not support ${host}`);
         }
@@ -134,6 +164,14 @@ async function prepareReleaseFiles(options) {
         }
         const ids = await readJson(platformFiles.get(prefix + 'loader/modules.json'));
         assertEncryptedModules(ids, platformFiles, name, prefix);
+        if (!key) throw new Error('SDK platform requires a server-managed key: ' + name);
+        // The host is a property of the final artifact, not of the CDN partner.
+        if (pinkSdk || Object.hasOwn(manifest, 'cocosPlatformAuth')) {
+            if (pinkSdk) manifest.cocosPlatformAuth = 'pink';
+            else delete manifest.cocosPlatformAuth;
+            const content = Buffer.from(JSON.stringify(manifest, null, 4) + '\n');
+            Object.assign(file, { content, bytes: content.length });
+        }
     }
     for (const { file, source } of archives) {
         const content = await hostToolArchive(file.path, source, file.content, process.platform, requiredTools.get(file.path));
@@ -143,17 +181,24 @@ async function prepareReleaseFiles(options) {
     return { ...prepared, files, platformManifests };
 }
 
-async function selectReleaseFiles({ root, files, target, dryRun = false, publishPlatformNpm = true }) {
+async function selectReleaseFiles({ root, files, target, releaseType, dryRun = false, publishPlatformNpm = true }, source) {
     if (usesPlatformReleaseLock()) {
         const { preparePlatformNpmFiles, StalePlatformNpmError } = require('./release-platform-npm.cjs');
         const repository = process.env.COCOS_PLATFORM_PROTECTION_REPO?.trim();
-        let releaseLockSha256;
+        // The engine-bundled CLI and the SDK can point at different partner locks.
+        const lockVariable = releaseType === 'nodejs' ? 'COCOS_NODE_PLATFORM_RELEASE_LOCK_SHA256' : 'COCOS_PLATFORM_RELEASE_LOCK_SHA256';
+        const pinnedLock = process.env[lockVariable]?.trim() || undefined;
+        let releaseLockSha256 = pinnedLock;
         let forceRebuild = false;
         for (;;) {
             try {
-                return validateResult(await preparePlatformNpmFiles({ files, dryRun, releaseLockSha256 }));
+                return validateResult(await preparePlatformNpmFiles({ files, dryRun, releaseLockSha256, ...source, npmComponents: true, verifyCommits: true }));
             } catch (error) {
-                if (!(error instanceof StalePlatformNpmError) || dryRun || !repository || !publishPlatformNpm) throw error;
+                if (!(error instanceof StalePlatformNpmError)) throw error;
+                if (pinnedLock) {
+                    throw new Error(`The release pinned by ${lockVariable} is stale. Update or clear the pin to continue. ${error.message}`, { cause: error });
+                }
+                if (dryRun || !repository || !publishPlatformNpm) throw error;
                 // Refreshing a stale lock can reuse a package with missing entries.
                 // Only that case can escalate to a rebuild, and a rebuild is always final.
                 if (forceRebuild || (releaseLockSha256 && !error.forceRebuild)) throw error;
@@ -162,7 +207,7 @@ async function selectReleaseFiles({ root, files, target, dryRun = false, publish
                 console.log(forceRebuild ? 'Rebuilding platform npm packages with a new release ID'
                     : 'Publishing current platform npm packages from the configured protection repository');
                 const { republishPlatformNpm } = require('./republish-platform-npm.cjs');
-                releaseLockSha256 = await republishPlatformNpm(root, repository, { forceRebuild });
+                releaseLockSha256 = await republishPlatformNpm(root, repository, { ...source, forceRebuild });
             }
         }
     }
@@ -207,4 +252,4 @@ async function selectReleaseFiles({ root, files, target, dryRun = false, publish
     }
 }
 
-module.exports = { prepareReleaseFiles, usesPlatformReleaseLock };
+module.exports = { prepareReleaseFiles, usesPlatformReleaseLock, sdkPlatformSource };

@@ -9,6 +9,7 @@ import {
     codeChallenge,
     createLoginCallbackServer,
     createPkcePair,
+    defaultSessionFile,
     exchangeAuthCode,
     OAUTH_ENDPOINTS,
     openBrowser,
@@ -244,7 +245,14 @@ describe('oauth login', () => {
         expect(sessionClientId({ access_token: 'a', expire_at: unexpired(), client_id: 'trae-connector' })).toBe('trae-connector');
     });
 
-    it('signs in as cocos-cli only: with another client named it refuses before the browser opens and keeps the stored sign-in', async () => {
+    it('keeps the legacy CLI session file and isolates partner sessions by client ID', () => {
+        expect(defaultSessionFile('cocos-cli')).toMatch(/[\\/]auth\.json$/);
+        expect(defaultSessionFile('opengame')).not.toBe(defaultSessionFile('cocos-cli'));
+        expect(defaultSessionFile('opengame')).not.toBe(defaultSessionFile('other'));
+        expect(defaultSessionFile('../example')).toMatch(/[\\/]auth-[a-f0-9]{64}\.json$/);
+    });
+
+    it.each(['pink', 'opengame'])('signs CLI client %s in through OAuth', async (clientId) => {
         const directory = mkdtempSync(join(tmpdir(), 'cocos-cli-oauth-'));
         const sessionFile = join(directory, 'auth.json');
         const previous = process.env.COCOS_OAUTH_CLIENT_ID;
@@ -262,17 +270,11 @@ describe('oauth login', () => {
             },
         });
         try {
-            process.env.COCOS_OAUTH_CLIENT_ID = 'trae-connector';
-            await expect(refused(5000)).rejects.toThrow('cocos auth signs in as the client cocos-cli, and COCOS_OAUTH_CLIENT_ID names trae-connector.');
-            expect(JSON.parse(readFileSync(sessionFile, 'utf8'))).toEqual(stored);
-
-            // A client id that cannot be one stops the login the same way.
             process.env.COCOS_OAUTH_CLIENT_ID = 'two words';
             await expect(refused(1000)).rejects.toThrow('COCOS_OAUTH_CLIENT_ID is not a valid client id.');
             expect(JSON.parse(readFileSync(sessionFile, 'utf8'))).toEqual(stored);
 
-            // Naming the client of this program is the same as naming none.
-            process.env.COCOS_OAUTH_CLIENT_ID = 'cocos-cli';
+            process.env.COCOS_OAUTH_CLIENT_ID = clientId;
             let authorize: URL | undefined;
             let tokenForm: URLSearchParams | undefined;
             await startLogin({
@@ -288,9 +290,9 @@ describe('oauth login', () => {
                     void fetch(`${authorize.searchParams.get('redirect_uri')}?state=${authorize.searchParams.get('state')}&code=the-code`);
                 },
             });
-            expect(authorize?.searchParams.getAll('client_id')).toEqual(['cocos-cli']);
-            expect(tokenForm?.getAll('client_id')).toEqual(['cocos-cli']);
-            expect(readSession(sessionFile)).toMatchObject({ access_token: 'secret-access-token', client_id: 'cocos-cli' });
+            expect(authorize?.searchParams.getAll('client_id')).toEqual([clientId]);
+            expect(tokenForm?.getAll('client_id')).toEqual([clientId]);
+            expect(readSession(sessionFile)).toMatchObject({ access_token: 'secret-access-token', client_id: clientId });
         } finally {
             if (previous === undefined) {
                 delete process.env.COCOS_OAUTH_CLIENT_ID;
@@ -649,59 +651,85 @@ describe('oauth login with a service that publishes metadata', () => {
         });
     });
 
-    it('opens the SUD OAuth path when the address is the login page', async () => {
+    it('opens the SUD OAuth page, never the interface behind it, when the address is the login page', async () => {
         const none = withoutMetadata(async () => {
             throw new Error('only metadata is asked for here');
         });
         expect(sudOauthBases('https://qa-auth.sud.tech')).toEqual({
-            authorizationBase: 'https://qa-auth.sud.tech/api/open/oauth2',
+            authorizationBase: 'https://qa-auth.sud.tech/oauth',
             tokenBase: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2',
         });
         expect(await resolveEndpoints({ COCOS_AUTH_URL: 'https://qa-auth.sud.tech' } as NodeJS.ProcessEnv, none)).toEqual({
-            authorizationEndpoint: 'https://qa-auth.sud.tech/api/open/oauth2/authorize',
+            authorizationEndpoint: 'https://qa-auth.sud.tech/oauth/authorize',
             tokenEndpoint: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2/token',
             issuer: 'https://qa-auth.sud.tech',
             issuerRequired: false,
         });
-        expect(await resolveEndpoints({ COCOS_AUTH_URL: 'https://qa-auth.sud.tech/api/open/oauth2/' } as NodeJS.ProcessEnv, none)).toEqual({
-            authorizationEndpoint: 'https://qa-auth.sud.tech/api/open/oauth2/authorize',
-            tokenEndpoint: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2/token',
-            issuer: 'https://qa-auth.sud.tech',
-            issuerRequired: false,
-        });
+        for (const url of ['https://qa-auth.sud.tech/', 'https://qa-auth.sud.tech/oauth', 'https://qa-auth.sud.tech/oauth/', 'https://qa-auth.sud.tech/api/open/oauth2/']) {
+            expect(await resolveEndpoints({ COCOS_AUTH_URL: url } as NodeJS.ProcessEnv, none)).toEqual({
+                authorizationEndpoint: 'https://qa-auth.sud.tech/oauth/authorize',
+                tokenEndpoint: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2/token',
+                issuer: 'https://qa-auth.sud.tech',
+                issuerRequired: false,
+            });
+        }
         expect(sudDeploymentIssuer('https://qa-auth.sud.tech/api/open/oauth2/')).toBe('https://qa-auth.sud.tech');
         expect(sudDeploymentIssuer('https://auth.example.test')).toBe('https://auth.example.test');
         expect(await resolveEndpoints({
             COCOS_AUTH_URL: 'https://qa-auth.sud.tech',
             COCOS_TOKEN_URL: 'https://token.example.test/oauth',
         } as NodeJS.ProcessEnv, none)).toMatchObject({
-            authorizationEndpoint: 'https://qa-auth.sud.tech/api/open/oauth2/authorize',
+            authorizationEndpoint: 'https://qa-auth.sud.tech/oauth/authorize',
             tokenEndpoint: 'https://token.example.test/oauth/token',
         });
         expect(await resolveEndpoints({} as NodeJS.ProcessEnv, none)).toEqual({
-            authorizationEndpoint: 'https://auth.sud.tech/api/open/oauth2/authorize',
+            authorizationEndpoint: 'https://auth.sud.tech/oauth/authorize',
             tokenEndpoint: 'https://auth.sud.tech/api/open/oauth2/token',
             issuer: 'https://auth.sud.tech',
             issuerRequired: false,
         });
         expect(sudOauthBases('https://auth.example.test')).toBeUndefined();
-        expect(sudOauthBases('https://qa-auth.sud.tech/oauth')).toBeUndefined();
+        expect(sudOauthBases('https://qa-auth.sud.tech/login')).toBeUndefined();
     });
 
-    it('discovers origin-scoped metadata for both SUD login-page spellings', async () => {
+    it('opens the SUD login page when metadata advertises the interface behind it, and keeps the published token endpoint', async () => {
+        const origin = 'https://qa-auth.sud.tech';
+        const published: typeof fetch = async () => metadataResponse(origin, {
+            authorization_endpoint: `${origin}/api/open/oauth2/authorize`,
+            // Not the host derived from the login host: the published token endpoint is the one used.
+            token_endpoint: 'https://published-token.example.test/oauth2/token',
+            authorization_response_iss_parameter_supported: true,
+        });
+        expect(await resolveEndpoints({ COCOS_AUTH_URL: origin } as NodeJS.ProcessEnv, published)).toEqual({
+            authorizationEndpoint: `${origin}/oauth/authorize`,
+            tokenEndpoint: 'https://published-token.example.test/oauth2/token',
+            issuer: origin,
+            issuerRequired: true,
+        });
+        expect(await resolveEndpoints({
+            COCOS_AUTH_URL: origin,
+            COCOS_TOKEN_URL: 'https://token.example.test/oauth',
+        } as NodeJS.ProcessEnv, published)).toMatchObject({
+            authorizationEndpoint: `${origin}/oauth/authorize`,
+            tokenEndpoint: 'https://token.example.test/oauth/token',
+            issuerRequired: true,
+        });
+    });
+
+    it('discovers origin-scoped metadata for every SUD login-page spelling', async () => {
         const origin = 'https://qa-auth.sud.tech';
         const asked: string[] = [];
         const published: typeof fetch = async (input) => {
             asked.push(String(input));
             return metadataResponse(origin, {
-                authorization_endpoint: `${origin}/api/open/oauth2/authorize`,
+                authorization_endpoint: `${origin}/oauth/authorize`,
                 token_endpoint: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2/token',
             });
         };
-        for (const url of [origin, `${origin}/api/open/oauth2/`]) {
+        for (const url of [origin, `${origin}/oauth`, `${origin}/api/open/oauth2/`]) {
             asked.length = 0;
             expect(await resolveEndpoints({ COCOS_AUTH_URL: url } as NodeJS.ProcessEnv, published)).toEqual({
-                authorizationEndpoint: `${origin}/api/open/oauth2/authorize`,
+                authorizationEndpoint: `${origin}/oauth/authorize`,
                 tokenEndpoint: 'https://qa-openpaas-cli.s00.tech/api/open/oauth2/token',
                 issuer: origin,
                 issuerRequired: false,

@@ -588,6 +588,13 @@ test('standalone components and entry never import SDK loaders, including via --
     await assert.rejects(packCliComponents({ ...options, platforms: plugins }), /Cannot pack protected platform/);
 });
 
+test('a locked release cannot include a plaintext platform even when it is not OpenPaaS', async t => {
+    const { root } = await fixture(t);
+    const platforms = temporary(t);
+    write(platforms, 'wechat/package.json', { name: 'wechat', contributes: { builder: { platform: 'wechatgame' } } });
+    await assert.rejects(planCliComponents({ source: root, platforms, platformLockSha256: 'a'.repeat(64) }), /Platform wechat is missing its server-managed key identity/);
+});
+
 test('a locked platform loader cannot silently disappear from a release component', async t => {
     const { root } = await fixture(t);
     const platforms = temporary(t);
@@ -861,7 +868,7 @@ test('the npm release packs every freshly published platform instead of reusing 
     const load = t.mock.method(platformNpm, 'preparePlatformNpmFiles', async options => {
         assert.equal(options.npmReleaseId, expectedReleaseId);
         assert.equal(options.releaseLockSha256, releaseLockSha256);
-        assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/npm/fat/');
+        assert.equal(options.downloadBase, 'https://cdn.example.test/npm/v1/npm/prod/');
         assert.equal(options.npmComponents, true);
         return { metadata: { installPlatformDependencies: [], platformReleaseLockSha256: releaseLockSha256 }, files: [
             { path: 'packages/platforms/sudv2/package.json', mode: 0o644, content: JSON.stringify({
@@ -2904,12 +2911,12 @@ test('a platform package with a server-managed key is packed for its partner onl
     // A partner has one package for a platform...
     await assert.rejects(plan(staged(platforms => { stagePartnerPackage(platforms, 'partner-b'); stagePartnerPackage(platforms, 'partner-b', { directory: 'other@partner-b' }); })),
         /Platform "openpaas" is provided by both platform-other-partner-b and platform-sudv2-partner-b/);
-    // ...and a platform is either shared by every client or published per partner, whichever comes first.
+    // Reject a plaintext plugin in a locked release regardless of directory order.
     const plain = (platforms, directory) => write(platforms, `${directory}/package.json`, { name: 'demo', contributes: { builder: { register: true, platform: 'demo' } } });
     await assert.rejects(plan(staged(platforms => { plain(platforms, 'a-plain'); stagePartnerPackage(platforms, 'partner-b', { directory: 'b@partner-b', platform: 'demo' }); })),
-        /Platform "demo" is provided by both platform-a-plain and platform-b-partner-b/);
+        /Platform a-plain is missing its server-managed key identity/);
     await assert.rejects(plan(staged(platforms => { stagePartnerPackage(platforms, 'partner-b', { directory: 'a@partner-b', platform: 'demo' }); plain(platforms, 'b-plain'); })),
-        /Platform "demo" is provided by both platform-a-partner-b and platform-b-plain/);
+        /Platform b-plain is missing its server-managed key identity/);
     // A platform of the CLI itself is not replaced for one partner.
     await assert.rejects(plan(staged(platforms => stagePartnerPackage(platforms, 'partner-b', { directory: 'web@partner-b', platform: 'web' }))),
         /Platform "web" is provided by both build and platform-web-partner-b/);

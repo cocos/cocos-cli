@@ -91,7 +91,7 @@ jest.mock('../worker/builder/asset-handler/bundle', () => ({
 
 import { buildTokenDigest } from '../../auth/build-token';
 import * as oauth from '../../auth/oauth';
-import { holdPlatformAccessToken } from '../manager/platform-token';
+import { bindPinkSession, holdPlatformAccessToken } from '../manager/platform-token';
 
 const SIGN_IN = 'stored-sign-in-token';
 const EXPIRED_AT = Date.UTC(2020, 0, 1);
@@ -310,8 +310,8 @@ describe('the access token of the openpaas platform', () => {
     describe('for the client cocos-cli, with a package whose key is managed by the server', () => {
         /** A task of openpaas starts to run with such a package: the build was authorized with the sign-in. */
         const startProtected = (packageOptions?: Record<string, unknown>, env: Record<string, string | undefined> = {}, authorized = authorizedWith(SIGN_IN)) =>
-            holdPlatformAccessToken('openpaas', packageOptions, { env: env as NodeJS.ProcessEnv, sessionFile, warn, authorized });
-        const refusal = (where: string) => `This build of openpaas is authorized with the sign-in of this machine (client cocos-cli), and ${where} gives openpaas another token to work with: it would act as another account than the one the build is authorized for. Remove that token to build with the sign-in, or build as the client the token belongs to (COCOS_OAUTH_CLIENT_ID), which then uses it for both.`;
+            holdPlatformAccessToken('openpaas', packageOptions, { env: env as NodeJS.ProcessEnv, sessionFile, warn, key: keyHold(undefined, authorized) });
+        const refusal = (where: string) => `This build of openpaas is authorized with the active session (client cocos-cli), and ${where} gives openpaas another token to work with: it would act as another account than the one the build is authorized for. Remove that token to use the session that authorized the build.`;
 
         it('works with the sign-in the build was authorized with', () => {
             signIn();
@@ -394,46 +394,23 @@ describe('the access token of the openpaas platform', () => {
         });
     });
 
-    describe('for any other client, with a package whose key is managed by the server', () => {
-        const PROVIDED = 'provided-by-the-platform';
-        /** A task of openpaas starts to run with such a package: the build was authorized with the token in the variable. */
-        const startProtected = (packageOptions?: Record<string, unknown>, env: Record<string, string | undefined> = {}, authorized = authorizedWith(PROVIDED, 'partner')) =>
-            holdPlatformAccessToken('openpaas', packageOptions, { env: { COCOS_OAUTH_CLIENT_ID: 'partner', ...env } as NodeJS.ProcessEnv, sessionFile, warn, authorized });
-        const refusal = 'This build of openpaas is authorized with the access token in OPENPAAS_ACCESS_TOKEN (client partner), and the accessToken build option gives openpaas another token to work with: it would act as another account than the one the build is authorized for. Remove the option: openpaas then works with the token in OPENPAAS_ACCESS_TOKEN.';
-
-        it('builds with the token its platform provides, for both, and nothing is handed over', () => {
-            signIn();
-            const env = { OPENPAAS_ACCESS_TOKEN: ` ${PROVIDED} ` };
-            startProtected({}, env)();
-            expect(env.OPENPAAS_ACCESS_TOKEN).toBe(` ${PROVIDED} `);
-            // 同一个令牌在选项里又给了一遍：就是它
-            startProtected({ accessToken: PROVIDED }, env)();
-            expect(warn).not.toHaveBeenCalled();
+    it('hands the authenticated PinK session to OpenPaaS only for the task and only for built-in addresses', () => {
+        const env: Record<string, string | undefined> = {};
+        const key = keyHold(undefined, authorizedWith(SIGN_IN, 'pink'));
+        const forgetSession = bindPinkSession(key, SIGN_IN);
+        const startPink = (options = {}) => holdPlatformAccessToken('openpaas', options, {
+            env: env as NodeJS.ProcessEnv, sessionFile, warn, key,
         });
-
-        it('refuses another token given as accessToken: the plugin would work with it, and the key was asked for with the variable', () => {
-            const env = { OPENPAAS_ACCESS_TOKEN: PROVIDED };
-            expect(() => startProtected({ accessToken: 'another-account' }, env)).toThrow(refusal);
-            expect(() => startProtected({ accessToken: ['another-account'] }, env)).toThrow(refusal);
-            expect(refusal).not.toContain('another-account');
-            expect(refusal).not.toContain(PROVIDED);
-            expect(env.OPENPAAS_ACCESS_TOKEN).toBe(PROVIDED);
-        });
-
-        it('does not start when the variable no longer holds the token its key was asked for with', () => {
-            const changed = 'The authorization of this build of openpaas changed while its task was starting. Build again.';
-            expect(() => startProtected({}, { OPENPAAS_ACCESS_TOKEN: 'the-next-token' })).toThrow(changed);
-            expect(() => startProtected({}, {})).toThrow(changed);
-        });
-
-        it('leaves the token for an upload address of the project\'s own alone: it is for another service', () => {
-            startProtected({ accessToken: 'for-that-address', uploadBaseUrl: ADDRESS }, { OPENPAAS_ACCESS_TOKEN: PROVIDED })();
-            startProtected({ accessToken: 'for-that-address' }, { OPENPAAS_ACCESS_TOKEN: PROVIDED, OPENPAAS_UPLOAD_BASE_URL: ADDRESS })();
-        });
-
-        it('a package without such a key takes the accessToken option as before', () => {
-            expect(during('openpaas', { accessToken: 'another-account' }, { COCOS_OAUTH_CLIENT_ID: 'partner', OPENPAAS_ACCESS_TOKEN: PROVIDED })).toEqual({ found: PROVIDED, left: PROVIDED });
-        });
+        const release = startPink();
+        expect(env.OPENPAAS_ACCESS_TOKEN).toBe(SIGN_IN);
+        expect(() => startPink({ accessToken: 'other' })).toThrow(/another account/);
+        release();
+        expect(env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+        const end = startPink({ uploadBaseUrl: ADDRESS });
+        expect(env.OPENPAAS_ACCESS_TOKEN).toBeUndefined();
+        end();
+        forgetSession();
+        expect(() => startPink()).toThrow(/authorization.*changed/);
     });
 
     describe('for any other client', () => {

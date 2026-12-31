@@ -32,7 +32,7 @@ function platformReleaseLockDirectory(base) {
 
 function platformReleaseLockUrl(base, sha256) {
     if (typeof sha256 !== 'string' || !digestPattern.test(sha256)) {
-        throw new Error('Expected a full SHA-256 in COCOS_PLATFORM_RELEASE_LOCK_SHA256');
+        throw new Error('Expected a full SHA-256 for the platform release lock');
     }
     return new URL(sha256 + '.json', platformReleaseLockDirectory(base));
 }
@@ -91,7 +91,7 @@ function assertEncryptedModules(ids, paths, platform, prefix = '') {
  * The platform package of an npm components release is encrypted for one partner, in one environment.
  * These are used when a release names neither (COCOS_NPM_COMPONENTS_PARTNERS, COCOS_NPM_COMPONENTS_ENVIRONMENT).
  */
-const npmComponentsDefaults = Object.freeze({ partner: 'npm', environment: 'fat' });
+const npmComponentsDefaults = Object.freeze({ partner: 'npm', environment: 'prod' });
 // Publication uses the CDN partner. Installed components use the login channel from the package key.
 function npmComponentsChannel(partner) {
     return partner === 'npm' ? 'cocos-cli' : partner;

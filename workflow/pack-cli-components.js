@@ -304,6 +304,9 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         const platform = manifest.contributes?.builder?.platform;
         if (typeof platform !== 'string' || !platform) continue;
         // Only the release pipeline supplies a verified lock and a separate staging directory.
+        if (platformLockSha256 && !manifest.cocosPlatformKey) {
+            throw new Error(`Platform ${entry} is missing its server-managed key identity in the locked release`);
+        }
         const protectedPlugin = manifest.cocosPlatformTargets || manifest.cocosPlatformKey ||
             platform === 'openpaas' || entry.toLowerCase().split('@')[0] === 'sudv2' || fs.existsSync(path.join(root, 'loader', 'loader.cjs'));
         if (protectedPlugin && (!platformLockSha256 || !manifest.cocosPlatformKey)) {
