@@ -156,6 +156,11 @@ export const SpriteFrameHandler: AssetHandler = {
         // 版本号如果变更，则会强制重新导入
         version: '1.0.12',
 
+        // 仅重建旧编辑器标记过的裁切缓存，导入成功后标记会被移除。
+        async force(asset) {
+            return asset.userData.cropToBorderCenter === true;
+        },
+
         /**
          * 实际导入流程
          * 需要自己控制是否生成、拷贝文件
@@ -244,16 +249,13 @@ export const SpriteFrameHandler: AssetHandler = {
                 initVerticesData(userData);
             }
 
-            // userData.vertices = undefined;
-
+            // Older editors wrote this flag when editing nine-slice borders, causing the frame to lose its edges.
+            delete asset.userData.cropToBorderCenter;
             const spriteFrame = createSpriteFrame(asset);
             if (asset.parent instanceof Asset) {
                 spriteFrame.name = spriteFrame.name || asset.parent.basename || '';
             }
-            // A zero-sized rect with a texture is expanded to the full image by the engine.
-            if (!asset.userData.cropToBorderCenter || (spriteFrame.rect.width > 0 && spriteFrame.rect.height > 0)) {
-                getTexture(asset, spriteFrame);
-            }
+            getTexture(asset, spriteFrame);
 
             const serializeJSON = EditorExtends.serialize(spriteFrame);
             await asset.saveToLibrary('.json', serializeJSON);
@@ -290,26 +292,7 @@ export async function trimImage(source: string, dest: string, options: TrimOptio
 }
 
 function createSpriteFrame(asset: Asset) {
-    let userData = asset.userData as SpriteFrameAssetUserData & { atlasUuid?: string };
-    let originalWidth = userData.rawWidth;
-    let originalHeight = userData.rawHeight;
-    if (userData.cropToBorderCenter && (userData.borderLeft || userData.borderRight || userData.borderTop || userData.borderBottom)) {
-        const { rotated, borderLeft, borderRight, borderTop, borderBottom } = userData;
-        const width = Math.max(0, userData.width - borderLeft - borderRight);
-        const height = Math.max(0, userData.height - borderTop - borderBottom);
-        // Keep authored trim, borders and vertices in the meta so a second edit starts from the same frame.
-        userData = {
-            ...userData,
-            trimX: userData.trimX + (rotated ? borderBottom : borderLeft),
-            trimY: userData.trimY + (rotated ? borderLeft : borderTop),
-            width, height, offsetX: 0, offsetY: 0,
-            borderLeft: 0, borderRight: 0, borderTop: 0, borderBottom: 0,
-            meshType: cc.SpriteFrame.MeshType.RECT, vertices: { ...userData.vertices, rawPosition: [] },
-        };
-        initVerticesData(userData);
-        originalWidth = width;
-        originalHeight = height;
-    }
+    const userData = asset.userData as SpriteFrameAssetUserData & { atlasUuid?: string };
     const sprite = new cc.SpriteFrame();
     sprite.name = asset.displayName ? asset.displayName : asset._name;
     sprite.atlasUuid = userData.atlasUuid ?? '';
@@ -317,7 +300,7 @@ function createSpriteFrame(asset: Asset) {
     sprite._rect = cc.rect(userData.trimX, userData.trimY, userData.width, userData.height);
 
     // @ts-ignore
-    sprite._originalSize = cc.size(originalWidth, originalHeight);
+    sprite._originalSize = cc.size(userData.rawWidth, userData.rawHeight);
     // @ts-ignore
     sprite._offset = cc.v2(userData.offsetX, userData.offsetY);
     // @ts-ignore
