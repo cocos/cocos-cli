@@ -100,6 +100,8 @@ describe('executeBuildStageTask', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        // Clear queued one-shot reads too: config-free stages intentionally leave them unused.
+        mockReadJSONSync.mockReset();
         mockStopRecord.mockClear();
         consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
         consoleDebug = jest.spyOn(console, 'debug').mockImplementation(() => {});
@@ -529,6 +531,111 @@ describe('executeBuildStageTask', () => {
         expect(hookModule.run).toHaveBeenCalledWith('build/web-desktop', expect.objectContaining({
             platform: 'web-desktop',
             logDest,
+        }));
+    });
+
+    it('runs Web Mobile with runtime options when the build has no saved compile config', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions: false });
+        mockReadJSONSync.mockImplementationOnce(() => {
+            throw Object.assign(new Error('Missing compile config'), { code: 'ENOENT' });
+        });
+        mockGetHooksInfo.mockReturnValue({
+            pkgNameOrder: ['web-mobile'],
+            infos: { 'web-mobile': { path: 'web-mobile/hooks', internal: true } },
+        });
+
+        const result = await executeBuildStageTask('task-id', 'run', {
+            dest: 'build/web-mobile',
+            platform: 'web-mobile',
+            packages: { 'web-mobile': { customOption: true } },
+        });
+
+        expect(result.code).toBe(0);
+        expect(hookModule.run).toHaveBeenCalledWith('build/web-mobile', expect.objectContaining({
+            platform: 'web-mobile',
+            packages: { 'web-mobile': { customOption: true } },
+        }));
+        expect(mockReadJSONSync).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { requiredBuildOptions: true, code: 'ENOENT' },
+        { requiredBuildOptions: true, code: 'EACCES' },
+    ])('reports compile config errors for stage requirements %j', async ({ requiredBuildOptions, code }) => {
+        const { executeBuildStageTask } = await import('../index');
+        mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions });
+        const error = Object.assign(new Error('Cannot read compile config'), { code });
+        mockReadJSONSync.mockImplementationOnce(() => {
+            throw error;
+        });
+
+        const result = await executeBuildStageTask('task-id', 'run', {
+            dest: 'build/web-desktop',
+            platform: 'web-desktop',
+        });
+
+        expect(result).toEqual({ code: 34, reason: error.message });
+        expect(hookModule.run).not.toHaveBeenCalled();
+    });
+
+    it.each(['execute', 'create'] as const)('%s skips saved config even when it is unreadable for a config-free stage', async (entry) => {
+        const { executeBuildStageTask, createBuildStageTask } = await import('../index');
+        mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions: false });
+        mockReadJSONSync.mockImplementation(() => {
+            throw Object.assign(new Error('Access denied'), { code: 'EACCES' });
+        });
+        const options = {
+            dest: 'build/web-desktop',
+            platform: 'web-desktop',
+            packages: { 'web-desktop': { customOption: true } },
+        };
+
+        if (entry === 'execute') {
+            expect(await executeBuildStageTask('task-id', 'run', options)).toMatchObject({ code: 0 });
+        } else {
+            const task = await createBuildStageTask('task-id', 'run', options);
+            expect(await task.run()).toBe(true);
+        }
+
+        expect(mockReadJSONSync).not.toHaveBeenCalled();
+        expect(hookModule.run).toHaveBeenCalledWith(options.dest, expect.objectContaining({ packages: options.packages }));
+    });
+
+    it.each([null, [], 'invalid', 42])('rejects invalid saved build options: %j', async (saved) => {
+        const { executeBuildStageTask } = await import('../index');
+        mockReadJSONSync.mockReturnValue(saved);
+
+        expect(await executeBuildStageTask('task-id', 'run', {
+            dest: 'build/web-desktop', platform: 'web-desktop',
+        })).toEqual({ code: 34, reason: 'Build options must be an object.' });
+        expect(hookModule.run).not.toHaveBeenCalled();
+    });
+
+    it('cascades config-free stages using runtime child outputs without reading saved configs', async () => {
+        const { executeBuildStageTask } = await import('../index');
+        mockGetBuildStageWithHookTasks.mockReturnValue({ ...stageConfig, requiredBuildOptions: false });
+        mockGetHooksInfo.mockImplementation((platform: string) => ({
+            pkgNameOrder: [platform],
+            infos: { [platform]: { path: `${platform}/hooks`, internal: true } },
+        }));
+        mockReadJSONSync.mockImplementation(() => { throw new Error('No saved config'); });
+
+        const result = await executeBuildStageTask('parent', 'run', {
+            dest: 'build/web-desktop',
+            platform: 'web-desktop',
+            subTaskPlatforms: ['web-mobile'],
+            subTaskBuildOutputs: {
+                'web-mobile': { platform: 'web-mobile', dest: 'build/web-mobile', buildPath: 'build', outputName: 'web-mobile' },
+            },
+            packages: { 'web-mobile': { customOption: true } },
+        });
+
+        expect(result.code).toBe(0);
+        expect(mockReadJSONSync).not.toHaveBeenCalled();
+        expect(hookModule.run).toHaveBeenCalledTimes(2);
+        expect(hookModule.run).toHaveBeenNthCalledWith(2, 'build/web-mobile', expect.objectContaining({
+            platform: 'web-mobile', packages: { 'web-mobile': { customOption: true } },
         }));
     });
 

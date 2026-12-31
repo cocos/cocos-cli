@@ -254,6 +254,23 @@ describe('scene format at preview and build entry points', () => {
         expect((await check('startScene', 'missing'))?.fixedValue).toBeUndefined();
     });
 
+    it('checks import failures only for the active default scene format', async () => {
+        const brokenLegacy = { ...old, invalid: true };
+        mockAssets.queryAssets.mockImplementation(filter => filter.isBundle ? [] : [brokenLegacy, current]);
+        await expect(checkBuildCommonOptionsByKey('scenes', undefined, {} as any)).resolves.toMatchObject({
+            valid: false,
+            fixedValue: [{ uuid: current.uuid }],
+        });
+
+        const brokenCurrent = { ...current, imported: false };
+        mockAssets.queryAssets.mockImplementation(filter => filter.isBundle ? [] : [brokenLegacy, brokenCurrent]);
+        await expect(checkBuildCommonOptionsByKey('scenes', undefined, {} as any)).resolves.toMatchObject({
+            valid: false,
+            fixedValue: null,
+            message: expect.stringContaining(current.url),
+        });
+    });
+
     it.each(['text', 'json'])('rejects incompatible saved selections without replacing the scene in %s mode', async format => {
         mode(format);
         const rejected = format === 'text' ? old : current;

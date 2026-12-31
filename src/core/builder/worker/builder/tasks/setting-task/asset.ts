@@ -44,6 +44,11 @@ export async function handle(this: IBuilder, options: IInternalBuildOptions, res
             // 理论上进入构建前应该已经校验过，这里还是校验一下给一个可阅读的报错
             throw new Error('can not find start scene asset by uuid or url: ' + options.startScene);
         }
+        if (startSceneAsset.invalid || startSceneAsset.imported === false) {
+            throw new Error(i18n.t('builder.error.scene_import_failed', {
+                url: startSceneAsset.url || options.startScene,
+            }));
+        }
         result.settings.launch.launchScene = toRuntimeSceneUrl(startSceneAsset.url);
     }
     if (!options.debug) {

@@ -32,6 +32,11 @@ export interface SelectProjectEngineOptions {
      * 也不需要持有工程的占用锁。给只为了预先下载引擎的命令用。
      */
     readOnly?: boolean;
+    /**
+     * 是否在后台查询登记处的默认引擎。短命令应关掉，否则未完成的请求会拖住进程退出。
+     * `doctor` 和 `engine list` 会自己做这次检查。
+     */
+    notice?: boolean;
 }
 
 /** Prepare the project's settings and select the process engine before loading it. */
@@ -56,5 +61,24 @@ export async function selectProjectEngine(projectPath?: string, enginePath?: str
     // 引擎目录里还没有引擎、又配置了下载源时，先装好基础分包
     const { prepareEngine } = await import('./parts');
     await prepareEngine(request);
-    return checkSelection(resolveEngineSelection(GlobalPaths.workspace, request));
+    const selection = checkSelection(resolveEngineSelection(GlobalPaths.workspace, request));
+    const { newerDefaultEngine, engineUpdateMessage } = require('../../../workflow/engine-update') as {
+        newerDefaultEngine(root: string, options: {
+            engine: EngineSelection; projectRoot?: string; projectConfig?: EngineSdkConfiguration; explicitPath?: string; defaultRegistry?: string;
+        }): Promise<{ current: string; available: string } | null>;
+        engineUpdateMessage(current: string, available: string): string;
+    };
+    if (options.notice !== false) {
+        const { cliInstall } = await import('../../entry/components');
+        // 引擎已经能用。登记处慢或连不上时，打开工程不能等这次提示。
+        void newerDefaultEngine(GlobalPaths.workspace, {
+            engine: selection, projectRoot, projectConfig, explicitPath: request.explicitPath, defaultRegistry: cliInstall().engineRegistry,
+        }).then(update => {
+            if (update && !warned.has(`update:${selection.path}`)) {
+                console.warn(engineUpdateMessage(update.current, update.available));
+                warned.add(`update:${selection.path}`);
+            }
+        }).catch(() => undefined);
+    }
+    return selection;
 }

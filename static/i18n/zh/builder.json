@@ -130,6 +130,7 @@
         "missing_splash_tips": "插屏图片拷贝失败，请检查插屏配置数据是否正常，splashScreen：{splashScreen}",
         "invalid_start_scene": "当前初始场景不存在或在 Bundle 中，无法设置为初始场景。",
         "missing_scenes": "场景 {url} 可能已被删除，请移除配置中的该场景或者重新全选所有场景",
+        "scene_import_failed": "场景 {url} 导入失败，请修复场景文件后重新构建。",
         "bundle_configs": "只 Bundle 构建须选择至少一个 Bundle",
         "platform_register_error": "无法找到目标平台 {platform}，请检查平台插件是否正常启动",
         "check_failed": "构建参数 {key}({value}) 校验失败, {error}",

@@ -14,6 +14,7 @@ import { BuiltinBundleName, BundleCompressionTypes, DefaultBundleConfig, getBund
 import { buildAssetLibrary } from '../../manager/asset-library';
 import { BuilderAssetCache } from '../../manager/asset';
 import { getLibraryDir } from '../../utils';
+import { checkAssetWithFilterConfig } from '../../utils/bundle';
 import { handleJsonGroup, outputJsonGroup } from './json-group';
 import { defaultsDeep } from '../../../../share/utils';
 import { EffectAsset, JavaScript, Material, Script, TypeScript } from 'cc';
@@ -519,7 +520,7 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
         }
         const launchBundle = this.bundleMap[START_SCENE] || this.bundleMap[MAIN];
         const sceneEditor = this.options.preview && (this.options as any).sceneEditor;
-        const selected = new Set(this.options.scenes?.map(scene => scene.uuid));
+        const selected = new Set(this.options.scenes?.map(scene => scene?.uuid));
         if (this.options.startScene) selected.add(this.options.startScene);
         const projectPath = project.path;
         const mode = projectPath && !sceneEditor ? resolveFreshProjectFormatMode(projectPath) : 'json';
@@ -551,17 +552,22 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
             if (assetType === 'cc.SceneAsset' && (bundleWithAsset || !this.options.scenes || explicit)) {
                 if (this.options.preview && !sceneEditor && !explicit) continue;
                 // 初始场景加入到初始场景 bundle 内
-                if (launchBundle && this.options.startScene === assetInfo.uuid) {
-                    launchBundle.addRootAsset(assetInfo);
+                const startScene = !!(launchBundle && this.options.startScene === assetInfo.uuid);
+                // 不在 bundle 内的其他场景，放入主包，由于支持 bundle 剔除，main bundle 可能不存在
+                const destination = startScene ? launchBundle : (bundleWithAsset || this.bundleMap[MAIN]);
+                // 这次构建没有它的去处时，导入失败也不能让构建失败
+                if (!destination) {
                     continue;
                 }
-
-                if (bundleWithAsset) {
-                    bundleWithAsset.addRootAsset(assetInfo);
-                } else {
-                    // 不在 bundle 内的其他场景，放入主包，由于支持 bundle 剔除，main bundle 可能不存在
-                    this.bundleMap[MAIN] && this.bundleMap[MAIN].addRootAsset(assetInfo);
+                // 只检查会进入产物的场景：这次不输出的 bundle、被过滤规则排除的场景，导入失败也不拦
+                if (!this.options.preview && (assetInfo.invalid || assetInfo.imported === false)
+                    && destination.output
+                    && checkAssetWithFilterConfig(assetInfo, (destination as Bundle).bundleFilterConfig)) {
+                    throw new Error(i18n.t('builder.error.scene_import_failed', {
+                        url: assetInfo.url,
+                    }));
                 }
+                destination.addRootAsset(assetInfo);
                 continue;
             }
 

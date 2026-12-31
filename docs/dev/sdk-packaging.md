@@ -92,12 +92,12 @@ Actions 发布前会保留最近 6 个已完成的 CLI 发布目录。每个目�
 | CLI 组件 | `*-npm-components.zip` | `COCOS_CLI_REGISTRY` |
 | 引擎 | `*-npm-parts.zip` | `COCOS_ENGINE_REGISTRY` |
 
-CLI 组件 ZIP 默认包含 `npm` 在 `fat` 环境发布的全部平台插件。打包机可以通过环境变量选择发布方和环境。GitHub Actions 发布时读取同名仓库变量。
+CLI 组件 ZIP 默认包含 `npm` 在 `prod` 环境发布的全部平台插件。打包机可以通过环境变量选择发布方和环境。GitHub Actions 发布时读取同名仓库变量。
 
 | 环境变量 | 含义 |
 | --- | --- |
 | `COCOS_NPM_COMPONENTS_PARTNERS` | 发布方名称，默认 `npm`。多个名称用逗号隔开，每个登录通道只能选一个发布方 |
-| `COCOS_NPM_COMPONENTS_ENVIRONMENT` | 平台包的加密环境，默认 `fat`。一个组件 ZIP 只放一个环境的包 |
+| `COCOS_NPM_COMPONENTS_ENVIRONMENT` | 平台包的加密环境，默认 `prod`。一个组件 ZIP 只放一个环境的包 |
 | `COCOS_NPM_COMPONENTS_PLATFORM_URL` | 不重新发布、直接用已发布的平台包时的下载目录。带多个合作方时在地址里合作方名字的位置写 `{partner}` |
 
 - 每个平台插件按登录通道登记在索引的 `partners.<通道名>` 下。`npm` 发布的插件使用默认的 `cocos-cli` 通道。CLI 和入口包由各通道共用。
@@ -267,7 +267,7 @@ npm run test:engine-parts
 
 使用下载源：设置环境变量 `COCOS_ENGINE_REGISTRY`，或在 CLI 根目录的 `config.local.json` 里写 `engineRegistry`，值是 http(s) 地址或本机目录。两处都没写时，按组件下载的 CLI 用入口包 `cli-entry.json` 里带的引擎下载源。给一个已经装好的引擎补分包时顺序是：环境变量和 `config.local.json` → 装这个引擎时记在 `engine.json` 里的地址 → 入口包带的地址。从镜像装的引擎，之后不设环境变量也接着从那个镜像补。
 
-- 没有指定引擎目录、CLI 也没有自带 `packages/engine` 时，引擎装到 `~/.cocos/engines/<引擎版本>`（`COCOS_ENGINE_STORE` 可改）。版本取工程的 `engineSdk.version`，没有就取下载源的默认版本。目前按“一个 CLI 只用一个引擎版本”来使用：存放目录里已经有这个 CLI 支持的引擎时，没有指定版本的工程直接用已装的（有多个时取最新的一个），不再读下载源的默认版本。同一个存放目录里装了多个版本之后各个工程分别用哪个、下载源换了默认版本之后已装的引擎跟不跟，都不在目前的支持范围内。
+- 没有指定引擎目录、CLI 也没有自带 `packages/engine` 时，引擎装到 `~/.cocos/engines/<引擎版本>`（`COCOS_ENGINE_STORE` 可改）。版本取工程的 `engineSdk.version`，没有就取下载源的默认版本。目前按“一个 CLI 只用一个引擎版本”来使用：存放目录里已经有这个 CLI 支持的引擎时，没有指定版本的工程直接用已装的（有多个时取最新的一个），不再读下载源的默认版本。同一个存放目录里装了多个版本之后各个工程分别用哪个，不在目前的支持范围内。下载源换了默认版本之后，已装且仍被这个 CLI 支持的引擎继续使用；`doctor`、`engine list` 和打开工程的命令提示默认版本已经更新，不自动改用新版本。工程写了 `engineSdk.version`，或指定了引擎目录时，不提示。
 - 指定的引擎目录（`--engine-path`、工程 `engineSdk.path`、`config.local.json` 的 `enginePath`）不存在或为空时，引擎装在那个目录里。
 - 只有这样装出来的引擎目录会被补装分包。源码目录和整份 Engine SDK 当作完整引擎使用，CLI 不向里面下载，也不检查分包。
 - 分包在用到它的地方补装，不依赖从哪个入口进来：创建构建任务时装目标平台的分包，启动场景进程时装场景和预览要读的分包，编译引擎之前装 `source`。SDK 宿主直接调 `Scene.startupWorker`、`Engine.startEngineCompilation` 时和从命令行进来一样。
