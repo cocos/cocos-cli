@@ -85,6 +85,19 @@ const selection = engines.selectEngine(options); // 校验引擎和 CLI 兼容�
 console.log(selection.source, selection.path, selection.version);
 ```
 
+#### 查询官方引擎安装目录
+
+```js
+const engines = require('cocos-cli/engine-selection');
+const defaultDir = engines.getDefaultEngineInstallPath();
+const currentDir = engines.getEngineInstallPath();
+```
+
+两个接口都返回包含 `engines`、不含版本号的目录（`COCOS_ENGINE_STORE` 指定的目录直接使用）。无需打开项目或安装引擎，也不会创建目录或写入配置。
+
+- `getDefaultEngineInstallPath()` 返回平台默认目录或 `COCOS_ENGINE_STORE`，不读取全局配置文件。
+- `getEngineInstallPath()` 每次读取全局配置。设置了 `officialLocation` 时返回 `<officialLocation>/engines`，否则返回默认目录。配置文件损坏时会报错，避免误用其他目录。
+
 #### 检查任意引擎目录
 
 `validateEngineDirectory(directory, options)` 只检查给定的绝对路径，不读写项目和全局绑定，也不要求先登记目录。PinK 可以为每个项目或候选 CLI 单独创建选版实例。实例只保留创建时传入的目录，每次调用都会重新读取相关文件。

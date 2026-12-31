@@ -662,6 +662,10 @@ for (const [platform, relativeStore] of [
         const store = path.join(home, relativeStore);
         const config = path.join(home, '.cocos/engines/config.json');
         assert.equal(engineStoreRoot(), store);
+        assert.equal(api.getDefaultEngineInstallPath(), store);
+        assert.equal(api.getEngineInstallPath(), store);
+        assert.equal(fs.existsSync(config), false);
+        assert.equal(fs.existsSync(store), false);
         assert.equal(api.globalEngineConfigPath(), config);
         assert.equal(api.locateEngine({ cliRoot: home }).store, store);
         api.writeGlobalEngineConfig({ selection: { type: 'official', version: '4.0.0' } });
@@ -675,7 +679,10 @@ for (const [platform, relativeStore] of [
         const customRoot = path.join(home, 'other');
         api.writeGlobalEngineConfig({ officialLocation: customRoot });
         assert.equal(api.locateEngine().path, path.join(customRoot, 'engines/4.0.0'));
+        assert.equal(api.getDefaultEngineInstallPath(), store);
+        assert.equal(api.getEngineInstallPath(), path.join(customRoot, 'engines'));
         api.writeGlobalEngineConfig({ officialLocation: null });
+        assert.equal(api.getEngineInstallPath(), store);
         assert.equal(api.locateEngine().path, path.join(store, '4.0.0'));
         if (platform === 'win32') {
             delete process.env.APPDATA;
@@ -683,6 +690,22 @@ for (const [platform, relativeStore] of [
         }
     });
 }
+
+test('installation paths do not require a working selection or an open project', t => {
+    const root = fixture(t);
+    const selector = require('cocos-cli/engine-selection').createEngineSelector({ projectRoot: path.join(root, 'missing') });
+    const store = path.join(root, 'store');
+    writeGlobalEngineConfig({ selection: { type: 'custom', dirName: 'unregistered', version: '4.0.0' } });
+    assert.equal(selector.getDefaultEngineInstallPath(), store);
+    assert.equal(selector.getEngineInstallPath(), store);
+    const officialLocation = path.join(root, 'install');
+    writeGlobalEngineConfig({ officialLocation });
+    assert.equal(selector.getEngineInstallPath(), path.join(officialLocation, 'engines'));
+    assert.equal(fs.existsSync(officialLocation), false);
+    write(store, 'config.json', '{invalid');
+    assert.equal(selector.getDefaultEngineInstallPath(), store);
+    assert.throws(() => selector.getEngineInstallPath(), /config.json/);
+});
 
 test('default global file is independent of redirected installations and preserves unrelated data', t => {
     const home = fixture(t);

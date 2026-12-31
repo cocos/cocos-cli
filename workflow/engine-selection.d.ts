@@ -53,6 +53,8 @@ export interface EngineDirectoryOptions extends CustomEngineOptions {
 export function validateEngineDirectory(directory: string, options?: EngineDirectoryOptions): EngineDirectoryStatus;
 
 export interface EngineSelector {
+    getDefaultEngineInstallPath: typeof getDefaultEngineInstallPath;
+    getEngineInstallPath: typeof getEngineInstallPath;
     locateEngine(options?: Pick<SelectionOptions, 'explicitPath'>): EngineLocation;
     selectEngine(options?: Pick<SelectionOptions, 'explicitPath'>): EngineSelection;
     validateEngineDirectory(directory: string, options?: Omit<EngineDirectoryOptions, 'cliRoot'>): EngineDirectoryStatus;
@@ -67,6 +69,10 @@ export function createEngineSelector(options?: Pick<SelectionOptions, 'cliRoot' 
 export function locateEngine(options?: SelectionOptions): EngineLocation;
 export function selectEngine(options?: SelectionOptions): EngineSelection;
 export function globalEngineConfigPath(): string;
+/** Official engine directory before applying officialLocation. Honors COCOS_ENGINE_STORE. */
+export function getDefaultEngineInstallPath(): string;
+/** Effective official engine directory, including engines but excluding the version subdirectory. */
+export function getEngineInstallPath(): string;
 export function readProjectEngineConfig(projectRoot: string): ProjectSettings;
 export function writeProjectEngineConfig(projectRoot: string, changes: {
     selection?: EngineBinding | null;

@@ -388,5 +388,5 @@ function readEngineInstallation({ path: located, source, type, version: expected
 module.exports = {
     assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveRuntimeEnginePath, resolveEngineSelection, locateEngine,
     absoluteDirectory, sameInstallation, customPaths, uniqueCustomPaths, customCandidates, sdkDirectory, setSelection, readEngineIdentity, readEngineInstallation, updateMachine, isCustomPath, isDefaultOfficialPath,
-    globalEngineConfigPath, updateProjectPackage, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
+    globalEngineConfigPath, officialStore, updateProjectPackage, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
 };

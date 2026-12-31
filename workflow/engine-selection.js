@@ -6,13 +6,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
     absoluteDirectory, sameInstallation, isDefaultOfficialPath, customPaths, uniqueCustomPaths, customCandidates, sdkDirectory, setSelection, readEngineIdentity, readEngineInstallation, updateMachine,
-    locateEngine: locate, globalEngineConfigPath, readProjectEngineConfig, writeProjectEngineConfig,
+    locateEngine: locate, globalEngineConfigPath, officialStore, readProjectEngineConfig, writeProjectEngineConfig,
     readGlobalEngineConfig, writeGlobalEngineConfig,
 } = require('./engine-path');
-const { readManagedEngine } = require('./engine-parts');
+const { engineStoreRoot, readManagedEngine } = require('./engine-parts');
 const { checkEngineCompatibility } = require('./engine-compatibility');
 
 const defaultCliRoot = path.resolve(__dirname, '..');
+
+// PinK needs the version parent directories before any engine is selected or installed.
+function getDefaultEngineInstallPath() {
+    return engineStoreRoot();
+}
+
+function getEngineInstallPath() {
+    return officialStore(readGlobalEngineConfig());
+}
 
 function locateEngine(options = {}) {
     return locate(options.cliRoot ?? defaultCliRoot, options);
@@ -153,6 +162,7 @@ function createEngineSelector({ cliRoot = defaultCliRoot, projectRoot } = {}) {
     const root = path.resolve(cliRoot);
     const context = { cliRoot: root, projectRoot: projectRoot === undefined ? undefined : path.resolve(projectRoot) };
     return {
+        getDefaultEngineInstallPath, getEngineInstallPath,
         locateEngine: options => locateEngine({ ...options, ...context }),
         selectEngine: options => selectEngine({ ...options, ...context }),
         validateEngineDirectory: (directory, options) => validateEngineDirectory(directory, { ...options, cliRoot: root }),
@@ -166,7 +176,7 @@ function createEngineSelector({ cliRoot = defaultCliRoot, projectRoot } = {}) {
 
 module.exports = {
     createEngineSelector, validateEngineDirectory,
-    locateEngine, selectEngine, globalEngineConfigPath,
+    locateEngine, selectEngine, globalEngineConfigPath, getDefaultEngineInstallPath, getEngineInstallPath,
     readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
     addCustomEngine, listCustomEngines, inspectCustomEngine, activateCustomEngine, removeCustomEngine,
 };
