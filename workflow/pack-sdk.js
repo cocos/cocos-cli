@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const { parseArgs } = require('node:util');
 const semver = require('semver');
 const { assertSdkComplete, resolveEnginePath } = require('./engine-path');
+const { ENGINE_SDK_FILES } = require('./engine-compatibility');
 const { readGitCommit, hasGitChanges, runCommand } = require('./utils');
 const { platformArtifacts } = require('./build-simulator');
 const { foreignHostTool, assertQuickGameUnzip, requiredQuickGameTool } = require('./host-tools');
@@ -30,14 +31,13 @@ const ENGINE_SELECTION_FILES = [
 ];
 const CLI_ROOTS = [...CLI_TYPES, 'dist', 'static', 'docs/en', 'docs/zh', 'docs/dev/environment-setup.md', 'readme.md', 'README-zh.md', 'config.local.example.json', ...ENGINE_SELECTION_FILES, 'workflow/engine-diagnostics.js', 'workflow/build-simulator.js', 'workflow/build-simulator-runtime.js', 'workflow/simulator-artifact.js', 'workflow/utils.js', 'packages/cc-module', 'packages/engine-compiler/dist', 'packages/platforms', 'LICENSE'];
 const XCODE_TOOL = 'scripts/native-pack-tool/xcode';
-const ENGINE_COMPILER_OUTPUTS = ['bin/.cache/dev-cli/editor/loader.js', 'bin/.cache/dev-cli/web/loader.js', 'bin/.editor/web-adapter.js', 'bin/.editor/engine-adapter.js'];
 // Built-in class metadata extracted from bin/.cache/dev-cli by workflow/build-component-manifest.js.
 const BUILTIN_MANIFEST = 'bin/components.builtin.manifest.json';
 const BUILTIN_MANIFEST_CAPABILITY = 'builtin-class-manifest';
 const ENGINE_ROOTS = ['cocos', 'editor', 'exports', 'extensions', 'external', 'native', 'pal', 'templates', 'vendor', 'licenses', '@types', XCODE_TOOL, 'bin/.cache/dev-cli', 'bin/.declarations', 'bin/.editor', 'bin/adapter', 'bin/dev/cc-min', 'bin/simulator', 'bin/native-preview', BUILTIN_MANIFEST, 'cc.config.json', 'cc.config.schema.json', 'DebugInfos.json', 'DebugInfos.d.ts', 'predefine.ts', 'tsconfig.json', 'LICENSE', 'AUTHORS.txt'];
 const REQUIRED = {
     cli: [...CLI_TYPES, 'dist/cli.js', 'dist/index.js', ...ENGINE_SELECTION_FILES, 'workflow/engine-diagnostics.js', 'workflow/build-simulator.js', 'workflow/build-simulator-runtime.js', 'workflow/simulator-artifact.js', 'workflow/utils.js', 'packages/cc-module/loader.js', 'packages/cc-module/preload.js', 'packages/engine-compiler/dist/index.js'],
-    engine: ['cc.config.json', 'cocos/core/platform/macro.ts', 'editor/engine-features/render-config.json', ...ENGINE_COMPILER_OUTPUTS, 'bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts'],
+    engine: ENGINE_SDK_FILES,
 };
 const slash = value => value.split(path.sep).join('/');
 const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));

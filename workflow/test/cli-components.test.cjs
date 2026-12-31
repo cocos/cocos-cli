@@ -224,6 +224,10 @@ test('PinK can use the published entry without a CLI runtime or an installed eng
     await tar.extract({ file: entry.file, cwd: target, strip: 1 });
     assert.equal(read(path.join(target, 'package.json')).dependencies.semver, require('semver/package.json').version);
     assert.ok(fs.existsSync(path.join(target, 'workflow/engine-selection.d.ts')));
+    const engine = path.join(consumer, 'future');
+    write(engine, 'package.json', { version: '5.0.0' });
+    for (const file of Object.values(read(path.join(target, 'engine-compatibility.json')).requiredFiles).flat()) write(engine, file, {});
+    fs.unlinkSync(path.join(target, 'engine-compatibility.json'));
     fs.cpSync(semver, path.join(consumer, 'node_modules/semver'), { recursive: true });
     require('node:child_process').execFileSync(process.execPath, ['-e', `
         const assert = require('node:assert/strict');
@@ -233,6 +237,10 @@ test('PinK can use the published entry without a CLI runtime or an installed eng
         assert.equal(selector.resolveConfiguredEngine(), undefined);
         assert.equal(api.getDefaultEngineInstallPath(), process.env.COCOS_ENGINE_STORE);
         assert.equal(selector.getEngineInstallPath(), process.env.COCOS_ENGINE_STORE);
+        const dir = require('node:path').join(process.cwd(), 'future');
+        assert.deepEqual(api.validateEngineInstallation(dir), { path: dir, status: 'ready', version: '5.0.0' });
+        assert.equal(selector.validateEngineInstallation(dir).status, 'ready');
+        assert.equal(selector.validateEngineDirectory(dir).code, 'CLI_POLICY_INVALID');
         assert.equal(selector.validateEngineDirectory(process.env.COCOS_ENGINE_STORE).code, 'ENGINE_PATH_MISSING');
         assert.deepEqual(selector.listCustomEngines(), []);
         assert.equal(api.locateEngine().configured, false);

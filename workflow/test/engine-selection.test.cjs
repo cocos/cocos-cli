@@ -98,6 +98,56 @@ test('MCP rejects malformed ports and scene worker settings with JSON before imp
     }
 });
 
+test('PinK scans complete installations before selecting a compatible CLI', t => {
+    const api = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const dir = engine(root, 'future', '5.0.0');
+    const expected = { path: dir, version: '5.0.0', status: 'ready' };
+    write(root, 'store/config.json', '{broken');
+    write(root, 'package.json', '{broken');
+    const selector = api.createEngineSelector({ projectRoot: root, cliRoot: root });
+    assert.equal(api.validateEngineDirectory(dir).code, 'ENGINE_INCOMPATIBLE');
+    assert.equal(selector.validateEngineDirectory(dir).code, 'CLI_POLICY_INVALID');
+    const policy = require('../../engine-compatibility.json');
+    write(root, 'engine-compatibility.json', { ...policy, stable: '~5.0.0' });
+    assert.deepEqual(selector.validateEngineDirectory(dir), expected);
+
+    const read = fs.readFileSync;
+    const files = [];
+    t.mock.method(fs, 'readFileSync', (file, ...args) => {
+        files.push(file);
+        return read(file, ...args);
+    });
+    assert.deepEqual(api.validateEngineInstallation(dir), expected);
+    assert.deepEqual(selector.validateEngineInstallation(dir, { type: 'custom', version: '5.0.0' }), expected);
+    assert.ok(files.every(file => file.startsWith(dir + path.sep)), files.join(', '));
+});
+
+test('installation scans validate SDK metadata and build files independently of version support', t => {
+    const { validateEngineInstallation: scan } = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    assert.equal(scan('relative').code, 'ENGINE_PATH_INVALID');
+    assert.equal(scan(path.join(root, 'absent')).code, 'ENGINE_PATH_MISSING');
+    assert.equal(scan(engine(root, 'invalid', 'not-a-version')).code, 'ENGINE_METADATA_INVALID');
+    const version = '5.0.0-preview.1';
+    const dir = engine(root, 'future', version);
+    assert.equal(scan(dir).status, 'ready');
+    assert.equal(scan(dir, { version: '5.0.0' }).code, 'ENGINE_VERSION_MISMATCH');
+    write(dir, 'cc.config.json', '{broken');
+    assert.equal(scan(dir).code, 'ENGINE_METADATA_INVALID');
+    write(dir, 'cc.config.json', {});
+    const loader = 'bin/.cache/dev-cli/web/loader.js';
+    fs.unlinkSync(path.join(dir, loader));
+    assert.equal(scan(dir).code, 'ENGINE_BUILD_INCOMPLETE');
+    assert.equal(scan(dir).file, loader);
+    write(dir, '.engine-parts/engine.json', { schemaVersion: 1, engineVersion: version, revision: 'managed' });
+    assert.equal(scan(dir, { type: 'official' }).status, 'ready');
+    assert.equal(scan(dir, { type: 'custom' }).code, 'ENGINE_TYPE_MISMATCH');
+    fs.unlinkSync(path.join(dir, 'bin/.cache/dev-cli/editor/loader.js'));
+    assert.equal(scan(dir).code, 'ENGINE_BUILD_INCOMPLETE');
+    assert.equal(fs.existsSync(process.env.COCOS_ENGINE_STORE), false);
+});
+
 test('standalone directory validation returns stable reasons without touching project or global configuration', t => {
     const { validateEngineDirectory: check } = require('cocos-cli/engine-selection');
     const root = fixture(t);

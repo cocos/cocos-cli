@@ -10,7 +10,7 @@ const {
     readGlobalEngineConfig, writeGlobalEngineConfig,
 } = require('./engine-path');
 const { engineStoreRoot, readManagedEngine } = require('./engine-parts');
-const { checkEngineCompatibility } = require('./engine-compatibility');
+const { checkEngineCompatibility, checkEngineInstallation } = require('./engine-compatibility');
 
 const defaultCliRoot = path.resolve(__dirname, '..');
 
@@ -47,21 +47,28 @@ function registeredPath(settings, directory) {
     throw Object.assign(new Error(`Custom engine is not registered: ${directory}`), { code: 'ENGINE_NOT_REGISTERED', path: directory });
 }
 
-// Check either kind of installation in isolation, without reading project or machine bindings.
-function validateEngineDirectory(directory, { cliRoot = defaultCliRoot, type, version } = {}) {
+// Both scans share identity checks and diagnostics, but only the CLI check reads a policy.
+function inspectInstallation(directory, { type, version }, check) {
     const result = { path: directory };
     try {
         const { selection, managed } = readEngineInstallation({ path: directory, type, version });
         result.version = selection.version;
-        // The official installer acquires the Web part lazily. Other installations must be complete.
-        const profile = managed ? 'runtime' : 'web';
-        checkEngineCompatibility(selection, cliRoot, profile);
+        check(selection, managed);
         return { ...result, status: 'ready' };
     } catch (error) {
         const code = error.code ?? 'ENGINE_METADATA_INVALID';
         const status = code === 'ENGINE_PATH_MISSING' ? 'missing' : 'incompatible';
         return { ...result, status, code, reason: error.message, ...(error.file ? { file: error.file } : {}) };
     }
+}
+
+function validateEngineInstallation(directory, options = {}) {
+    return inspectInstallation(directory, options, checkEngineInstallation);
+}
+
+function validateEngineDirectory(directory, { cliRoot = defaultCliRoot, type, version } = {}) {
+    return inspectInstallation(directory, { type, version }, (selection, managed) =>
+        checkEngineCompatibility(selection, cliRoot, managed ? 'runtime' : 'web'));
 }
 
 function inspectCustomEngine(directory, options) {
@@ -180,6 +187,7 @@ function createEngineSelector({ cliRoot = defaultCliRoot, projectRoot } = {}) {
         resolveConfiguredEngine: () => resolveConfiguredEngine(context),
         locateEngine: options => locateEngine({ ...options, ...context }),
         selectEngine: options => selectEngine({ ...options, ...context }),
+        validateEngineInstallation,
         validateEngineDirectory: (directory, options) => validateEngineDirectory(directory, { ...options, cliRoot: root }),
         inspectCustomEngine: (directory, options) => inspectCustomEngine(directory, { ...options, cliRoot: root }),
         addCustomEngine: (directory, options) => addCustomEngine(directory, { ...options, cliRoot: root }),
@@ -190,7 +198,7 @@ function createEngineSelector({ cliRoot = defaultCliRoot, projectRoot } = {}) {
 }
 
 module.exports = {
-    createEngineSelector, validateEngineDirectory,
+    createEngineSelector, validateEngineInstallation, validateEngineDirectory,
     resolveConfiguredEngine, locateEngine, selectEngine, globalEngineConfigPath, getDefaultEngineInstallPath, getEngineInstallPath,
     readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
     addCustomEngine, listCustomEngines, inspectCustomEngine, activateCustomEngine, removeCustomEngine,

@@ -123,9 +123,25 @@ const currentDir = engines.getEngineInstallPath();
 - `getDefaultEngineInstallPath()` 返回平台默认目录或 `COCOS_ENGINE_STORE`，不读取全局配置文件。
 - `getEngineInstallPath()` 每次读取全局配置。设置了 `officialLocation` 时返回 `<officialLocation>/engines`，否则返回默认目录。配置文件损坏时会报错，避免误用其他目录。
 
-#### 检查任意引擎目录
+#### 扫描本地引擎安装
 
-`validateEngineDirectory(directory, options)` 只检查给定的绝对路径，不读写项目和全局绑定，也不要求先登记目录。PinK 可以为每个项目或候选 CLI 单独创建选版实例。实例只保留创建时传入的目录，每次调用都会重新读取相关文件。
+PinK 尚未选择 CLI 时，调用 `validateEngineInstallation(directory, options)` 检查引擎自身。传入引擎根目录的绝对路径，可选填 `type` 和预期的精确 `version`。接口不读取项目配置、全局绑定或 CLI 兼容性策略，不加载引擎代码，也不会下载分包。通过选择器实例调用时同样忽略实例绑定的 CLI。
+
+```js
+const { validateEngineInstallation } = require('cocos-cli/engine-selection');
+const installation = validateEngineInstallation(directory);
+if (installation.status === 'ready') {
+    console.log(installation.path, installation.version);
+} else {
+    console.warn(installation.code, installation.reason, installation.file);
+}
+```
+
+扫描会检查版本格式、引擎元数据、安装标记、配置文件和 SDK 必需文件。`ready` 表示安装完整。目录不存在时返回 `missing`，其他校验失败返回 `incompatible`，具体原因见 `code`。扫描不会返回 `ENGINE_INCOMPATIBLE` 或 `CLI_POLICY_INVALID`。
+
+#### 校验候选 CLI 与引擎的兼容性
+
+选出候选 CLI 后，调用 `validateEngineDirectory(directory, { cliRoot })` 校验该 CLI 的版本范围和文件要求。省略 `cliRoot` 时使用模块自带的 CLI 策略。也可为每个候选 CLI 创建选版实例。两种校验都不要求先登记引擎目录。
 
 ```js
 const selector = engines.createEngineSelector({ projectRoot, cliRoot });
@@ -140,7 +156,7 @@ if (check.status === 'ready') {
 }
 ```
 
-`type` 可省略。官方分包安装的引擎按运行时要求检查，Web 分包可延后安装。完整安装和自定义引擎需同时具备运行时和 Web 产物。传入 `type: 'custom'` 还会拒绝官方分包的安装标记。只在 `ready` 时允许启用。失败时可按 `code` 显示简短文案，在详情中展示 `reason` 和可选的 `file`。
+`type` 可省略。官方分包安装的引擎按运行时要求检查，Web 分包可延后安装。完整安装和自定义引擎需同时具备运行时和 Web 产物。传入 `type: 'custom'` 还会拒绝官方分包的安装标记。候选 CLI 校验返回 `ready` 后才可启用。失败时可按 `code` 显示简短文案，在详情中展示 `reason` 和可选的 `file`。
 
 | 错误码 | 面板提示建议 |
 | --- | --- |

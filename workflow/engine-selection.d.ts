@@ -42,20 +42,27 @@ export interface CustomEngineOptions {
     /** Expected version from the panel. Checked again before activation. */
     version?: string;
 }
-export type EngineValidationCode =
+export type EngineInstallationCode =
     | 'ENGINE_PATH_INVALID' | 'ENGINE_PATH_MISSING' | 'ENGINE_PATH_UNREADABLE'
     | 'ENGINE_METADATA_INVALID' | 'ENGINE_VERSION_MISMATCH' | 'ENGINE_TYPE_MISMATCH'
-    | 'ENGINE_SELECTION_AMBIGUOUS' | 'ENGINE_BUILD_INCOMPLETE' | 'ENGINE_INCOMPATIBLE' | 'CLI_POLICY_INVALID';
+    | 'ENGINE_BUILD_INCOMPLETE';
+export type EngineValidationCode = EngineInstallationCode | 'ENGINE_SELECTION_AMBIGUOUS' | 'ENGINE_INCOMPATIBLE' | 'CLI_POLICY_INVALID';
 
-export type EngineDirectoryStatus =
+type ValidationStatus<Code extends EngineValidationCode> =
     | { path: string; status: 'ready'; version: string }
-    | { path: string; status: 'missing' | 'incompatible'; code: EngineValidationCode; reason: string; file?: string; version?: string };
+    | { path: string; status: 'missing' | 'incompatible'; code: Code; reason: string; file?: string; version?: string };
+export type EngineInstallationStatus = ValidationStatus<EngineInstallationCode>;
+export type EngineDirectoryStatus = ValidationStatus<EngineValidationCode>;
 export type CustomEngineStatus = EngineDirectoryStatus;
 
 export interface EngineDirectoryOptions extends CustomEngineOptions {
     /** Omit to detect managed official installations automatically. */
     type?: EngineBinding['type'];
 }
+export type EngineInstallationOptions = Omit<EngineDirectoryOptions, 'cliRoot'>;
+/** Validate Engine SDK identity and installed files without reading any CLI or project policy. */
+export function validateEngineInstallation(directory: string, options?: EngineInstallationOptions): EngineInstallationStatus;
+/** Also require compatibility with the supplied CLI, defaulting to the CLI containing this module. */
 export function validateEngineDirectory(directory: string, options?: EngineDirectoryOptions): EngineDirectoryStatus;
 
 export interface EngineSelector {
@@ -64,7 +71,8 @@ export interface EngineSelector {
     resolveConfiguredEngine(): ConfiguredEngine | undefined;
     locateEngine(options?: Pick<SelectionOptions, 'explicitPath'>): EngineLocation;
     selectEngine(options?: Pick<SelectionOptions, 'explicitPath'>): EngineSelection;
-    validateEngineDirectory(directory: string, options?: Omit<EngineDirectoryOptions, 'cliRoot'>): EngineDirectoryStatus;
+    validateEngineInstallation: typeof validateEngineInstallation;
+    validateEngineDirectory(directory: string, options?: EngineInstallationOptions): EngineDirectoryStatus;
     inspectCustomEngine(directory: string, options?: { version?: string }): CustomEngineStatus;
     addCustomEngine(directory: string, options?: { version?: string }): CustomEngineStatus;
     listCustomEngines(): ReturnType<typeof listCustomEngines>;
