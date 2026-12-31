@@ -130,9 +130,9 @@ node dist/cli.js doctor --project D:/projects/game --json
 node dist/cli.js doctor --project D:/projects/game --engine-path D:/engines/custom --json
 ```
 
-安装 CLI 命令后可用 `cocos doctor`。带 `--project` 时会读取项目的引擎路径和版本要求。不指定项目时，使用命令行引擎路径或本机默认值。退出码 0 表示版本、SDK 清单（如存在）和 Web 所需文件通过检查。检查失败返回 1，原因记录在 `errors`。
+安装 CLI 命令后可用 `cocos doctor`。带 `--project` 时会读取项目的引擎路径和版本要求。不指定项目时，使用命令行引擎路径或本机默认值。退出码 0 表示版本、SDK 清单（如存在）和 Web 所需文件通过检查，或者默认引擎还没安装、会在第一次打开工程时下载。后一种情况不下载引擎，`engine` 为 null，`enginePending` 为 true。指定的引擎路径不存在时检查失败，返回 1，原因记录在 `errors`。已装的默认引擎比下载源的默认版本旧时，检查仍通过，并在 `warnings` 和 `engineUpdate` 里写出正在使用的版本和下载源的默认版本。
 
-JSON 包含 schemaVersion、ok、cli、environment（Node / 平台 / 架构 / ABI）、engine（实际路径 / version / revision / source）、compatibility、runtimeInterfaces、lastInitialization、warnings 和 errors。CLI 的 --version 与报告均从 package.json 读取。source 为 explicit、project 或 default，default 涵盖本机配置和默认目录。
+JSON 包含 schemaVersion、ok、cli、environment（Node / 平台 / 架构 / ABI）、engine（实际路径 / version / revision / source）、enginePending、engineUpdate、compatibility、runtimeInterfaces、lastInitialization、warnings 和 errors。CLI 的 --version 与报告均从 package.json 读取。source 为 explicit、project 或 default，default 涵盖本机配置和默认目录。
 
 doctor 只读项目设置和上次初始化记录，不迁移或保存项目，也不执行引擎代码。版本和文件检查通过并不证明模块接口或项目构建通过，runtimeInterfaces 始终为 not-tested。自定义源码没有 revision 时输出 null 和警告。
 

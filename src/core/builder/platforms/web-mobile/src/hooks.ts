@@ -19,7 +19,10 @@ export async function onAfterInit(options: IInterBuildTaskOption<'web-mobile'>, 
     if (options.server && !options.server.endsWith('/')) {
         options.server += '/';
     }
-    options.generateCompileConfig = false;
+    // Parent builds read each child's saved options during cascading stages.
+    if (!options.parentTaskId) {
+        options.generateCompileConfig = false;
+    }
 }
 
 export function onAfterBundleInit(options: IInterBuildTaskOption<'web-mobile'>) {

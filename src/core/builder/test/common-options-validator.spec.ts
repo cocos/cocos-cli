@@ -50,6 +50,39 @@ describe('common-options-validator', () => {
             expect(await checkBuildCommonOptionsByKey('server', 'old-invalid-url', { useBuiltinServer } as any)).toMatchObject({ valid: true });
         });
     });
+    describe('scene import failures', () => {
+        it('aborts scenes validation when a default scene failed to import', async () => {
+            const assetManager = (await import('../../assets/manager/asset')).default;
+            (assetManager.queryAssets as jest.Mock).mockImplementation((query: { ccType?: string }) => {
+                if (query.ccType === 'cc.SceneAsset') {
+                    return [{
+                        url: 'db://assets/qa.scene',
+                        uuid: 'qa-scene-uuid',
+                        invalid: true,
+                        imported: false,
+                    }];
+                }
+                return [];
+            });
+            (assetManager.queryAsset as jest.Mock).mockReturnValue({
+                url: 'db://assets/qa.scene',
+                uuid: 'qa-scene-uuid',
+                invalid: true,
+                imported: false,
+            });
+            const { checkBuildCommonOptionsByKey } = await import('../share/common-options-validator');
+            await expect(checkBuildCommonOptionsByKey('scenes', [], {} as any)).resolves.toMatchObject({
+                valid: false,
+                level: 'error',
+                fixedValue: null,
+            });
+            await expect(checkBuildCommonOptionsByKey('startScene', '', {} as any)).resolves.toMatchObject({
+                valid: false,
+                level: 'error',
+                fixedValue: null,
+            });
+        });
+    });
     beforeEach(() => {
         jest.clearAllMocks();
         mockGetInfo.mockReturnValue({ version: 'test' });

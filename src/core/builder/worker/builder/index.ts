@@ -106,7 +106,7 @@ export class BuildTask extends BuildTaskCore {
         // A saved task may bypass plugin option validation (skipCheck).
         if (!options.preview && !bundleOnly) {
             if (options.scenes?.length) {
-                const checked = checkScenes(options.scenes);
+                const checked = checkScenes(options.scenes, options.bundleConfigs);
                 if (checked instanceof Error) throw checked;
             }
             if (options.startScene) {
