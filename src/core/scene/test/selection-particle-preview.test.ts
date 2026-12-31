@@ -139,6 +139,33 @@ describe('SelectionService particle preview', () => {
         expect(sibling.active).toBe(false);
     });
 
+    it.each(['replace', 'unselect'])('restores the overlap of nested preview groups after %s', method => {
+        const root = mockCreateNode();
+        const group = mockCreateNode([], root);
+        const inner = new mockParticleSystem2D();
+        const sibling = new mockParticleSystem2D();
+        indexNode('A', mockCreateNode([particle], root));
+        indexNode('Group/B', mockCreateNode([inner], group));
+        mockCreateNode([sibling], group);
+
+        selection.replace(['A', 'Group/B']);
+        expect(sibling.active).toBe(true);
+        if (method === 'replace') selection.replace(['Group/B']);
+        else selection.unselect('A');
+
+        expect(particle.active).toBe(false);
+        expect(inner.active).toBe(true);
+        expect(sibling.active).toBe(true);
+
+        selection.replace(['A', 'Group/B']);
+        if (method === 'replace') selection.replace(['A']);
+        else selection.unselect('Group/B');
+
+        expect(particle.active).toBe(true);
+        expect(inner.active).toBe(true);
+        expect(sibling.active).toBe(true);
+    });
+
     it('keeps the enabled, preview and active guards across descendant emitters', () => {
         const disabled = new mockParticleSystem2D();
         disabled.enabledInHierarchy = false;

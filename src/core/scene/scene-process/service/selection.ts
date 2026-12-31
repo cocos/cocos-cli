@@ -39,17 +39,37 @@ interface SelectionEntry {
     uuid: string;
 }
 
-// Losing focus stops the entire group. Resume each affected group once, without
-// invoking unrelated focus hooks on retained nodes.
-function resumeRetainedParticlePreviews(stopped: Set<Node>, retained: Iterable<SelectionEntry>): void {
+function isInParticleGroup(node: Node, roots: ReadonlySet<Node>): boolean {
+    for (let current: Node | null = node; current; current = current.parent) {
+        if (roots.has(current)) return true;
+    }
+    return false;
+}
+
+function resumeRetainedParticlePreviews(stopped: ReadonlySet<Node>, retained: Iterable<SelectionEntry>): void {
+    const retainedRoots = new Set<Node>();
     for (const entry of retained) {
-        if (!stopped.size) break;
         if (!entry.uuid) continue;
         try {
             const emitter = getEditorNodeByUuid(entry.uuid)?.getComponent(ParticleSystem2D);
-            if (!emitter) continue;
-            const root = particleGroupRoot(emitter);
-            if (stopped.delete(root)) resumeParticlePreview(root);
+            if (emitter) retainedRoots.add(particleGroupRoot(emitter));
+        } catch (e) {
+            console.error('[Selection] particle preview error:', e);
+        }
+    }
+
+    // Either group can contain the other. Only the deeper subtree lost focus
+    // and still belongs to the selection, including its unselected emitters.
+    const overlap = new Set<Node>();
+    for (const root of retainedRoots) {
+        if (isInParticleGroup(root, stopped)) overlap.add(root);
+    }
+    for (const root of stopped) {
+        if (isInParticleGroup(root, retainedRoots)) overlap.add(root);
+    }
+    for (const root of overlap) {
+        try {
+            resumeParticlePreview(root);
         } catch (e) {
             console.error('[Selection] particle preview error:', e);
         }
