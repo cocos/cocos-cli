@@ -59,13 +59,15 @@ function absoluteDirectory(value) {
 }
 
 function validateEngineSdk(sdk, file) {
-    if (!sdk || typeof sdk !== 'object' || Array.isArray(sdk)) throw new Error(`cocos.toolchain.engine in ${file} must be an object`);
-    if (sdk.type !== 'official' && sdk.type !== 'custom') throw new Error(`cocos.toolchain.engine.type in ${file} must be official or custom`);
-    validateVersion(sdk.version, `cocos.toolchain.engine.version in ${file}`);
-    if (sdk.type === 'custom' && !absoluteDirectory(sdk.path)) {
-        throw new Error(`cocos.toolchain.engine.path in ${file} must be an absolute directory. Add the custom engine again.`);
+    if (!sdk || typeof sdk !== 'object' || Array.isArray(sdk)) throw new Error(`engineSdk.selection in ${file} must be an object`);
+    if (sdk.type !== 'official' && sdk.type !== 'custom') throw new Error(`engineSdk.selection.type in ${file} must be official or custom`);
+    validateVersion(sdk.version, `engineSdk.selection.version in ${file}`);
+    if ('path' in sdk) throw new Error(`engineSdk.selection.path in ${file} is not supported. Register paths in engineSdk.customEngines.`);
+    if (sdk.type === 'custom' && (typeof sdk.dirName !== 'string' || !sdk.dirName || sdk.dirName.trim() !== sdk.dirName
+        || sdk.dirName === '.' || sdk.dirName === '..' || /[\\/:\0]/.test(sdk.dirName))) {
+        throw new Error(`engineSdk.selection.dirName in ${file} must be a single directory name`);
     }
-    if (sdk.type === 'official' && 'path' in sdk) throw new Error(`cocos.toolchain.engine.path in ${file} is only valid for custom engines`);
+    if (sdk.type === 'official' && 'dirName' in sdk) throw new Error(`engineSdk.selection.dirName in ${file} is only valid for custom engines`);
     return sdk;
 }
 
@@ -76,13 +78,11 @@ function projectFile(projectRoot) {
     return path.join(projectRoot, 'package.json');
 }
 
-const TOOLCHAIN = 'cocos.toolchain';
-
-function toolchain(config, file) {
-    const value = config[TOOLCHAIN];
+function engineSettings(config, file) {
+    const value = config.engineSdk;
     if (value === undefined) return {};
-    if (!value || typeof value !== 'object' || Array.isArray(value) || value.formatVersion !== 1) {
-        throw new Error(`Expected cocos.toolchain.formatVersion 1 in ${file}`);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error(`Expected engineSdk to be an object in ${file}`);
     }
     return value;
 }
@@ -90,23 +90,22 @@ function toolchain(config, file) {
 /** A fallback CLI never constrains engine selection. */
 function readProjectEngineConfig(projectRoot) {
     const file = projectFile(projectRoot);
-    const pkg = readObject(file, true);
-    const { engine } = toolchain(pkg, file);
+    const { selection, fallbackCli } = engineSettings(readObject(file, true), file);
     const bindings = {};
-    if (engine !== undefined) bindings.engine = validateEngineSdk(engine, file);
-    if (pkg.fallbackCli !== undefined) bindings.fallbackCli = pkg.fallbackCli;
+    if (selection !== undefined) bindings.selection = validateEngineSdk(selection, file);
+    if (fallbackCli !== undefined) bindings.fallbackCli = fallbackCli;
     return bindings;
 }
 
 function readGlobalEngineConfig() {
     const file = globalEngineConfigPath();
-    return toolchain(readObject(file, true), file);
+    return engineSettings(readObject(file, true), file);
 }
 
 function officialStore(config) {
     if (config.officialLocation === undefined) return engineStoreRoot();
     if (!absoluteDirectory(config.officialLocation)) {
-        throw new Error(`cocos.toolchain.officialLocation in ${globalEngineConfigPath()} must be an absolute directory`);
+        throw new Error(`engineSdk.officialLocation in ${globalEngineConfigPath()} must be an absolute directory`);
     }
     return path.join(config.officialLocation, 'engines');
 }
@@ -138,35 +137,30 @@ function updateProjectPackage(projectRoot, change) {
     return updateConfig(fs.realpathSync(projectFile(projectRoot)), change);
 }
 
-function setEngine(target, engine, file) {
+function setSelection(target, engine, file) {
     if (engine === null) {
-        delete target.engine;
+        delete target.selection;
         return;
     }
     validateEngineSdk(engine, file);
-    target.engine = { type: engine.type, version: engine.version };
-    if (engine.type === 'custom') target.engine.path = path.normalize(engine.path);
+    target.selection = { type: engine.type, version: engine.version };
+    if (engine.type === 'custom') target.selection.dirName = engine.dirName;
 }
 
 /** Patch the project bindings independently. An explicit null clears that binding. */
 function writeProjectEngineConfig(projectRoot, changes) {
     updateProjectPackage(projectRoot, (pkg, file) => {
-        if (Object.hasOwn(changes, 'engine')) {
-            const settings = toolchain(pkg, file);
-            setEngine(settings, changes.engine, file);
-            if (Object.keys(settings).some(key => key !== 'formatVersion')) {
-                pkg[TOOLCHAIN] = { formatVersion: 1, ...settings };
-            } else {
-                delete pkg[TOOLCHAIN];
-            }
-        }
+        const settings = engineSettings(pkg, file);
+        if (Object.hasOwn(changes, 'selection')) setSelection(settings, changes.selection, file);
         if (Object.hasOwn(changes, 'fallbackCli')) {
-            if (changes.fallbackCli === null) delete pkg.fallbackCli;
+            if (changes.fallbackCli === null) delete settings.fallbackCli;
             else {
-                validateVersion(changes.fallbackCli?.version, 'fallbackCli.version');
-                pkg.fallbackCli = { version: changes.fallbackCli.version };
+                validateVersion(changes.fallbackCli?.version, 'engineSdk.fallbackCli.version');
+                settings.fallbackCli = { version: changes.fallbackCli.version };
             }
         }
+        if (Object.keys(settings).length) pkg.engineSdk = settings;
+        else delete pkg.engineSdk;
     });
 }
 
@@ -174,16 +168,16 @@ function updateMachine(change) {
     const file = globalEngineConfigPath();
     fs.mkdirSync(path.dirname(file), { recursive: true });
     updateConfig(file, config => {
-        const settings = toolchain(config, file);
+        const settings = engineSettings(config, file);
         change(settings, file);
-        config[TOOLCHAIN] = { formatVersion: 1, ...settings };
+        config.engineSdk = settings;
     }, true);
 }
 
 /** Only replace requested fields. Registering an engine does not activate it. */
 function writeGlobalEngineConfig(changes) {
     updateMachine((settings, file) => {
-        if (Object.hasOwn(changes, 'engine')) setEngine(settings, changes.engine, file);
+        if (Object.hasOwn(changes, 'selection')) setSelection(settings, changes.selection, file);
         if (Object.hasOwn(changes, 'officialLocation')) {
             if (changes.officialLocation === null) delete settings.officialLocation;
             else {
@@ -208,8 +202,8 @@ function checkLegacyEngineSettings(projectRoot) {
             throw new Error(`engineSdk in ${file} must be an object. Fix the legacy setting or migrate it to package.json.`);
         }
         if (engineSdk.path === undefined && engineSdk.version === undefined) continue;
-        throw new Error(`Migrate engineSdk from ${file} to package.json (cocos.toolchain.engine) before selecting an engine. `
-            + 'Set type and version, plus an absolute path for custom engines, or use --engine-path for this run.');
+        throw new Error(`Migrate engineSdk from ${file} to package.json (engineSdk.selection) before selecting an engine. `
+            + 'Set type and version, plus dirName for registered custom engines, or use --engine-path for this run.');
     }
 }
 
@@ -229,8 +223,25 @@ function sameInstallation(left, right) {
     return !path.relative(left, right) || !path.relative(installationPath(left), installationPath(right));
 }
 
+// The binding is portable. Only the local registry contains absolute paths.
+function customCandidates(machine, sdk) {
+    const named = customPaths(machine).filter(dir => path.basename(dir) === sdk.dirName);
+    if (named.length <= 1) return named; // Preserve missing/invalid directory diagnostics for a unique name.
+    return named.filter(dir => {
+        try { return readObject(path.join(dir, 'package.json')).version === sdk.version; }
+        catch { return false; } // Broken registrations remain visible in the panel.
+    });
+}
+
 function sdkDirectory(machine, sdk) {
-    return sdk.type === 'custom' ? path.normalize(sdk.path) : path.join(officialStore(machine), sdk.version);
+    if (sdk.type === 'official') return path.join(officialStore(machine), sdk.version);
+    const candidates = customCandidates(machine, sdk);
+    if (candidates.length !== 1) {
+        const reason = candidates.length ? 'Multiple registered custom engines match' : 'No registered custom engine matches';
+        throw Object.assign(new Error(`${reason} ${sdk.dirName} @ ${sdk.version} in ${globalEngineConfigPath()}. Check engineSdk.customEngines.`),
+            { code: candidates.length ? 'ENGINE_SELECTION_AMBIGUOUS' : 'ENGINE_NOT_REGISTERED' });
+    }
+    return path.resolve(candidates[0]);
 }
 
 function customPaths(config) {
@@ -254,13 +265,12 @@ function uniqueCustomPaths(paths) {
 }
 
 function isDefaultOfficialPath(selected, machine) {
-    return machine.engine?.type === 'official' && typeof machine.engine.version === 'string'
-        && sameInstallation(selected, sdkDirectory(machine, machine.engine));
+    return machine.selection?.type === 'official' && typeof machine.selection.version === 'string'
+        && sameInstallation(selected, sdkDirectory(machine, machine.selection));
 }
 
-function isCustomPath(selected, project, config = readGlobalEngineConfig()) {
-    return [project, config.engine].some(sdk => sdk?.type === 'custom' && absoluteDirectory(sdk.path)
-        && sameInstallation(selected, sdk.path)) || customPaths(config).some(entry => sameInstallation(selected, entry));
+function isCustomPath(selected, config = readGlobalEngineConfig()) {
+    return customPaths(config).some(entry => sameInstallation(selected, entry));
 }
 
 /** Select a directory without loading the engine. An explicit path still has to match the project's version. */
@@ -276,22 +286,22 @@ function locateEngine(root, options) {
 function locateConfiguredEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
     // Older game tools pass a settings snapshot, sometimes with a type field.
     // A project on disk always takes its binding from package.json.
-    const project = projectRoot ? readProjectEngineConfig(projectRoot).engine
+    const project = projectRoot ? readProjectEngineConfig(projectRoot).selection
         : projectConfig === undefined ? undefined : validateEngineSdk(projectConfig, 'project configuration');
     if (explicitPath !== undefined) {
         const selected = resolveEnginePath(root, explicitPath);
         let config = {};
         try { config = readGlobalEngineConfig(); } catch { /* An explicit path can bypass broken global settings. */ }
-        const type = isCustomPath(selected, project, config) ? 'custom' : undefined;
+        const type = isCustomPath(selected, config) ? 'custom' : undefined;
         return { path: selected, source: 'explicit', configured: true, version: project?.version, type };
     }
     if (projectRoot && !project) checkLegacyEngineSettings(projectRoot);
     const machine = readGlobalEngineConfig();
-    const sdk = project ?? (machine.engine === undefined ? undefined : validateEngineSdk(machine.engine, globalEngineConfigPath()));
+    const sdk = project ?? (machine.selection === undefined ? undefined : validateEngineSdk(machine.selection, globalEngineConfigPath()));
     if (sdk) {
         const selected = sdkDirectory(machine, sdk);
         // Registered custom directories remain protected even while inactive.
-        const conflict = sdk.type === 'official' ? isCustomPath(selected, project, machine)
+        const conflict = sdk.type === 'official' ? isCustomPath(selected, machine)
             : isDefaultOfficialPath(selected, machine);
         if (conflict) {
             throw new Error(`The official and custom engines resolve to the same directory: ${selected}. `
@@ -301,11 +311,11 @@ function locateConfiguredEngine(root, { explicitPath, projectRoot, projectConfig
     }
     const cliRoot = path.resolve(root);
     const configured = configuredEnginePath(cliRoot);
-    if (configured) return { path: configured, source: 'default', configured: true, type: isCustomPath(configured, project, machine) ? 'custom' : undefined };
+    if (configured) return { path: configured, source: 'default', configured: true, type: isCustomPath(configured, machine) ? 'custom' : undefined };
     const store = officialStore(machine);
     const bundled = path.join(cliRoot, 'packages', 'engine');
     const selected = fs.existsSync(path.join(bundled, 'package.json')) ? bundled : findManagedEngine(cliRoot, { store }) ?? bundled;
-    return { path: selected, source: 'default', configured: false, store, type: isCustomPath(selected, project, machine) ? 'custom' : undefined };
+    return { path: selected, source: 'default', configured: false, store, type: isCustomPath(selected, machine) ? 'custom' : undefined };
 }
 
 function resolveRuntimeEnginePath(root, explicitPath, version) {
@@ -362,7 +372,7 @@ function readEngineInstallation({ path: located, source, type, version: expected
         code = 'ENGINE_VERSION_MISMATCH';
         if (managed && managed.engineVersion !== pkg.version) throw new Error('Downloaded engine parts belong to a different engine version than package.json.version');
         const revision = metadata?.revision ?? managed?.revision;
-        if (expected !== undefined && pkg.version !== expected) throw new Error(`cocos.toolchain.engine.version requires ${expected}; actual ${pkg.version}`);
+        if (expected !== undefined && pkg.version !== expected) throw new Error(`engineSdk.selection.version requires ${expected}; actual ${pkg.version}`);
         return { selection: { path: selected, version: pkg.version, revision, source }, managed: !!managed };
     } catch (error) {
         if (error.code === 'EACCES' || error.code === 'EPERM') code = 'ENGINE_PATH_UNREADABLE';
@@ -373,6 +383,6 @@ function readEngineInstallation({ path: located, source, type, version: expected
 
 module.exports = {
     assertSdkComplete, resolveConfiguredEnginePath, resolveEnginePath, resolveRuntimeEnginePath, resolveEngineSelection, locateEngine,
-    absoluteDirectory, sameInstallation, customPaths, uniqueCustomPaths, readEngineIdentity, readEngineInstallation, updateMachine, isCustomPath, isDefaultOfficialPath,
+    absoluteDirectory, sameInstallation, customPaths, uniqueCustomPaths, customCandidates, sdkDirectory, setSelection, readEngineIdentity, readEngineInstallation, updateMachine, isCustomPath, isDefaultOfficialPath,
     globalEngineConfigPath, updateProjectPackage, readProjectEngineConfig, writeProjectEngineConfig, readGlobalEngineConfig, writeGlobalEngineConfig,
 };

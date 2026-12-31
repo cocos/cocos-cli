@@ -20,40 +20,48 @@
 CLI 和 PinK 共用 `cocos-cli/engine-selection`。按以下顺序选择，命中后如有错误会报告具体原因，不会自动换用低优先级引擎。
 
 1. 本次调用的 `explicitPath`（CLI 命令行 `--engine-path` 或启动参数 `enginePath`）。相对路径从当前工作目录解析，版本仍须符合项目要求。
-2. 项目根目录 `package.json` 中的 `cocos.toolchain` 对象里的 `engine`。
-3. 本机 `~/.cocos/engines/config.json` 中的 `cocos.toolchain` 对象里的 `engine`。
+2. 项目根目录 `package.json` 中的 `engineSdk.selection`。
+3. 本机 `~/.cocos/engines/config.json` 中的 `engineSdk.selection`。
 4. CLI 根目录 `config.local.json` 的 `enginePath`，然后是内置 `packages/engine`，最后是已下载且兼容的最新完整基础分包。首次安装时 CLI 使用下载源的默认版本。
 
 ### 项目配置
 
-`package.json` 使用字面键名 `"cocos.toolchain"`。省略 `engine` 即可跟随全局默认。顶层的 `fallbackCli.version` 仅记录 PinK 最近成功使用的备用 CLI，不参与引擎选择。
+`package.json` 的 `engineSdk.selection` 指定项目引擎。省略 `selection` 即可跟随全局默认。`engineSdk.fallbackCli.version` 仅记录 PinK 最近成功使用的备用 CLI，不参与引擎选择。
 
 ```json
 {
-  "cocos.toolchain": {
-    "formatVersion": 1,
-    "engine": { "type": "custom", "path": "D:/Projects/GameA/engine", "version": "4.0.0" }
-  },
-  "fallbackCli": { "version": "0.2.0-beta.2" }
-}
-```
-
-官方引擎只需指定 `type` 和完整版本号。自定义引擎还须指定本机绝对路径 `path`，换机后目录不同时需重新指定。加载前会核对引擎的 `package.json.version`。项目已指定的自定义引擎不依赖本机列表。
-
-### 本机配置
-
-在 `~/.cocos/engines/config.json` 中，`engine` 指定全局默认引擎，`customEngines` 仅记录手动添加的目录。添加目录不会切换引擎。
-
-```json
-{
-  "cocos.toolchain": {
-    "formatVersion": 1,
-    "officialLocation": "D:/Cocos/cocos-default",
-    "customEngines": ["D:/Projects/GameA/engine", "E:/Projects/GameB/engine"],
-    "engine": { "type": "official", "version": "4.0.0-beta.2" }
+  "engineSdk": {
+    "selection": { "type": "official", "version": "4.0.0-beta.3" },
+    "fallbackCli": { "version": "0.2.0-beta.2" }
   }
 }
 ```
+
+自定义引擎需填写目录名 `dirName` 和完整版本号。项目中不保存本机绝对路径。
+
+```json
+{
+  "engineSdk": {
+    "selection": { "type": "custom", "version": "4.0.0-beta.3", "dirName": "engine-01" }
+  }
+}
+```
+
+### 本机配置
+
+在 `~/.cocos/engines/config.json` 中，`engineSdk.selection` 指定全局默认引擎。`engineSdk.customEngines` 记录本机手动添加的绝对路径，添加目录不会切换引擎。
+
+```json
+{
+  "engineSdk": {
+    "selection": { "type": "custom", "version": "4.0.0-beta.3", "dirName": "engine-01" },
+    "officialLocation": "D:/Cocos/cocos-default",
+    "customEngines": ["D:/Projects/GameA/engine-01", "E:/Projects/GameB/engine"]
+  }
+}
+```
+
+CLI 和 PinK 按路径末级目录名和引擎 `package.json.version` 匹配自定义引擎。换机时只需在新设备上登记同名同版本的目录。未登记时报告 `ENGINE_NOT_REGISTERED`，同名同版本对应多条路径时报告 `ENGINE_SELECTION_AMBIGUOUS`。移除重复记录或更改目录名后重新添加即可。
 
 官方引擎安装在 `<officialLocation>/engines/<version>`，默认在 `~/.cocos/engines/<version>`。`COCOS_ENGINE_STORE` 可替换默认目录及其中的 `config.json`。Windows 路径请包含盘符或使用 UNC 共享路径。自定义目录不能与官方安装目录重合，不能包含官方安装器的 `.engine-parts/engine.json`。CLI 不会向自定义目录补装官方分包。
 
@@ -123,13 +131,13 @@ if (item.status === 'ready') {
 }
 ```
 
-- `inspectCustomEngine(directory)` 只检查目录。列表还带有 `selected`。目录失效时状态为 `missing`，构建产物缺失、元数据错误、版本不匹配或 CLI 不兼容时为 `incompatible`，两者都提供 `reason`。仅 `ready` 可启用。重复添加同一目录会抛出 `EEXIST`。
-- `await engines.removeCustomEngine(directory)` 只移除本机记录并清除匹配的全局默认值，保留磁盘文件和项目绑定。用户确认同时移除文件后，宿主可传入第二个参数 `{ trashItem: dir => shell.trashItem(dir) }`。回收失败时保留记录。
-- `readProjectEngineConfig(projectRoot)` 返回已设置的 `engine` 和 `fallbackCli`，`readGlobalEngineConfig()` 返回本机的工具链对象。`writeProjectEngineConfig(projectRoot, changes)` 和 `writeGlobalEngineConfig(changes)` 只更新传入字段。传入 `{ engine: null }` 可清除绑定。
+- `inspectCustomEngine(directory)` 只检查目录。列表还带有 `selected`。目录失效时状态为 `missing`，构建产物缺失、元数据错误、版本不匹配或 CLI 不兼容时为 `incompatible`，两者都提供 `reason`。仅 `ready` 可启用。重复添加同一目录会抛出 `EEXIST`。不同路径的同名同版本引擎会触发 `ENGINE_SELECTION_AMBIGUOUS`。
+- `await engines.removeCustomEngine(directory)` 只移除本机记录并清除匹配的全局默认值，保留磁盘文件和项目绑定。依赖该记录的项目需要重新登记引擎后才能选版。用户确认同时移除文件后，宿主可传入第二个参数 `{ trashItem: dir => shell.trashItem(dir) }`。回收失败时保留记录。
+- `readProjectEngineConfig(projectRoot)` 返回已设置的 `selection` 和 `fallbackCli`，`readGlobalEngineConfig()` 返回本机的 `engineSdk` 对象。`writeProjectEngineConfig(projectRoot, changes)` 和 `writeGlobalEngineConfig(changes)` 只更新传入字段。传入 `{ selection: null }` 可清除绑定。
 
 ### 迁移
 
-旧项目请将 `settings/cocos.config.json` 中的 `engineSdk` 迁到项目 `package.json`。仅有旧路径或版本时，CLI 提示迁移，避免误用全局默认引擎。有效的项目绑定写入后，CLI 在下次保存工程设置时清理旧字段。旧版按目录名配置的自定义引擎请重新添加。CLI 不修改 PinK 的 `.pink/settings.json`。
+旧项目请将 `settings/cocos.config.json` 中的 `engineSdk` 迁到项目 `package.json`。仅有旧路径或版本时，CLI 提示迁移，避免误用全局默认引擎。有效的项目绑定写入后，CLI 在下次保存工程设置时清理旧字段。旧版按绝对路径配置的自定义引擎请在本机重新登记。CLI 不修改 PinK 的 `.pink/settings.json`。
 
 PinK 和 CLI 应通过共用模块更新项目绑定。`writeProjectEngineConfig` 和 `Project.updateInfo` 在读取项目清单前获取同一把文件锁，写入临时文件后原子替换原文件。不同进程同时修改不同字段时会保留双方的更新。同一字段以最后一次写入为准。持锁进程短时暂停不会丢失锁。本机进程异常退出后，下一次写入会回收遗留的锁。锁被占用时同步写入最多等待 5 秒，超时后共用模块抛出 `ELOCKED`，`Project.updateInfo` 返回 `false`。直接修改 JSON 文件的其他程序不受这把锁约束。
 

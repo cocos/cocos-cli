@@ -249,12 +249,12 @@ function projectConfigSection(project, section, { local = false, onSection } = {
 
 function configuredEngine(file) {
     if (!statIfPresent(file)) return undefined;
-    const config = readJson(file)['cocos.toolchain'];
+    const config = readJson(file).engineSdk;
     if (config === undefined) return undefined;
-    if (!config || typeof config !== 'object' || Array.isArray(config) || config.formatVersion !== 1) {
-        throw new Error(`Expected cocos.toolchain.formatVersion 1 in ${file}`);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        throw new Error(`Expected an engineSdk object in ${file}`);
     }
-    return config.engine;
+    return config.selection;
 }
 
 function projectEngineConfig(project) {
@@ -316,22 +316,23 @@ function legacyEngineConfig(project, explicit) {
         if (explicit || legacy?.path !== undefined || legacy?.version !== undefined) return legacy;
         const file = globalEngineConfigPath();
         if (configuredEngine(file) !== undefined) {
-            throw new Error(`当前 CLI 不支持全局 cocos.toolchain.engine（${file}），请升级 CLI 或用 --engine-path 指定引擎。`);
+            throw new Error(`当前 CLI 不支持全局 engineSdk.selection（${file}），请升级 CLI 或用 --engine-path 指定引擎。`);
         }
         return legacy;
     }
-    if (!explicit) throw new Error('当前 CLI 不支持 package.json 的 cocos.toolchain.engine，请升级 CLI 或用 --engine-path 指定匹配版本的引擎。');
+    if (!explicit) throw new Error('当前 CLI 不支持 package.json 的 engineSdk.selection，请升级 CLI 或用 --engine-path 指定匹配版本的引擎。');
     // Old SDKs cannot validate a package binding. Check its shape before
     // translating it to the version-only request those SDKs understand.
-    if (pin?.type !== 'official' && pin?.type !== 'custom') throw new Error('cocos.toolchain.engine.type must be official or custom');
-    if (pin.type === 'official' && 'path' in pin) throw new Error('cocos.toolchain.engine.path is only valid for custom engines');
-    if (pin.type === 'custom' && (typeof pin.path !== 'string' || !path.isAbsolute(pin.path) || pin.path.includes('\0')
-        || (process.platform === 'win32' && path.parse(pin.path).root.length === 1))) {
-        throw new Error('cocos.toolchain.engine.path must be an absolute directory. Add the custom engine again.');
+    if (pin?.type !== 'official' && pin?.type !== 'custom') throw new Error('engineSdk.selection.type must be official or custom');
+    if ('path' in pin) throw new Error('engineSdk.selection.path is not supported');
+    if (pin.type === 'official' && 'dirName' in pin) throw new Error('engineSdk.selection.dirName is only valid for custom engines');
+    if (pin.type === 'custom' && (typeof pin.dirName !== 'string' || !pin.dirName.trim()
+        || pin.dirName === '.' || pin.dirName === '..' || /[\\/:\0]/.test(pin.dirName))) {
+        throw new Error('engineSdk.selection.dirName must be a single directory name');
     }
     const { version } = readJson(path.join(explicit, 'package.json'));
     if (typeof pin.version !== 'string' || !pin.version || pin.version !== version) {
-        throw new Error(`cocos.toolchain.engine.version requires ${pin?.version}; actual ${version}`);
+        throw new Error(`engineSdk.selection.version requires ${pin?.version}; actual ${version}`);
     }
     return { version };
 }

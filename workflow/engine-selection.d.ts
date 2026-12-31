@@ -1,7 +1,7 @@
 /** Read-only selection does not start the CLI, download components or load engine code. */
 export type EngineBinding =
     | { type: 'official'; version: string }
-    | { type: 'custom'; version: string; path: string };
+    | { type: 'custom'; version: string; dirName: string };
 export interface SelectionOptions {
     projectRoot?: string;
     explicitPath?: string;
@@ -23,13 +23,12 @@ export interface EngineSelection {
     experimental: boolean;
 }
 export interface GlobalSettings {
-    formatVersion?: 1;
-    engine?: EngineBinding;
+    selection?: EngineBinding;
     officialLocation?: string;
     customEngines?: string[];
 }
 export interface ProjectSettings {
-    engine?: EngineBinding;
+    selection?: EngineBinding;
     fallbackCli?: { version: string };
 }
 export interface CustomEngineOptions {
@@ -40,7 +39,7 @@ export interface CustomEngineOptions {
 export type EngineValidationCode =
     | 'ENGINE_PATH_INVALID' | 'ENGINE_PATH_MISSING' | 'ENGINE_PATH_UNREADABLE'
     | 'ENGINE_METADATA_INVALID' | 'ENGINE_VERSION_MISMATCH' | 'ENGINE_TYPE_MISMATCH'
-    | 'ENGINE_BUILD_INCOMPLETE' | 'ENGINE_INCOMPATIBLE' | 'CLI_POLICY_INVALID';
+    | 'ENGINE_SELECTION_AMBIGUOUS' | 'ENGINE_BUILD_INCOMPLETE' | 'ENGINE_INCOMPATIBLE' | 'CLI_POLICY_INVALID';
 
 export type EngineDirectoryStatus =
     | { path: string; status: 'ready'; version: string }
@@ -70,12 +69,12 @@ export function selectEngine(options?: SelectionOptions): EngineSelection;
 export function globalEngineConfigPath(): string;
 export function readProjectEngineConfig(projectRoot: string): ProjectSettings;
 export function writeProjectEngineConfig(projectRoot: string, changes: {
-    engine?: EngineBinding | null;
+    selection?: EngineBinding | null;
     fallbackCli?: { version: string } | null;
 }): void;
 export function readGlobalEngineConfig(): GlobalSettings;
 export function writeGlobalEngineConfig(changes: {
-    engine?: EngineBinding | null;
+    selection?: EngineBinding | null;
     officialLocation?: string | null;
     customEngines?: string[];
 }): void;

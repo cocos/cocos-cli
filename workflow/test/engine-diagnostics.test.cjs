@@ -47,7 +47,8 @@ test('diagnostics report exact identity and are read-only', t => {
 test('diagnostics use the project path and check the version on explicit overrides', t => {
     const { root, engine, project } = fixture(t);
     assert.equal(diagnose(root).engine.path, engine);
-    write(project, 'package.json', { 'cocos.toolchain': { formatVersion: 1, engine: { type: 'custom', path: engine, version: '4.0.0', revision: 'stale' } } });
+    write(root, 'config.json', { engineSdk: { customEngines: [engine] } });
+    write(project, 'package.json', { engineSdk: { selection: { type: 'custom', dirName: path.basename(engine), version: '4.0.0', revision: 'stale' } } });
     const explicit = diagnose(root, { projectRoot: project, explicitPath: engine });
     assert.equal(explicit.ok, true);
     assert.equal(explicit.engine.source, 'explicit');
@@ -56,11 +57,11 @@ test('diagnostics use the project path and check the version on explicit overrid
     assert.equal(selected.engine.source, 'project');
     assert.equal(selected.engine.path, engine);
     assert.equal(selected.engine.revision, 'custom-42');
-    write(project, 'package.json', { 'cocos.toolchain': { formatVersion: 1, engine: { type: 'custom', path: engine, version: '4.0.1' } } });
+    write(project, 'package.json', { engineSdk: { selection: { type: 'custom', dirName: path.basename(engine), version: '4.0.1' } } });
     for (const explicitPath of [undefined, engine]) {
         const result = diagnose(root, { projectRoot: project, explicitPath });
         assert.equal(result.ok, false);
-        assert.match(result.errors[0], /cocos.toolchain.engine.version requires 4.0.1; actual 4.0.0/);
+        assert.match(result.errors[0], /engineSdk.selection.version requires 4.0.1; actual 4.0.0/);
     }
 });
 test('doctor reports unmigrated engine settings without modifying them', t => {
@@ -72,7 +73,7 @@ test('doctor reports unmigrated engine settings without modifying them', t => {
     assert.equal(diagnose(root, { projectRoot: project, explicitPath: path.join(root, 'custom engine') }).ok, true);
     fs.unlinkSync(path.join(project, 'settings/cocos.config.json'));
     assert.match(diagnose(root, { projectRoot: project }).errors[0], /engineSdk.*package.json/);
-    write(project, 'package.json', { 'cocos.toolchain': { formatVersion: 1, engine: { type: 'custom', path: path.join(root, 'missing'), version: '4.0.0' } } });
+    write(project, 'package.json', { engineSdk: { selection: { type: 'custom', dirName: 'missing', version: '4.0.0' } } });
     const report = diagnose(root, { projectRoot: project, defaultRegistry: 'https://example.invalid' });
     assert.equal(report.ok, false);
     assert.deepEqual(report.warnings, []);
@@ -179,24 +180,24 @@ test('only an unconfigured missing engine is pending, including after clearing b
     fs.unlinkSync(path.join(root, 'config.local.json'));
     const inspect = () => diagnose(root, { projectRoot: project, defaultRegistry: 'https://example.invalid/engines' });
     const engineSdk = { type: 'official', version: '4.0.0' };
-    write(root, 'config.json', { 'cocos.toolchain': { formatVersion: 1, engine: engineSdk } });
+    write(root, 'config.json', { engineSdk: { selection: engineSdk } });
     const global = inspect();
     assert.equal(global.enginePending, false);
     assert.match(global.errors[0], /4\.0\.0/);
 
-    write(project, 'package.json', { 'cocos.toolchain': { formatVersion: 1, engine: { type: 'custom', version: '4.0.0', path: path.join(root, 'missing-team') } } });
+    write(project, 'package.json', { engineSdk: { selection: { type: 'custom', version: '4.0.0', dirName: 'missing-team' } } });
     const pinned = inspect();
     assert.equal(pinned.enginePending, false);
     assert.match(pinned.errors[0], /missing-team/);
     assert.deepEqual(pinned.warnings, []);
 
     write(root, 'config.json', {});
-    write(project, 'package.json', { 'cocos.toolchain': { formatVersion: 1, engine: { type: 'official', version: '' } } });
+    write(project, 'package.json', { engineSdk: { selection: { type: 'official', version: '' } } });
     const invalid = inspect();
     assert.equal(invalid.enginePending, false);
-    assert.match(invalid.errors[0], /cocos.toolchain.engine.version/);
+    assert.match(invalid.errors[0], /engineSdk.selection.version/);
 
-    write(project, 'package.json', { fallbackCli: { version: '0.2.0' } });
+    write(project, 'package.json', { engineSdk: { fallbackCli: { version: '0.2.0' } } });
     assert.equal(inspect().enginePending, true);
 });
 

@@ -215,7 +215,7 @@ Engine 源码打包前先安装引擎依赖并准备 adapter。独立执行 `pac
 - workspace 链接物化为目录，使产物不依赖源码位置。指向 SDK 源码根之外的依赖链接或从外部目录解析到的依赖会被拒绝，应先在 SDK 源目录准备正确依赖。
 - 产物顶层 package.json 移除开发脚本、devDependencies 和 workspaces，标记 private；这是预安装目录快照，不是用于发布到 npm registry 的包，不应在产物中重新运行 npm install。
 
-`pack:cli-sdk` 生成独立 CLI 快照。可将配套 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目 `package.json` 的 `cocos.toolchain.engine`、本机全局配置 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。没有引擎、又配置了下载源时，CLI 按分包下载引擎，见下一节。全版本矩阵仍属于后续工作。
+`pack:cli-sdk` 生成独立 CLI 快照。可将配套 Engine SDK 放入 `<CLI SDK>/packages/engine`，或在 CLI 根目录的 `config.local.json` 中配置 `enginePath`。该本机配置不会打包，解压后的 CLI SDK 如需外部引擎地址，应在其根目录另建配置。`pack:engine-sdk` 默认使用配置路径，`--source` 可覆盖它。CLI 运行时还可以用项目 `package.json` 的 `engineSdk.selection`、本机全局配置 或命令行 `--engine-path` 选引擎，详见[环境配置](environment-setup.md)。CLI SDK 包含 engine-compatibility.json 及其检查脚本，加载引擎时执行支持范围、必需文件和接口检查。没有引擎、又配置了下载源时，CLI 按分包下载引擎，见下一节。全版本矩阵仍属于后续工作。
 
 ## 引擎分包与按需下载
 
@@ -267,7 +267,7 @@ npm run test:engine-parts
 
 使用下载源：设置环境变量 `COCOS_ENGINE_REGISTRY`，或在 CLI 根目录的 `config.local.json` 里写 `engineRegistry`，值是 http(s) 地址或本机目录。两处都没写时，按组件下载的 CLI 用入口包 `cli-entry.json` 里带的引擎下载源。给一个已经装好的引擎补分包时顺序是：环境变量和 `config.local.json` → 装这个引擎时记在 `engine.json` 里的地址 → 入口包带的地址。从镜像装的引擎，之后不设环境变量也接着从那个镜像补。
 
-- 项目或全局指定官方引擎时，按精确版本安装到 `<officialLocation>/engines/<version>`，默认在 `~/.cocos/engines/<version>`。自定义引擎使用 `engine.path` 指定的绝对路径，缺失时报错。安装目录和全局默认版本见[环境配置](environment-setup.md)。
+- 项目或全局指定官方引擎时，按精确版本安装到 `<officialLocation>/engines/<version>`，默认在 `~/.cocos/engines/<version>`。自定义引擎按 `dirName` 和版本从本机 `engineSdk.customEngines` 列表匹配，缺失或冲突时报错。安装目录和全局默认版本见[环境配置](environment-setup.md)。
 - 未指定版本、没有本机路径和内置引擎时，使用已装且兼容的最新分包引擎。没有可用版本时安装下载源的默认版本。
 - 显式指定的目录（`--engine-path` 或 CLI 根目录 `config.local.json` 的 `enginePath`）不存在或为空时，引擎装在该目录里。
 - 只有这样装出来的引擎目录会被补装分包。源码目录和整份 Engine SDK 当作完整引擎使用，CLI 不向里面下载，也不检查分包。

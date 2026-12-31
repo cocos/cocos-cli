@@ -48,7 +48,8 @@ describe('cocos agent install', () => {
     function bindEngine(engine: string, version = '4.0.0-beta.3') {
         const file = join(game, 'package.json');
         const pkg = JSON.parse(readFileSync(file, 'utf8'));
-        pkg['cocos.toolchain'] = { formatVersion: 1, engine: { type: 'custom', path: engine, version } };
+        writeFileSync(join(dir, 'config.json'), JSON.stringify({ engineSdk: { customEngines: [engine] } }));
+        pkg.engineSdk = { selection: { type: 'custom', dirName: basename(engine), version } };
         writeFileSync(file, JSON.stringify(pkg));
     }
 
@@ -748,11 +749,11 @@ describe('cocos agent install', () => {
         const results = [inspect('engine-update', 'sources'), inspect('capabilities', '--json', '--kind', 'feature')];
         for (const result of results) {
             expect(result.status).not.toBe(0);
-            expect(result.stderr).toContain('cocos.toolchain.engine.version requires 4.0.0-beta.4');
+            expect(result.stderr).toContain('engineSdk.selection.version requires 4.0.0-beta.4');
         }
     }, 30_000);
 
-    it('honors cocos.toolchain.engine.version over stale generated declarations during install, inspection and playtest', () => {
+    it('honors engineSdk.selection.version over stale generated declarations during install, inspection and playtest', () => {
         const { running, invoke } = unpackedCli();
         const current = join(dir, 'current engine');
         writeEngine(current);
@@ -798,7 +799,7 @@ describe('cocos agent install', () => {
         bindEngine(current);
         for (const result of [preview(), invoke('agent', 'install', '--upgrade')]) {
             expect(result.status).not.toBe(0);
-            expect(result.stderr).toContain('cocos.toolchain.engine.version requires 4.0.0-beta.3');
+            expect(result.stderr).toContain('engineSdk.selection.version requires 4.0.0-beta.3');
         }
     }, 30_000);
 

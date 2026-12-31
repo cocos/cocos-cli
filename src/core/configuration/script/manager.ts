@@ -518,7 +518,7 @@ export class ConfigurationManager extends EventEmitter implements IConfiguration
                     // the old pin until the project has a valid replacement in package.json.
                     if (this.projectConfig.engineSdk !== undefined) {
                         const { readProjectEngineConfig } = require('../../../../workflow/engine-path');
-                        if (readProjectEngineConfig(this.projectPath).engine) delete this.projectConfig.engineSdk;
+                        if (readProjectEngineConfig(this.projectPath).selection) delete this.projectConfig.engineSdk;
                     }
                     this.projectConfig.version = this.version;
 

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-/* global require, process, __dirname */
+/* global require, process, __dirname, Buffer */
 require('./sdk-process.test.cjs');
 require('./sdk-source-shards.test.cjs');
 require('./sdk-platform-tools.test.cjs');
@@ -185,7 +185,7 @@ test('pair timeout terminates an unresponsive SDK process', async t => {
         const fs = require('node:fs');
         const path = require('node:path');
         const config = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
-        require('node:assert/strict').deepEqual(config['cocos.toolchain'].engine, { type: 'custom', path: path.resolve(projectRoot, '../engine'), version: '4.0.0' });
+        require('node:assert/strict').deepEqual(config.engineSdk.selection, { type: 'custom', dirName: 'engine', version: '4.0.0' });
         return { ok: true, engine: { source: 'project', version: '4.0.0', revision: 'sha256:${hash}' } };
     };`);
     write(path.join(config.cli, 'dist/core/launcher.js'), `exports.default = class {

@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-    absoluteDirectory, sameInstallation, isDefaultOfficialPath, customPaths, uniqueCustomPaths, readEngineIdentity, readEngineInstallation, updateMachine,
+    absoluteDirectory, sameInstallation, isDefaultOfficialPath, customPaths, uniqueCustomPaths, customCandidates, sdkDirectory, setSelection, readEngineIdentity, readEngineInstallation, updateMachine,
     locateEngine: locate, globalEngineConfigPath, readProjectEngineConfig, writeProjectEngineConfig,
     readGlobalEngineConfig, writeGlobalEngineConfig,
 } = require('./engine-path');
@@ -58,20 +58,33 @@ function inspectCustomEngine(directory, options) {
 }
 
 function activeBinding(settings, projectRoot) {
-    return (projectRoot && readProjectEngineConfig(projectRoot).engine) || settings.engine;
+    return (projectRoot && readProjectEngineConfig(projectRoot).selection) || settings.selection;
 }
 
-function isSelected(active, directory) {
-    return active?.type === 'custom' && absoluteDirectory(active.path) && sameInstallation(active.path, directory);
+function selectedPath(settings, active) {
+    if (active?.type !== 'custom') return undefined;
+    const candidates = customCandidates(settings, active);
+    return candidates.length === 1 ? candidates[0] : undefined;
 }
 
 function listCustomEngines({ projectRoot, cliRoot } = {}) {
     const settings = readGlobalEngineConfig();
     const active = activeBinding(settings, projectRoot);
-    return customPaths(settings).map(directory => {
-        const selected = isSelected(active, directory);
+    const current = selectedPath(settings, active);
+    const entries = customPaths(settings).map(directory => {
+        const selected = directory === current;
         return { ...inspectCustomEngine(directory, { cliRoot, version: selected ? active.version : undefined }), selected };
     });
+    for (const entry of entries) {
+        if (entry.status !== 'ready') continue;
+        const dirName = path.basename(entry.path);
+        if (customCandidates(settings, { dirName, version: entry.version }).length > 1) {
+            entry.status = 'incompatible';
+            entry.code = 'ENGINE_SELECTION_AMBIGUOUS';
+            entry.reason = `Multiple registered custom engines match ${dirName} @ ${entry.version}`;
+        }
+    }
+    return entries;
 }
 
 function addCustomEngine(directory, options) {
@@ -86,6 +99,8 @@ function addCustomEngine(directory, options) {
                 { code: 'ENGINE_TYPE_MISMATCH', path: directory });
         }
         settings.customEngines = uniqueCustomPaths([...customPaths(settings), directory]);
+        // Registering a second indistinguishable engine would break an existing binding.
+        if (result.version) sdkDirectory(settings, { type: 'custom', dirName: path.basename(directory), version: result.version });
     });
     return { ...result, path: path.resolve(directory) };
 }
@@ -94,28 +109,32 @@ function activateCustomEngine(directory, { projectRoot, cliRoot, version } = {})
     const settings = readGlobalEngineConfig();
     const target = registeredPath(settings, directory);
     const active = activeBinding(settings, projectRoot);
-    const expected = isSelected(active, target) ? active.version : version;
+    const expected = selectedPath(settings, active) === target ? active.version : version;
     const result = inspectCustomEngine(target, { cliRoot, version: expected });
     if (result.status !== 'ready') throw Object.assign(new Error(result.reason), result);
     if (version !== undefined && version !== result.version) {
         throw Object.assign(new Error(`Engine version changed: expected ${version}, actual ${result.version}`), { code: 'ENGINE_VERSION_MISMATCH', path: target });
     }
-    const engine = { type: 'custom', path: target, version: result.version };
+    const selection = { type: 'custom', dirName: path.basename(target), version: result.version };
     if (projectRoot) {
-        writeProjectEngineConfig(projectRoot, { engine });
+        sdkDirectory(settings, selection);
+        writeProjectEngineConfig(projectRoot, { selection });
     } else {
-        updateMachine(current => {
+        updateMachine((current, file) => {
             registeredPath(current, target);
-            current.engine = engine;
+            sdkDirectory(current, selection);
+            setSelection(current, selection, file);
         });
     }
-    return engine;
+    return selection;
 }
 
 // PinK supplies its native trash operation only after the user confirms file removal.
 // Never recursively delete an arbitrary path from a configuration file.
 async function removeCustomEngine(directory, { trashItem } = {}) {
-    const entry = registeredPath(readGlobalEngineConfig(), directory);
+    const original = readGlobalEngineConfig();
+    const entry = registeredPath(original, directory);
+    const active = selectedPath(original, original.selection) === entry ? original.selection : undefined;
     if (trashItem !== undefined) {
         if (typeof trashItem !== 'function' || path.relative(directory, entry) || !fs.lstatSync(entry).isDirectory()
             || !fs.existsSync(path.join(entry, 'cc.config.json')) || !fs.existsSync(path.join(entry, 'package.json'))
@@ -127,7 +146,8 @@ async function removeCustomEngine(directory, { trashItem } = {}) {
     updateMachine(settings => {
         const paths = customPaths(settings);
         settings.customEngines = paths.filter(value => value !== entry);
-        if (isSelected(settings.engine, entry)) delete settings.engine;
+        if (active && settings.selection?.type === 'custom' && settings.selection.dirName === active.dirName
+            && settings.selection.version === active.version) delete settings.selection;
     });
 }
 
