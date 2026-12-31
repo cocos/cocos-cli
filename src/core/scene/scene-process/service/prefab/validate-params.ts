@@ -1,6 +1,6 @@
 import type { IApplyPrefabChangesParams, ICreatePrefabFromNodeParams } from '../../../common';
 
-const PREFAB_EXTENSION = '.prefab';
+const PREFAB_EXTENSIONS = ['.prefab', '.tprefab'] as const;
 const ASSET_URL_PREFIX = 'db://';
 
 export function validateCreatePrefabParams(params: ICreatePrefabFromNodeParams): void {
@@ -17,9 +17,20 @@ export function validateCreatePrefabParams(params: ICreatePrefabFromNodeParams):
         throw new Error(`资源 URL 必须以 '${ASSET_URL_PREFIX}' 开头`);
     }
 
-    if (!params.dbURL.endsWith(PREFAB_EXTENSION)) {
-        throw new Error(`资源 URL 必须以 '${PREFAB_EXTENSION}' 后缀`);
+    if (!PREFAB_EXTENSIONS.some((ext) => params.dbURL.endsWith(ext))) {
+        throw new Error(`资源 URL 必须以 '${PREFAB_EXTENSIONS.join("' 或 '")}' 后缀`);
     }
+}
+
+export function alignPrefabDbUrl(dbURL: string, formatMode: 'text' | 'json'): string {
+    const targetExt = formatMode === 'text' ? '.tprefab' : '.prefab';
+    const lower = dbURL.toLowerCase();
+    for (const ext of PREFAB_EXTENSIONS) {
+        if (lower.endsWith(ext)) {
+            return `${dbURL.slice(0, -ext.length)}${targetExt}`;
+        }
+    }
+    return dbURL;
 }
 
 export function validateNodePathParams(params: IApplyPrefabChangesParams): void {

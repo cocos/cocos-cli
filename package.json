@@ -1,6 +1,6 @@
 {
     "name": "cocos-cli",
-    "version": "0.2.0-beta.4",
+    "version": "0.2.0-beta.5",
     "displayName": "COCOS CLI",
     "icon": "static/logo/logo.png",
     "description": "COCOS CLI",
@@ -50,13 +50,13 @@
         "test:pack-boundaries": "node --test workflow/test/pack-boundaries.test.cjs",
         "compiler:engine": "node --max-old-space-size=8192 workflow/compiler-engine.js --force",
         "build:cc-module": "node workflow/build-cc-module.js",
+        "build:component-manifest": "node workflow/build-component-manifest.js",
         "build:asset-db": "npm run build --workspace @cocos/asset-db",
-        "build:platform-views": "node workflow/build-platform-views.js && node workflow/build-platform-assets.js",
         "build:simulator:native": "node workflow/build-simulator.js",
         "build:simulator:runtime": "node workflow/build-simulator-runtime.js",
         "build:simulator": "npm run build:simulator:native && npm run build:simulator:runtime",
-        "build": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run generate:commands && node workflow/generate-schema.js && npm run generate:dts && npm run build:platform-views && npm run build:scene-runtime",
-        "compile": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && npm run generate:commands && npm run build:platform-views && node workflow/generate-schema.js && npm run build:scene-runtime && npm run generate:dts:ci",
+        "build": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && node workflow/build-component-manifest.js --optional && npm run generate:commands && node workflow/generate-schema.js && npm run generate:dts && npm run build:nls && npm run build:platform-views && npm run build:scene-runtime",
+        "compile": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && node workflow/build-component-manifest.js --optional && npm run generate:commands && npm run build:nls && npm run build:platform-views && node workflow/generate-schema.js && npm run build:scene-runtime && npm run generate:dts:ci",
         "build:clear": "node workflow/build-clear.js",
         "build:watch": "tsc -b --watch",
         "postinstall": "node workflow/postinstall.js",
@@ -70,7 +70,7 @@
         "pack:cli-components": "node workflow/pack-cli-components.js --profile public",
         "pack:cli-components:pink": "node workflow/pack-cli-components.js --profile pink",
         "pack:cli-entry": "node workflow/pack-cli-entry.js",
-        "test:cli-components": "node --test workflow/test/cli-components.test.cjs",
+        "test:cli-components": "node --test workflow/test/cli-components.test.cjs workflow/test/cmake-runtime.test.cjs",
         "test:pack-sdk": "node --test workflow/test/pack-sdk.test.cjs",
         "release": "npx --yes gulp release --gulpfile workflow/release.js",
         "release:resume": "node workflow/release-resume.js",
@@ -81,7 +81,11 @@
         "cli": "node ./dist/cli.js",
         "chmod": "chmod +x dist/entry/cli.js dist/cli.js",
         "rebuild:node-gyp": "node workflow/node-gyp-rebuild.js",
-        "build:scene-runtime": "node workflow/build-scene-runtime.js"
+        "build:scene-runtime": "node workflow/build-scene-runtime.js",
+        "test:platform-settings": "node --test workflow/test/platform-settings.test.cjs workflow/test/platform-editor-hooks.test.cjs",
+        "build:nls": "node workflow/build-platform-nls.js",
+        "build:platform-assets": "node workflow/build-platform-assets.js",
+        "build:platform-views": "node workflow/build-platform-views.js && node workflow/build-platform-assets.js"
     },
     "author": "COCOS",
     "files": [
@@ -179,6 +183,7 @@
     },
     "dependencies": {
         "@babel/core": "7.22.20",
+        "@babel/parser": "^7.22.20",
         "@cocos/asset-db": "3.0.0-alpha.10",
         "@cocos/build-polyfills": "2.0.0",
         "@cocos/ccbuild": "2.3.26-beta.4",
@@ -198,6 +203,7 @@
         "@types/ws": "^8.18.1",
         "@types/xml2js": "^0.4.11",
         "@types/xxhashjs": "^0.2.4",
+        "yaml": "^2.8.1",
         "cc": "file:./packages/cc-module",
         "chalk": "^2.4.2",
         "cli-progress": "^3.12.0",
@@ -598,6 +604,14 @@
         "./host/lib/project/project": {
             "types": "./dist/lib/project/project.d.ts",
             "default": "./dist/lib/project/project.js"
+        },
+        "./host/lib/tscene/tscene": {
+            "types": "./dist/lib/tscene/tscene.d.ts",
+            "default": "./dist/lib/tscene/tscene.js"
+        },
+        "./host/lib/tscene/sync": {
+            "types": "./dist/lib/tscene/sync.d.ts",
+            "default": "./dist/lib/tscene/sync.js"
         },
         "./host/lib/simulator/simulator": {
             "types": "./dist/lib/simulator/simulator.d.ts",

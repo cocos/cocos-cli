@@ -39,13 +39,11 @@ node workflow/download-tools.js
 - mali_win32 - Mali GPU tool
 - libwebp_win32 - WebP image processing
 - openSSLWin64 - SSL encryption library
-- Python27-win32 - Python 2.7
 - astc-encoder - ASTC texture encoder
-- xiaomi-pack-tools - Xiaomi packaging tools
 - lightmap-tools - Lightmap tools
 - LightFX - UV unwrapping tool
 - cmft - Cubemap tool
-- cmake - Build tool
+- cmake - Command line tools (cmake and cmcldeps), runtime modules, templates and licenses
 - windows-process-tree - Process tree tool
 
 ### macOS Platform Tools
@@ -54,18 +52,17 @@ node workflow/download-tools.js
 - mali_darwin - Mali GPU tool
 - libwebp_darwin - WebP image processing
 - astc-encoder - ASTC texture encoder
-- xiaomi-pack-tools - Xiaomi packaging tools
 - lightmap-tools - Lightmap tools
 - LightFX - UV unwrapping tool
 - cmft - Cubemap tool
-- cmake - Build tool
+- cmake - Universal command line binary, runtime modules, templates and licenses
 - process-info - Process information tool
 
 ### Universal Tools
 
-- quickgame-toolkit - Quick game toolkit
-- huawei-rpk-tools - Huawei RPK tools
 - keystore - Debug keystore
+
+Platform-specific tools ship with their plugins and are managed by `cocos-platform-protection`. The CLI packages only the global tools on its current list and leaves old local caches in place.
 
 ## Directory Structure
 
@@ -76,16 +73,12 @@ static/tools/
 ├── mali_win32/
 ├── libwebp_win32/
 ├── openSSLWin64/
-├── Python27-win32/
 ├── astc-encoder/
-├── xiaomi-pack-tools/
 ├── lightmap-tools/
 ├── LightFX/
 ├── cmft/
 ├── cmake/
 ├── windows-process-tree/
-├── quickgame-toolkit/
-├── huawei-rpk-tools/
 └── keystore/
 ```
 

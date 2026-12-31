@@ -71,6 +71,16 @@ describe('asset handler filesystem bridge', () => {
         mockExistsSync.mockReturnValue(true);
     });
 
+    it('does not fall back to another importer after an explicit handler fails to load', async () => {
+        const manager = require('../manager/asset-handler').default as typeof import('../manager/asset-handler').default;
+        const failure = new Error('example.custom handler failed to load');
+        manager.register('example.custom', [{ name: 'custom', extensions: ['.custom'], strict: true,
+            load: async () => { throw failure; } }], false);
+        const asset = { meta: { importer: 'custom' } } as Parameters<typeof manager.findImporter>[0];
+        await expect(manager.findImporter(asset)).rejects.toBe(failure);
+        expect(manager.name2registerInfo.custom.pkgName).toBe('example.custom');
+    });
+
     it('createAsset should delegate template copy and directory creation to filesystem bridge', async () => {
         const assetHandlerManager = require('../manager/asset-handler').default as typeof import('../manager/asset-handler').default;
         const template = 'D:/project/templates/default.txt';
@@ -87,7 +97,7 @@ describe('asset handler filesystem bridge', () => {
         });
 
         expect(mockCopyPath).toHaveBeenCalledWith(template, targetFile, { overwrite: true });
-        expect(mockCreateDirectoryPath).toHaveBeenCalledWith(targetDir);
+        expect(mockCreateDirectoryPath).toHaveBeenCalledWith(targetDir, { overwrite: false });
     });
 
     it('createAsset and saveAsset should delegate source writes to filesystem bridge', async () => {
@@ -132,6 +142,6 @@ describe('asset handler filesystem bridge', () => {
 
         await assetHandlerManager.createAsset({ target, content });
 
-        expect(mockWritePath).toHaveBeenCalledWith(target, content);
+        expect(mockWritePath).toHaveBeenCalledWith(target, content, { create: true, overwrite: false });
     });
 });

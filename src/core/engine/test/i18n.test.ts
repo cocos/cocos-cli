@@ -29,6 +29,7 @@ describe('Engine display metadata', () => {
 
     it.each([
         ['', ''],
+        ['Custom tooltip', 'Custom tooltip'],
         ['i18n:label.font_size', 'CLI label'],
         ['i18n:ENGINE.label.font_size', 'Engine tooltip'],
     ])('respects explicit mixed-source tooltip "%s" and keeps the source intact', (tooltip, expected) => {
@@ -131,16 +132,23 @@ describe('Engine display metadata', () => {
             cycle: '$t(ENGINE.limit.cycle)', fallback: { x: 'X' }, nested: '$t(ENGINE.limit.missing)',
         });
         i18n.registerLanguagePatch('en', 'ENGINE.limit', { fallback: 'Fallback', nested: 'Usable', empty: 'Do not show' });
+        function localizeTooltip(suffix: string) {
+            const attributes = { tooltip: 'i18n:ENGINE.limit.' + suffix };
+            const dump = { ...attributes, value: 1, path: 'p' };
+            localizePropertyDisplay(i18n, dump, attributes, {}, () => '');
+            return dump;
+        }
+
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
         try {
+            expect(localizeTooltip('missing')).not.toHaveProperty('tooltip');
+            expect(warn).not.toHaveBeenCalled();
+
             for (const [suffix, expected] of Object.entries({
-                group: undefined, bad: undefined, cycle: undefined, missing: 'i18n:ENGINE.limit.missing',
+                group: undefined, bad: undefined, cycle: undefined,
                 empty: '', fallback: 'Fallback', nested: 'Usable', 'group.x': 'X',
             })) {
-                const attributes = { tooltip: 'i18n:ENGINE.limit.' + suffix };
-                const dump = { ...attributes, value: 1, path: 'p' };
-                localizePropertyDisplay(i18n, dump, attributes, {}, () => '');
-                expect(dump.tooltip).toBe(expected);
+                expect(localizeTooltip(suffix).tooltip).toBe(expected);
             }
             expect(warn).toHaveBeenCalled();
             expect(translateEngineKey(i18n, 'limit.group.__extends__')).toBeUndefined();

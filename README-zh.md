@@ -4,7 +4,11 @@
 [![Cocos Engine](https://img.shields.io/badge/Cocos-Engine-orange.svg)](https://github.com/cocos/cocos4)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-![cli logo](./static/image.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./static/logo/cocos-cli-lockup-dark.png">
+  <img src="./static/logo/cocos-cli-lockup.png" alt="COCOS CLI" width="652">
+</picture>
+
 > 🚀 专为 Cocos Engine 开发设计的强大命令行界面工具
 
 ## ✨ 功能
@@ -97,6 +101,8 @@ cocos --help
 ```bash
 cocos agent install
 ```
+
+默认使用 PinK。可选 `--host codex` 或 `--host claude` 接入已有宿主。版本不确定时先用 `cocos tools profile --guide`。需要按固定要求交付时，见[目标、独立验收与无头编辑器](docs/zh/cocos-game-tools.md#按任务选用工具)。
 
 新电脑需要同时准备试玩浏览器时，使用 `cocos agent install --with-browser`。此选项复用现有 Playwright 和 Chrome。缺少组件时，使用现有 Node.js 和 npm 按需准备 Playwright 及 Chromium。
 

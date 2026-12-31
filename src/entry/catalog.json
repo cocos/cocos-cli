@@ -33,10 +33,13 @@
             "title": "Engine loading, script compilation and asset import",
             "packs": [
                 "engine",
+                "metadata",
+                "tscene",
                 "scripting",
                 "asset-pipeline"
             ],
             "files": [
+                "static/metadata/",
                 "packages/cc-module/",
                 "packages/engine-compiler/",
                 "static/scripting/",

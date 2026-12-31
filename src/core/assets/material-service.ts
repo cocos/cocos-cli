@@ -11,7 +11,6 @@ import { encodeSerializedObject } from './serialized-data';
 import assetOperation from './manager/operation';
 import assetQuery from './manager/query';
 import { serialize as editorSerialize } from '../engine/editor-extends';
-import i18n from '../base/i18n';
 
 export interface MaterialEffectInfo {
     uuid: string;
@@ -48,7 +47,7 @@ const BASIC_VALUE_TYPE_MAP: Record<string | number, string> = {
     string: 'String',
 };
 
-const INSPECTOR_ATTRIBUTE_PROPS = ['visible', 'displayName', 'min', 'max', 'step', 'slide', 'tooltip', 'range'];
+const INSPECTOR_ATTRIBUTE_PROPS = ['visible', 'displayName', 'min', 'max', 'step', 'slide', 'range'];
 
 export async function queryAllEffects(): Promise<Record<string, MaterialEffectInfo>> {
     const effectAssets = queryEffectAssets();
@@ -153,8 +152,10 @@ export function encodeEffect(effect: EffectAsset, effectUuid?: string): Material
                         break;
                 }
 
-                const dump = encodeSerializedObject(value, { default: value });
-                const tooltip = tryGetEffectTooltip(define.name, define.editor?.tooltip);
+                const dump = encodeSerializedObject(value, {
+                    default: value,
+                    tooltip: getEffectTooltip(define.name, define.editor?.tooltip),
+                });
                 Object.assign(dump, {
                     name: define.name,
                     defines: define.defines,
@@ -162,7 +163,6 @@ export function encodeEffect(effect: EffectAsset, effectUuid?: string): Material
                     options: define.options,
                     range: define.range,
                     default: dump.value,
-                    tooltip,
                 });
                 defines.push(dump);
             }
@@ -191,12 +191,11 @@ export function encodeEffect(effect: EffectAsset, effectUuid?: string): Material
                 }
 
                 const inspectorAttr = prop?.editor ? checkInspectorAttr(prop.editor) : {};
-                const tooltip = tryGetEffectTooltip(name, prop?.editor?.tooltip);
                 const dump = encodeSerializedObject(value, {
                     default: value,
                     displayName: prop?.editor?.displayName,
                     visible: prop?.editor?.visible,
-                    tooltip,
+                    tooltip: getEffectTooltip(name, prop?.editor?.tooltip),
                     range: prop?.editor?.range,
                     type,
                     ...inspectorAttr,
@@ -464,22 +463,9 @@ function getObjectKeys(obj: any): string[] {
     return Object.keys(obj);
 }
 
-function tryGetEffectTooltip(name: string, rawTooltip?: string) {
-    if (typeof rawTooltip === 'string' && rawTooltip !== '') {
-        return rawTooltip;
-    }
-
-    const tooltip = `ENGINE.assets.effect.propertyTips.${name}`;
-    try {
-        const translated = i18n.t(tooltip as any);
-        if (translated && translated !== tooltip) {
-            return `i18n:${tooltip}`;
-        }
-    } catch {
-        // Ignore missing i18n keys.
-    }
-
-    return undefined;
+// Resolve the reference once, alongside other display metadata in encodeSerializedObject.
+function getEffectTooltip(name: string, rawTooltip?: string): string {
+    return typeof rawTooltip === 'string' ? rawTooltip : `i18n:ENGINE.assets.effect.propertyTips.${name}`;
 }
 
 function warnEffectLoadFailure(asset: IAsset, error: unknown) {

@@ -1108,11 +1108,48 @@ export class NodeManager {
                                 visitNode(child, fn);
                             }
                         };
+                        const resetInstanceMountedFileIds = (instNode: Node) => {
+                            // @ts-ignore
+                            const pInfo = instNode['_prefab'];
+                            if (!pInfo?.instance) return;
+                            pInfo.instance = prefabUtils.cloneInstanceWithNewFileId(pInfo.instance);
+                            const resetSubtree = (cur: Node) => {
+                                // @ts-ignore
+                                const curPrefab = cur['_prefab'];
+                                if (curPrefab?.instance) {
+                                    resetInstanceMountedFileIds(cur);
+                                    return;
+                                }
+                                if (curPrefab?.fileId) {
+                                    curPrefab.fileId = prefabUtils.generateUUID();
+                                }
+                                for (const comp of cur.components ?? []) {
+                                    if (comp?.__prefab?.fileId) {
+                                        comp.__prefab.fileId = prefabUtils.generateUUID();
+                                    }
+                                }
+                                for (const child of cur.children ?? []) {
+                                    resetSubtree(child);
+                                }
+                            };
+                            for (const mc of pInfo.instance.mountedChildren ?? []) {
+                                for (const mNode of mc?.nodes ?? []) {
+                                    if (mNode) resetSubtree(mNode);
+                                }
+                            }
+                            for (const mc of pInfo.instance.mountedComponents ?? []) {
+                                for (const mComp of mc?.components ?? []) {
+                                    if (mComp?.__prefab?.fileId) {
+                                        mComp.__prefab.fileId = prefabUtils.generateUUID();
+                                    }
+                                }
+                            }
+                        };
                         visitNode(node, (target) => {
                             // @ts-ignore
                             const prefabInfo = target['_prefab'];
                             if (prefabInfo?.instance) {
-                                prefabInfo.instance = prefabUtils.cloneInstanceWithNewFileId(prefabInfo.instance);
+                                resetInstanceMountedFileIds(target);
                                 return true;
                             }
                         });

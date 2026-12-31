@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { resolveEngineSelection } = require('./engine-path');
+const { resolveEngineSelection, locateEngine } = require('./engine-path');
 const { readPolicy, describePolicy, checkEngineCompatibility } = require('./engine-compatibility');
 const { readEngineParts, readManagedEngine, readInstalledPart, engineRegistry } = require('./engine-parts');
 
@@ -32,6 +32,22 @@ function cliIdentity(root) {
     return { version: readJson(path.join(root, 'package.json')).version, path: path.resolve(root) };
 }
 
+/**
+ * Nobody named an engine directory, the project did not pin a version, and the default directory is not there yet.
+ * A fresh CLI is in this state until a project is opened. A named path that is missing is a different failure.
+ */
+function defaultEnginePending(root, options = {}) {
+    try {
+        const located = locateEngine(root, options);
+        // 写了 version 就不是“还没装默认引擎”。空字符串、null、false、0 都是无效设置，打开工程时会失败。
+        const pinned = options.projectConfig != null && Object.prototype.hasOwnProperty.call(options.projectConfig, 'version');
+        if (located.configured || pinned) return false;
+        return !fs.existsSync(located.path);
+    } catch {
+        return false;
+    }
+}
+
 function projectEngineSettings(projectRoot) {
     if (!projectRoot) return undefined;
     if (!fs.statSync(projectRoot, { throwIfNoEntry: false })?.isDirectory()) {
@@ -52,14 +68,16 @@ function diagnose(root, { projectRoot, explicitPath, defaultRegistry } = {}) {
         schemaVersion: 1, ok: false, cli: cliIdentity(root),
         environment: { node: process.version, platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules },
         project: projectRoot ? path.resolve(projectRoot) : null,
-        engine: null, compatibility: null, runtimeInterfaces: 'not-tested',
+        engine: null, enginePending: false, compatibility: null, runtimeInterfaces: 'not-tested',
         parts: null, partsError: null, lastInitialization: null, warnings: [], errors: [],
     };
     try {
         const policy = readPolicy(root);
         report.compatibility = { supported: describePolicy(policy), profile: 'web', passed: false };
         const projectConfig = projectEngineSettings(report.project);
-        const selection = resolveEngineSelection(root, { explicitPath, projectRoot: report.project, projectConfig });
+        const request = { explicitPath, projectRoot: report.project, projectConfig };
+        report.enginePending = defaultEnginePending(root, request);
+        const selection = resolveEngineSelection(root, request);
         report.engine = engineIdentity(selection);
         // The engine built for the browser is a part of its own; a downloaded engine has it only once preview or scene was used.
         // A failed inspection must not turn into "a complete engine": keep the error where callers can tell it from the engine's own.
@@ -114,4 +132,4 @@ function recordInitialization(root, projectRoot, selection) {
     return record;
 }
 
-module.exports = { diagnose, recordInitialization, projectEngineSettings };
+module.exports = { diagnose, recordInitialization, projectEngineSettings, defaultEnginePending };

@@ -1,3 +1,4 @@
+import type { IExpectedCanvas } from '../editor/options';
 
 // 创建预制体参数
 export interface ICreatePrefabFromNodeParams {
@@ -7,16 +8,26 @@ export interface ICreatePrefabFromNodeParams {
     dbURL: string;
     /** 是否强制覆盖现有资源 */
     overwrite?: boolean;
+    /** Final project-format URL confirmed by the caller before creation or overwrite. */
+    expectedTargetUrl?: string;
+    /** Digest confirmed by the caller when overwriting a text prefab. */
+    expectedDigest?: string;
+    /** Bind to the source canvas session, allowing edits within the same generation. */
+    expectedCanvas?: IExpectedCanvas;
 }
 
 // 应用修改参数
 export interface IApplyPrefabChangesParams {
     nodePath: string;
+    /** Bind to the source canvas session, allowing edits within the same generation. */
+    expectedCanvas?: IExpectedCanvas;
 }
 
 // 重置参数
 export interface IRevertToPrefabParams {
     nodePath: string;
+    /** Bind to the source canvas session, allowing edits within the same generation. */
+    expectedCanvas?: IExpectedCanvas;
 }
 
 // 解耦参数
@@ -25,6 +36,8 @@ export interface IUnpackPrefabInstanceParams {
     nodePath: string;
     /** 递归解耦所有子预制体 */
     recursive?: boolean;
+    /** Bind to the source canvas session, allowing edits within the same generation. */
+    expectedCanvas?: IExpectedCanvas;
 }
 
 // 查询参数接口
@@ -43,4 +56,6 @@ export interface IUnlinkPrefabParams {
     nodePath: string;
     /** 是否递归解绑嵌套的预制体实例 */
     removeNested?: boolean;
+    /** Bind to the source canvas session, allowing edits within the same generation. */
+    expectedCanvas?: IExpectedCanvas;
 }

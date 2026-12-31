@@ -250,7 +250,20 @@ export class AssetDB extends EventEmitter {
 
         // 启动数据库内置的各个管理器管理器
         this.taskManager = new ParallelQueue(async (asset) => {
-            const importer = await this.importerManager.find(asset);
+            let importer: Awaited<ReturnType<ImporterManager['find']>>;
+            try {
+                importer = await this.importerManager.find(asset);
+            } catch (error) {
+                // Lazy factories can fail before the import task's own error handling.
+                // Complete the asset so waitInit callers do not wait indefinitely.
+                asset.importError = error;
+                asset.invalid = true;
+                asset.imported = false;
+                asset.action = AssetActionEnum.none;
+                asset.init = true;
+                this.console.error(error);
+                return false;
+            }
             if (
                 !importer ||
                 // 删除的时候很可能文件不存在，所以 importer 有一定概率是 *，这时候和原有的导入器肯定不匹配，所以不需要处理删除
@@ -603,35 +616,41 @@ export class AssetDB extends EventEmitter {
         }
         // 需要先锁定，因为如果开始导入，init 还是 false，但资源已经被锁定，所以等待资源锁定状态结束，再开始导入
         await this.lock();
-
-        // 强制重新触发查找 importer 的动作
-        if (asset instanceof Asset) {
-            this.metaManager.read(asset.source + '.meta');
-            const oldImporter = asset.meta.importer;
-            asset.meta.importer = '*';
-            const importer = await this.importerManager.find(asset);
-            if (!importer) {
-                throw new Error(`Unable to import data, no suitable importer was found.\n  path: ${asset.source}\n  uuid: ${asset.uuid}`);
-            } else if (oldImporter === importer.name) {
-                asset.meta.importer = importer.name;
-            }
-        }
         try {
-            if (!asset.init) {
-                this.unlock();
-                return null;
+            // 强制重新触发查找 importer 的动作
+            if (asset instanceof Asset) {
+                this.metaManager.read(asset.source + '.meta');
+                const oldImporter = asset.meta.importer;
+                asset.meta.importer = '*';
+                try {
+                    const importer = await this.importerManager.find(asset);
+                    if (!importer) {
+                        throw new Error(`Unable to import data, no suitable importer was found.\n  path: ${asset.source}\n  uuid: ${asset.uuid}`);
+                    } else if (oldImporter === importer.name) {
+                        asset.meta.importer = importer.name;
+                    }
+                } catch (error) {
+                    asset.meta.importer = oldImporter;
+                    throw error;
+                }
             }
-            asset.init = false;
-            asset.action = AssetActionEnum.change;
-            asset.task = this.taskManager.addTask(asset);
-        } catch (error: any) {
-            if (this.flag.starting) {
-                this.console.error(error);
-            } else {
-                throw new Error(error);
+            try {
+                if (!asset.init) {
+                    return null;
+                }
+                asset.init = false;
+                asset.action = AssetActionEnum.change;
+                asset.task = this.taskManager.addTask(asset);
+            } catch (error: any) {
+                if (this.flag.starting) {
+                    this.console.error(error);
+                } else {
+                    throw error;
+                }
             }
+        } finally {
+            this.unlock();
         }
-        this.unlock();
         await this.taskManager.waitQueue();
         return asset;
     }
@@ -907,6 +926,23 @@ export class AssetDB extends EventEmitter {
         this.dependencyManager.updatePathCase(previousUrl, asset.url);
     }
 
+    private _isConflictingSceneFormatPair(pathA: string, pathB: string): boolean {
+        const extA = extname(pathA).toLowerCase();
+        const extB = extname(pathB).toLowerCase();
+        if (extA === extB) return false;
+        const dirA = dirname(pathA);
+        const dirB = dirname(pathB);
+        if (!isSamePath(dirA, dirB)) return false;
+        const stemA = basename(pathA, extname(pathA)).toLowerCase();
+        const stemB = basename(pathB, extname(pathB)).toLowerCase();
+        if (stemA !== stemB) return false;
+        const sceneExts = ['.scene', '.fire', '.tscene'];
+        const prefabExts = ['.prefab', '.tprefab'];
+        const sameKind = (sceneExts.includes(extA) && sceneExts.includes(extB))
+            || (prefabExts.includes(extA) && prefabExts.includes(extB));
+        return sameKind && (extA === '.tscene' || extB === '.tscene' || extA === '.tprefab' || extB === '.tprefab');
+    }
+
     /**
      * 检查资源状态
      * 识别是新增、修改还是删除了资源
@@ -914,13 +950,57 @@ export class AssetDB extends EventEmitter {
      * @param deleteFiles
      */
     private async _checkAssetsStatSync(addFiles: string[], deleteFiles: string[], deleteSet: Set<string>) {
+        // Pair same-UUID in-place format conversions (e.g. Foo.scene deleted + Foo.tscene added with the same .meta UUID)
+        // before running the delete loop so uuid2asset is preserved and _replaceUUID never overwrites the .meta UUID.
+        const pendingAddMeta = new Map<string, any>();
+        const deleteByUuid = new Map<string, { file: string; asset: Asset }>();
         for (const file of deleteFiles) {
+            const asset = this.path2asset.get(file);
+            if (asset) {
+                deleteByUuid.set(asset.uuid, { file, asset });
+            }
+        }
+
+        const handledDeletedFiles = new Set<string>();
+        const handledAddedFiles = new Set<string>();
+        for (const file of addFiles) {
+            const metaFile = file + '.meta';
+            if (!existsSync(metaFile)) continue;
+            const metaInfo = await this.metaManager.get(metaFile);
+            pendingAddMeta.set(file, metaInfo);
+            const matchedDelete = deleteByUuid.get(metaInfo.json.uuid);
+            if (!matchedDelete || !this._isConflictingSceneFormatPair(matchedDelete.file, file)) continue;
+
+            const asset = matchedDelete.asset;
+            handledDeletedFiles.add(matchedDelete.file);
+            handledAddedFiles.add(file);
+            deleteByUuid.delete(metaInfo.json.uuid);
+
+            this.path2asset.delete(asset.source);
+            this.infoManager.remove(asset.source);
+            await this.metaManager.remove(asset.source + '.meta');
+            this.infoManager.remove(asset.source + '.meta');
+            asset._source = file;
+            asset.extname = extname(file).toLowerCase();
+            asset.basename = basename(file, asset.extname);
+            asset.updateUrl();
+            asset.meta = metaInfo.json;
+            this.path2asset.set(asset.source, asset);
+            asset.action = AssetActionEnum.change;
+            asset.task = this.taskManager.addTask(asset);
+        }
+
+        for (const file of deleteFiles) {
+            if (handledDeletedFiles.has(file)) continue;
             // 毋庸置疑的删除文件
             const asset = this.path2asset.get(file);
             if (asset) {
-                asset.action = AssetActionEnum.delete;
-                asset.task = this.taskManager.addTask(asset);
-                this.uuid2asset.delete(asset.uuid);
+                const ownsUuid = this.uuid2asset.get(asset.uuid) === asset;
+                if (ownsUuid) {
+                    asset.action = AssetActionEnum.delete;
+                    asset.task = this.taskManager.addTask(asset);
+                    this.uuid2asset.delete(asset.uuid);
+                }
                 this.path2asset.delete(asset.source);
 
                 const metaFile = asset.source + '.meta';
@@ -930,9 +1010,10 @@ export class AssetDB extends EventEmitter {
             }
         }
         for (const file of addFiles) {
+            if (handledAddedFiles.has(file)) continue;
             // 获取 meta，没有的话直接生成
             const metaFile = file + '.meta';
-            const metaInfo = await this.metaManager.get(metaFile);
+            const metaInfo = pendingAddMeta.get(file) ?? await this.metaManager.get(metaFile);
             const uuidCacheAsset = getAsset(metaInfo.json.uuid);
             // uuid 指向的文件被删除了，就是移动文件
             if (uuidCacheAsset) {
@@ -960,11 +1041,13 @@ export class AssetDB extends EventEmitter {
                 // uuid 指向的文件没删除，识别为新建，但是 uuid 冲突了
                 else {
                     const asset = new Asset(file, metaInfo.json, this);
-                    this._replaceUUID(asset, uuidCacheAsset);
-                    await asset.save();
+                    if (!this._isConflictingSceneFormatPair(file, uuidCacheAsset.source)) {
+                        this._replaceUUID(asset, uuidCacheAsset);
+                        await asset.save();
+                        this.uuid2asset.set(asset.uuid, asset);
+                    }
                     asset.action = AssetActionEnum.add;
                     asset.task = this.taskManager.addTask(asset);
-                    this.uuid2asset.set(asset.uuid, asset);
                     this.path2asset.set(asset.source, asset);
                 }
             }

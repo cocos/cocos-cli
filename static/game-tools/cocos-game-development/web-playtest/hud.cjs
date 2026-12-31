@@ -2,72 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-
-function validate(spec, stepCount) {
-    if (spec === undefined) return;
-    if (!spec || !Number.isInteger(spec.afterStep) || spec.afterStep < 0 || spec.afterStep > stepCount ||
-        !Array.isArray(spec.targets) || spec.targets.length < 1 || spec.targets.length > 4) {
-        throw new Error('profilerHud needs afterStep (0 = opening) and 1–4 targets');
-    }
-    for (const target of spec.targets) {
-        const box = target?.rect;
-        const validBox = Array.isArray(box) && box.length === 4 && box.every(x => Number.isFinite(x) && x >= 0) &&
-            box[2] > 0 && box[3] > 0 && box[0]+box[2] <= 1 && box[1]+box[3] <= 1;
-        const validNode = typeof target?.node === 'string' && target.node.length <= 2048 &&
-            target.node.split('/').every(part => part && part !== '.' && part !== '..');
-        if (typeof target?.name !== 'string' || !target.name.trim() || target.name.length > 128 ||
-            !((validBox && target.node === undefined) || (validNode && box === undefined)) ||
-            (target.allowOverlap !== undefined && typeof target.allowOverlap !== 'boolean')) {
-            throw new Error('Each profilerHud target needs a name and a canvas rect [x,y,width,height] or one Label/Sprite node');
-        }
-    }
-}
-
-// Runs inside the isolated decoder page. Node coverage is the reversible difference made by
-// disabling just its renderer with stats hidden. A UITransform's transparent padding is excluded.
-async function compare({images, rect, mesh}) {
-    const frames = await Promise.all(images.map(async source => {
-        const image = new Image();
-        image.src = 'data:image/png;base64,' + source;
-        await image.decode();
-        const canvas = document.createElement('canvas');
-        canvas.width = image.width; canvas.height = image.height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(image, 0, 0);
-        return ctx.getImageData(0,0,image.width,image.height);
-    }));
-    const {width,height} = frames[0];
-    if (frames.some(frame => frame.width !== width || frame.height !== height)) throw new Error('HUD canvas size changed');
-    const [player, visible, hidden, hiddenAgain, playerAgain, visibleAgain, noNode, restored] = frames.map(f => f.data);
-    const distance = (a,b,i) => Math.max(Math.abs(a[i]-b[i]),Math.abs(a[i+1]-b[i+1]),Math.abs(a[i+2]-b[i+2]));
-    if (mesh) {
-        // Only count pixels changed by hiding the renderer and restored on re-enabling it.
-        const [before, off, offAgain, after] = frames.map(frame => frame.data);
-        let pixels = 0;
-        for (let i = 0; i < before.length; i += 4) {
-            if (distance(before, off, i) >= 12 && distance(before, after, i) <= 4 && distance(off, offAgain, i) <= 4) pixels++;
-        }
-        return pixels;
-    }
-    const [x,y,w,h] = rect || [0,0,1,1];
-    const x0=Math.floor(x*width), y0=Math.floor(y*height), x1=Math.ceil((x+w)*width), y1=Math.ceil((y+h)*height);
-    let pixels=0, affected=0, uncertain=0;
-    for (let py=y0; py<y1; py++) for (let px=x0; px<x1; px++) {
-        const i=4*(py*width+px);
-        if (noNode && distance(hiddenAgain,noNode,i) < 12) continue;
-        pixels++;
-        if (distance(player,visible,i)>8 || distance(player,playerAgain,i)>8 || distance(visible,visibleAgain,i)>8 || distance(hidden,hiddenAgain,i)>4 ||
-            (restored && distance(hiddenAgain,restored,i)>4)) { uncertain++; continue; }
-        const change=distance(visible,hidden,i);
-        if (change >= 12) affected++;
-        else if (change > 3) uncertain++;
-    }
-    const comparable = pixels >= 8 && uncertain <= Math.max(4,pixels * 0.1);
-    let result='inconclusive';
-    if (comparable && affected >= 8) result='overlap';
-    else if (pixels >= 8 && affected === 0 && uncertain === 0) result='clear';
-    return {result, pixels, affected, uncertain};
-}
+const { inspectPixels } = require('./pixels.cjs');
 
 function runtime(action) {
     const cc = globalThis.cc || globalThis.cclegacy;
@@ -82,10 +17,56 @@ function runtime(action) {
     return {shown:profiler.isShowingStats(), scene:cc.director.getScene()?.name};
 }
 
-function renderer({nodePath, enabled, mesh}) {
+function resolveSceneNode(scene, nodePath) {
+    if (!scene) return { ok: false, reason: 'missing', node: null };
+    let node = scene;
+    for (const segment of nodePath.split('/')) {
+        const children = Array.isArray(node?.children) ? node.children : [];
+        const matches = children.filter(child => child?.name === segment);
+        if (matches.length === 1) {
+            node = matches[0];
+            continue;
+        }
+        if (matches.length > 1) {
+            return {
+                ok: false,
+                reason: 'ambiguous',
+                segment,
+                node: null,
+                diagnostic: `节点路径 ${nodePath} 中的 ${segment} 存在 ${matches.length} 个同名子节点，无法唯一确定；请改用唯一节点名或通过组件 $ref 属性观察。`,
+            };
+        }
+        if (/^(.+)~(?:[1-9]\d*|[A-Za-z_][A-Za-z0-9_-]{0,63})$/.test(segment)) {
+            return {
+                ok: false,
+                reason: 'unmapped',
+                segment,
+                node: null,
+                diagnostic: `节点路径 ${nodePath} 使用了 .tscene 粘性后缀键 ${segment}，运行时 Node.children 不保留 .tscene 键位；请改用唯一节点名或通过组件 $ref 属性观察。`,
+            };
+        }
+        return { ok: false, reason: 'missing', segment, node: null };
+    }
+    return { ok: true, node };
+}
+
+// Playwright serializes the function without its closure. Compile each probe once
+// so polling a field or material doesn't rebuild the same source on every frame.
+const probes = new WeakMap();
+function withNodeResolver(fn) {
+    if (!probes.has(fn)) {
+        probes.set(fn, new Function('arg', `const resolveSceneNode = ${resolveSceneNode.toString()};\nreturn (${fn.toString()})(arg, resolveSceneNode);`));
+    }
+    return probes.get(fn);
+}
+
+function renderer({nodePath, enabled, mesh}, resolveNode = resolveSceneNode) {
     const cc = globalThis.cc || globalThis.cclegacy;
-    let node = cc.director.getScene();
-    for (const part of nodePath.split('/')) node=node?.getChildByName(part);
+    const resolved = resolveNode(cc.director.getScene(), nodePath);
+    if (!resolved.ok && (resolved.reason === 'ambiguous' || resolved.reason === 'unmapped')) {
+        throw new Error(resolved.diagnostic);
+    }
+    const node = resolved.node;
     const target = mesh ? node?.getComponent('cc.MeshRenderer') :
         node?.getComponent('cc.Label') || node?.getComponent('cc.Sprite');
     if (!node?.activeInHierarchy || !target || (!enabled && !target.enabledInHierarchy)) {
@@ -113,13 +94,13 @@ async function inspectMeshes(reference, decoder, targets) {
     try {
         let before = await frame();
         for (const target of targets) {
-            const toggle = enabled => page.evaluate(renderer, {nodePath:target.node, enabled, mesh:true});
+            const toggle = enabled => page.evaluate(withNodeResolver(renderer), {nodePath:target.node, enabled, mesh:true});
             await toggle(false);
             let off, offAgain;
             try { off = await frame(); offAgain = await frame(); }
             finally { await toggle(true); }
             const after = await frame();
-            target.visiblePixels = await decoder.evaluate(compare, {images:[before, off, offAgain, after], mesh:true});
+            target.visiblePixels = await decoder.evaluate(inspectPixels, {images:[before, off, offAgain, after], mesh:true});
             if (!target.visiblePixels) throw new Error('无法确认 MeshRenderer 实际出画，请检查相机可见层、遮挡和材质：'+target.node);
             before = after;
         }
@@ -164,12 +145,12 @@ async function inspect({game, reference, decoder, spec, output, report}) {
         samples.push(sample);
         if (!target.node) continue;
         try {
-            await reference.page.evaluate(renderer,{nodePath:target.node,enabled:false});
+            await reference.page.evaluate(withNodeResolver(renderer),{nodePath:target.node,enabled:false});
             try {
                 await redraw(reference);
                 sample.mask.push(await screenshot(reference,'hud-node-'+(index+1)+'-hidden.png'));
             } finally {
-                await reference.page.evaluate(renderer,{nodePath:target.node,enabled:true});
+                await reference.page.evaluate(withNodeResolver(renderer),{nodePath:target.node,enabled:true});
             }
             await redraw(reference);
             sample.mask.push(await screenshot(reference));
@@ -186,7 +167,7 @@ async function inspect({game, reference, decoder, spec, output, report}) {
             hud.targets.push({...target,result:'inconclusive',diagnostic:error});
         } else {
             const images=[player,visible,hidden,hiddenAgain,actual,visibleAgain,...mask];
-            const metrics=await decoder.evaluate(compare,{images,rect:target.rect});
+            const metrics=await decoder.evaluate(inspectPixels,{images,rect:target.rect});
             hud.targets.push({...target,...metrics});
         }
     }
@@ -197,4 +178,4 @@ async function inspect({game, reference, decoder, spec, output, report}) {
     }
 }
 
-module.exports={validate,inspect,inspectMeshes};
+module.exports = { inspect, inspectMeshes, renderer, resolveSceneNode, withNodeResolver };

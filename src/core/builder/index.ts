@@ -168,7 +168,7 @@ export async function createBuildTask<P extends Platform>(platform: P, options?:
 }
 
 function formatBuildPlatformLabel(platform: string): string {
-    const name = pluginManager.platformConfig[platform]?.name;
+    const name = pluginManager.platformConfig?.[platform]?.name;
     return name && name !== platform ? `${name} (${platform})` : platform;
 }
 
@@ -247,6 +247,7 @@ export async function buildBundleOnly(bundleOptions: IBundleBuildOptions): Promi
         newConsole.stage('BUNDLE', `${tasksLabel} (${options.platform}) starting...`);
         console.debug('Start build task, options:', options);
         newConsole.trackMemoryStart(`builder:build-bundle-total`);
+
 
         const builder = await createBundleBuildTask(bundleOptions);
         builder.on('update', (message: string, progress: number) => {

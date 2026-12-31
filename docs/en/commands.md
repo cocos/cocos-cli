@@ -107,9 +107,17 @@ cocos start-mcp-server --project <project-path> [options]
 - `-p, --port <number>` - Port of the MCP server. Default: `9527`
 - `--scene-session-file <path>` - Write the connection details of the shared scene session to this file, for a separate editor process
 - `--scene-session-origin <origin>` - Allow an editor WebView with this origin to connect to the shared scene session
+- `--scene-worker <auto|eager|lazy>` - When the scene worker process runs (default: `auto`; env: `COCOS_SCENE_WORKER`)
+  - `auto` - start it on demand for a text-format project (`sceneFormat: "text"`) that is not shared with an editor; start it with the server otherwise
+  - `eager` - always start it with the server and keep it running
+  - `lazy` - always start it on the first call that needs it, and stop it when idle
+- `--scene-idle-ms <ms>` - Idle time before an on-demand scene worker is stopped; `0` never stops it (default: 180000; maximum: 2147483647; env: `COCOS_SCENE_IDLE_MS`)
+
+An on-demand worker is only stopped when nothing would be lost: no unsaved changes, no undo history, nothing running in the editor and no attached editor client. The scene that was open is reopened by the next call that needs it. Set `COCOS_SCENE_WORKER_EVENT_LOG=<file>` to record every worker fork and exit.
 
 ```bash
 cocos start-mcp-server --project /path/to/project --port 9527
+cocos start-mcp-server --project /path/to/project --scene-worker eager
 ```
 
 ### `cocos doctor`
@@ -147,6 +155,8 @@ cocos engine install browser-engine
 
 The registry is set with the `COCOS_ENGINE_REGISTRY` environment variable or `engineRegistry` in `config.local.json`.
 
+If no engine directory was named and the default engine is not installed yet, `engine list` exits 0 when a registry is configured and says the engine is downloaded when a project is first opened. It does not download the engine. Without a registry, or when a named engine path is missing, `engine list` still fails.
+
 ### `cocos component`
 
 Show or pre-download CLI components. It only matters when the command entry was installed from npm: in that setup npm installs just the list of commands, the rest of the code is split into components, and the first run of a command downloads the components it needs. Normally there is no need to run this command; use it to prepare a machine that will be offline later. When the CLI runs from a source checkout or a full CLI SDK it is already complete, and the command only reports that nothing needs to be downloaded.
@@ -166,7 +176,7 @@ cocos component install preview
 cocos component install -p web-mobile android
 ```
 
-Installing a component also installs the components it depends on. The registry is set with the `COCOS_CLI_REGISTRY` environment variable; when it is not set, the address the entry package carries is used, or the one recorded by the last install. Components are installed under `~/.cocos/cli`; set `COCOS_CLI_STORE` to put them elsewhere. When `-p` names a platform the registry does not provide, the command fails and installs nothing. While another process is installing into the same directory the command waits for it, for up to 60 minutes; set `COCOS_CLI_LOCK_TIMEOUT_MS` (milliseconds) to change that. How components are divided and packed is described in [SDK packaging](../dev/sdk-packaging.md).
+Installing a component also installs the components it depends on. The registry is set with the `COCOS_CLI_REGISTRY` environment variable; when it is not set, the address the entry package carries is used, or the one recorded by the last install. Components are installed under `~/.cocos/cli`; set `COCOS_CLI_STORE` to put them elsewhere. Each CLI version has a directory of its own; after an upgrade only the components whose content changed are downloaded, the rest come from the archives cached on this machine, and only the version in use and the one used before it are kept. When `-p` names a platform the registry does not provide, the command fails and installs nothing. While another process is installing into the same directory the command waits for it, for up to 60 minutes; set `COCOS_CLI_LOCK_TIMEOUT_MS` (milliseconds) to change that. How components are divided and packed is described in [SDK packaging](../dev/sdk-packaging.md).
 
 ## Global Options
 

@@ -1,3 +1,4 @@
+import { textAssetHost } from './text-asset-host';
 import { assetManager } from '../../assets';
 import scriptManager from '../../scripting';
 import i18n from '../../base/i18n';
@@ -9,6 +10,7 @@ import { lightFXBakeHost } from './lightfx-bake-host';
 import { reflectionProbeBakeHost } from './reflection-probe-bake-host';
 
 export interface SceneHostModules {
+    textAssetHost?: typeof textAssetHost;
     assetManager: typeof assetManager;
     programming: typeof scriptManager;
     sceneConfigInstance: typeof sceneConfigInstance;
@@ -20,6 +22,7 @@ export interface SceneHostModules {
 }
 
 const defaultSceneHostModules: SceneHostModules = {
+    textAssetHost,
     assetManager,
     programming: scriptManager,
     sceneConfigInstance,
@@ -48,9 +51,11 @@ export function registerDefaultSceneHostModules(rpc: ProcessRPC<any>): void {
  */
 export class SceneHostLocalExecutor {
     private readonly rpc = new ProcessRPC<SceneHostModules>();
+    private readonly modules: SceneHostModules;
 
-    constructor(private readonly modules: SceneHostModules = defaultSceneHostModules) {
-        this.rpc.register(modules);
+    constructor(modules: SceneHostModules = defaultSceneHostModules) {
+        this.modules = modules.textAssetHost ? modules : { ...modules, textAssetHost };
+        this.rpc.register(this.modules);
     }
 
     public executeLocal(module: string, method: string, args: any[] = []): Promise<any> {
@@ -59,6 +64,11 @@ export class SceneHostLocalExecutor {
 
     public dispose(): void {
         this.rpc.dispose();
+        this.releaseAbandonedOperations();
+    }
+
+    /** Ends host-side bake transactions whose scene runtime is gone, without tearing down the executor. */
+    public releaseAbandonedOperations(): void {
         void this.modules.lightFXBakeHost.dispose().catch((error) => {
             console.error('[Node] Failed to dispose the LightFX bake host:', error);
         });

@@ -9,11 +9,15 @@
  *   没有任何组件引用的归 extras。“引用”是指组件自己的代码里出现了这个包名的字符串，
  *   以及由此按 package.json 的依赖能走到的包——宁可多算，不漏。
  * - 每个文件必须恰好归一个组件，否则报错。
+ * - 一个组件里既有自己的文件又有第三方包时，第三方包另成一个 <组件>-deps 组件，原组件依赖它。
+ *   代码每个版本都在变，第三方包很少变；分开之后升级时没变的那一半不用重新下载。
  *
  * 含有本机专用文件（原生模块、可执行文件、static/tools）的组件按 <系统>-<CPU 架构> 发布，其余是 any。
  * 目录里写了 static/tools 下的路径的组件固定按机器发布，不看这台机器上装没装那些工具：
  * 一个组件是 any 还是按机器发布，每台发布机器必须得出同一个结论。
  * any 固定由 macOS 发布；Windows / Linux 只补本机专用压缩包。同一个修订号下已有的压缩包保留不重写。
+ * 索引里每个压缩包带一个内容摘要（digest）：文件路径、内容、能不能执行。压缩包的字节每次打出来都不一样，
+ * 入口靠内容摘要认出“这个组件和上一个版本的一样”，直接用本机缓存的压缩包。
  *
  * 密钥由服务端保管的加密平台包是给一个合作方加密的（cocosPlatformKey.channelCode），只由发布流程（release-cli-components.js）交进来。
  * 它登记在索引的 partners.<合作方> 下，不在所有 client 共用的 components 里；一个修订号里可以有多个合作方的包，
@@ -30,9 +34,11 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
 const { planSdk, isExcludedName } = require('./pack-sdk');
-const { platformRuntimePath, platformRuntimeContent } = require('./release-files');
+const { platformRuntimePath, platformRuntimeContent, planTypeScriptTrim } = require('./release-files');
+const { isQuickGameCache, foreignHostTool, hostToolArchive, requiredQuickGameTool, assertQuickGameUnzip } = require('./host-tools');
 const { assertPinkBuildEntries } = require('./pink-build-entries.cjs');
 const { writeArchive } = require('./pack-engine-parts');
+const { mapReleaseItems, npmPackConcurrency } = require('./utils');
 const { partnerName } = require('./platform-npm-record.cjs');
 const { withDirectoryLock, lockRecoveryHint } = require('./engine-parts');
 const { getToolsForPlatform } = require('./download-tools');
@@ -42,23 +48,33 @@ const EXTRAS = 'extras';
 const PLATFORMS_DIR = 'packages/platforms';
 /** 公开发布：游戏预览 + MCP。不含 simulator / native / sdk / extras 等 PinK 全量组件 */
 const PUBLIC_COMPONENTS = ['project', 'assets', 'build-base', 'preview', 'mcp', 'scene', 'build-web'];
-const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 const hostKey = () => `${process.platform}-${process.arch}`;
 const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
+const DEPS_SUFFIX = '-deps';
+
+/** 一个组件的第三方包是它的一部分，跟着它一起发布 */
+function withDependencyComponents(planned, names) {
+    const companions = name => Object.keys(planned.components).filter(other => planned.components[other].dependenciesOf === name);
+    return [...new Set(names.flatMap(name => [name, ...companions(name)]))];
+}
 
 function resolveRequestedComponents(planned, options) {
-    if (options.profile !== 'public') return options.components?.length ? options.components : Object.keys(planned.components);
+    if (options.profile !== 'public') {
+        return withDependencyComponents(planned, options.components?.length ? options.components : Object.keys(planned.components));
+    }
     // 公开档只发布公开清单里的组件，点名（--components）也越不过这份清单：
     // 否则不公开的组件会进到公开的下载源里，索引上还照旧记着 profile: public。
+    // 点名一个 -deps 组件也不行：它只能作为它那个公开组件的一部分被带上。
     // publicComponents 给组件名和这个仓库不一样的源目录用（测试里的夹具），命令行上没有这个选项。
     const allowed = options.publicComponents || PUBLIC_COMPONENTS;
-    if (!options.components?.length) return [...allowed];
+    if (!options.components?.length) return withDependencyComponents(planned, [...allowed]);
     const outside = options.components.filter(name => planned.components[name] && !allowed.includes(name));
     if (outside.length) {
         throw new Error(`Not in the public profile: ${outside.join(', ')}. The public registry holds only ${allowed.join(', ')}. `
             + 'Publish other components with --profile pink, into the full registry. Nothing was written.');
     }
-    return options.components;
+    return withDependencyComponents(planned, options.components);
 }
 
 /** 先写到旁边的临时文件再改名：读的人看到的要么是旧内容，要么是新内容，不会是写了一半的 */
@@ -192,12 +208,16 @@ const MAGIC = ['feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe', '7f45
  * 只看扩展名和文件开头的几个字节，不看可执行权限：Windows 上任何文件都不报这个权限，
  * 而同一个文件在每台发布机器上必须得出同一个结论，否则各台机器算出的修订号不一样。
  */
-function isHostBinary(file) {
+async function isHostBinary(file) {
     if (/\.(node|dylib|so|dll|exe)$/i.test(file.path) || /\.so\.\d/.test(file.path)) return true;
     if (!file.source || file.bytes < 4) return false;
     const header = Buffer.alloc(4);
-    const descriptor = fs.openSync(file.source, 'r');
-    try { fs.readSync(descriptor, header, 0, 4, 0); } finally { fs.closeSync(descriptor); }
+    const handle = await fsp.open(file.source, 'r');
+    try {
+        await handle.read(header, 0, 4, 0);
+    } finally {
+        await handle.close();
+    }
     return MAGIC.includes(header.toString('hex')) || header.toString('latin1', 0, 2) === 'MZ';
 }
 
@@ -299,16 +319,23 @@ async function planPlatformPlugins(directory, platformLockSha256) {
         }
         const component = `platform-${entry.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
         const realRoot = await fsp.realpath(root);
-        const files = [];
+        const candidates = [];
+        const filteredTools = [];
+        const tool = requiredQuickGameTool(manifest, entry);
         const walk = async (source, relative, ancestors) => {
             const name = path.basename(source);
             if (name === '.bin' || isExcludedName(name)) return;
+            if (isQuickGameCache(relative.slice(1), tool)) return;
             const real = await fsp.realpath(source).catch(error => {
                 // Local plugins may contain dangling links. Every staged release file is required.
                 if (platformLockSha256 || error.code !== 'ENOENT') throw error;
             });
             if (!real) return; // 断掉的链接
             if (!within(realRoot, real)) throw new Error(`Platform plugin link escapes its directory: ${source} -> ${real}`);
+            // A junction can expose the extracted toolchain again under a different name.
+            if (tool && real !== source && isQuickGameCache(path.relative(realRoot, real).split(path.sep).join('/'), tool)) {
+                throw new Error('Platform plugin link targets a quick-game cache: ' + source);
+            }
             if (isExcludedName(path.basename(real))) return; // 换个名字指向私有文件的链接
             const stat = await fsp.stat(real);
             if (stat.isDirectory()) {
@@ -318,14 +345,31 @@ async function planPlatformPlugins(directory, platformLockSha256) {
             } else if (stat.isFile()) {
                 const destination = `${PLATFORMS_DIR}/${entry}${relative}`;
                 if (!platformRuntimePath(destination, { includeDependencies: true })) return;
-                const content = await platformRuntimeContent(real, destination);
-                files.push({ source: real, path: destination, content, bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
+                if (foreignHostTool(destination, process.platform, real)) {
+                    filteredTools.push(destination);
+                    return;
+                }
+                const requiredTool = destination === tool?.path ? tool : undefined;
+                const archive = await hostToolArchive(destination, real, undefined, process.platform, requiredTool);
+                const content = archive ?? await platformRuntimeContent(real, destination);
+                // Mac signing can change any tool ZIP. The release lock covers its original bytes.
+                const hostArchive = Boolean(archive || (platformLockSha256 && /^\/tools\/.+\.zip$/i.test(relative)));
+                candidates.push({ source: real, path: destination, content, hostArchive,
+                    bytes: content?.length ?? stat.size, mode: stat.mode & 0o777, nlink: stat.nlink });
             }
         };
         await walk(root, '', new Set());
+        const { omit, manifests } = await planTypeScriptTrim(new Map(candidates.map(file => [file.path, file.source])));
+        const files = candidates.filter(file => !omit.has(file.path));
+        for (const file of files) {
+            const content = manifests.get(file.path);
+            if (content) Object.assign(file, { content, bytes: content.length });
+        }
         const paths = new Set(files.map(file => file.path));
+        if (tool && !paths.has(tool.path)) throw new Error('Missing platform tool ZIP: ' + tool.path);
+        if (tool) assertQuickGameUnzip(PLATFORMS_DIR + '/' + entry, file => paths.has(file));
         assertPinkBuildEntries(manifest, entry, file => paths.has(`${PLATFORMS_DIR}/${entry}/${file}`));
-        plugins.push({ component, platform, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
+        plugins.push({ component, platform, filteredTools, ...(partner ? { partner } : {}), title: `${platform} target (platform plugin ${entry})`, files });
     }
     return plugins;
 }
@@ -344,12 +388,16 @@ function packageRootOf(file) {
  */
 const HOST_GENERATED_DIRECTORIES = new Set(['build', 'prebuilds', 'vendor']);
 const HOST_GENERATED_NAMES = new Set(['config.gypi', 'platform.json']);
-function markHostGenerated(files, hostFiles) {
-    const native = new Set();
-    for (const file of files) {
+async function markHostFiles(files, hostFiles, filteredTools = []) {
+    // Use the same header read to classify the file and its containing native package.
+    const native = new Set(filteredTools.map(packageRootOf).filter(Boolean));
+    await mapReleaseItems(files, 16, async file => {
         const root = packageRootOf(file.path);
-        if (root && (isHostBinary(file) || path.posix.basename(file.path) === 'binding.gyp')) native.add(root);
-    }
+        if (!root && hostFiles.has(file.path)) return;
+        const binary = await isHostBinary(file);
+        if (binary) hostFiles.add(file.path);
+        if (root && (binary || path.posix.basename(file.path) === 'binding.gyp')) native.add(root);
+    });
     for (const file of files) {
         const root = packageRootOf(file.path);
         if (!root || !native.has(root)) continue;
@@ -360,7 +408,8 @@ function markHostGenerated(files, hostFiles) {
 
 /** dryRun：只看不改。真正打包（不是 dry-run）时和 CLI SDK 一样核对、必要时重新取一遍本机已装的工具 */
 async function planCliComponents({ source, platforms, dryRun = true, preparedRelease = false, platformLockSha256 }) {
-    const plan = await planSdk({ kind: 'cli', source, dryRun, preparedRelease });
+    // npm plugins come exclusively from the selected platforms directory, with their own node_modules.
+    const plan = await planSdk({ kind: 'cli', source, dryRun, preparedRelease, includePlatforms: false });
     const root = plan.root;
     // 入口靠命令清单认命令；清单和实际的命令对不上，装出来的入口就会认错命令
     const { generateCommandManifest, serialize } = require('./generate-command-manifest');
@@ -374,8 +423,7 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
     const packOf = createPackResolver(packs);
     const ruleOf = createFileResolver(catalog);
 
-    // 平台插件不走 SDK 那套规则（它会丢掉插件自带的 node_modules），单独处理
-    const files = plan.files.filter(file => !file.path.startsWith(`${PLATFORMS_DIR}/`));
+    const files = plan.files;
     const assigned = new Map();
     const unassigned = [];
     for (const file of files) {
@@ -398,16 +446,38 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
             assigned.set(file.path, owners.get(destination));
             if (restricted.has(destination)) hostFiles.add(file.path);
         }
-        if (file.path.startsWith('static/tools/') || isHostBinary(file)) hostFiles.add(file.path);
+        if (file.path.startsWith('static/tools/')) hostFiles.add(file.path);
     }
-    markHostGenerated(files, hostFiles);
+    await markHostFiles(files, hostFiles, plan.filteredTools);
 
     const components = {};
+    const hostComponents = new Set();
     for (const [name, component] of Object.entries(catalog.components)) {
+        if (holdsTools(component)) hostComponents.add(name);
         components[name] = { title: component.title, deps: graph.deps[name], packs: component.packs, files: [], packages: [] };
     }
     for (const file of files) components[assigned.get(file.path)].files.push(file);
     for (const [destination, component] of owners) components[component].packages.push(destination);
+    // 第三方包另成一个组件。只有第三方包的组件（没人引用的那些）本来就是这样，不用再分。平台插件随后才加，它们自带的依赖不分出去。
+    const isPackaged = file => file.path.startsWith('node_modules/');
+    for (const [name, component] of Object.entries(components)) {
+        const packaged = component.files.filter(isPackaged);
+        delete components[name];
+        components[name] = component; // 保持目录里的顺序，依赖紧跟在它的组件后面
+        if (!packaged.length || packaged.length === component.files.length) continue;
+        const companion = `${name}${DEPS_SUFFIX}`;
+        if (catalog.components[companion]) throw new Error(`Component "${companion}" has the name of the third-party dependencies of "${name}"`);
+        components[companion] = { title: `Third-party dependencies of ${name}`, deps: [], packs: [], files: packaged, packages: component.packages, dependenciesOf: name };
+        Object.assign(component, { deps: [...component.deps, companion].sort(), files: component.files.filter(file => !isPackaged(file)), packages: [] });
+    }
+    // A Windows fallback filtered out on Mac still belongs to the package that ships it.
+    // After third-party files move into <component>-deps, that companion is the host-specific archive.
+    for (const file of plan.filteredTools || []) {
+        const owner = owners.get(packageRootOf(file));
+        if (!owner) continue;
+        const companion = `${owner}${DEPS_SUFFIX}`;
+        hostComponents.add(components[companion] ? companion : owner);
+    }
     const platformMap = { ...catalog.platforms };
     /** 合作方 → 只给它的平台 → 组件 */
     const partnerPlatforms = {};
@@ -431,22 +501,23 @@ async function planCliComponents({ source, platforms, dryRun = true, preparedRel
         for (const file of plugin.files) {
             if (!file.path.endsWith('/package.json')) continue;
             let manifest;
-            try { manifest = JSON.parse(fs.readFileSync(file.source, 'utf8')); } catch { continue; }
+            try { manifest = readJson(file.source); } catch { continue; }
             if (!manifest || typeof manifest !== 'object' || (!manifest.os && !manifest.cpu)) continue;
             restrictedRoots.add(file.path.slice(0, -'/package.json'.length));
         }
         for (const file of plugin.files) {
             const underRestricted = [...restrictedRoots].some(root => file.path === root || file.path.startsWith(`${root}/`));
-            if (underRestricted || isHostBinary(file)) hostFiles.add(file.path);
+            if (underRestricted || file.hostArchive) hostFiles.add(file.path);
         }
-        markHostGenerated(plugin.files, hostFiles);
+        // Removing the only native tool still makes this archive host-specific.
+        if (plugin.filteredTools.length) hostComponents.add(plugin.component);
+        await markHostFiles(plugin.files, hostFiles, plugin.filteredTools);
     }
 
     for (const [name, component] of Object.entries(components)) {
         component.files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
         component.packages.sort();
-        const declaredHost = !component.plugin && holdsTools(catalog.components[name]);
-        component.artifact = declaredHost || component.files.some(file => hostFiles.has(file.path)) ? hostKey() : 'any';
+        component.artifact = hostComponents.has(name) || component.files.some(file => hostFiles.has(file.path)) ? hostKey() : 'any';
         component.unpackedBytes = component.files.reduce((sum, file) => sum + file.bytes, 0);
     }
     return {
@@ -498,9 +569,28 @@ async function cliRevision(planned, platformLockSha256) {
     const hashes = await mapLimit(portable, fileHash);
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify(portable.map((file, index) => [file.path, hashes[index]]).sort((a, b) => a[0] < b[0] ? -1 : 1)));
-    // Older unmarked revisions could include host-only SDK loaders. Give standalone
-    // builds their own revision so neither the registry nor an installed store is reused.
-    hash.update('\nplatform-lock:').update(platformLockSha256 || 'none');
+    // Standalone plugins have no release lock. Track changes to their original
+    // toolchains without hashing the different ZIPs emitted on Windows and Mac.
+    if (!platformLockSha256) {
+        const archives = [...byPath.values()].filter(file => file.hostArchive);
+        for (const file of archives.sort((a, b) => a.path < b.path ? -1 : 1)) {
+            hash.update('\nhost-archive:').update(file.path).update(await fileHash({ source: file.source }));
+        }
+    }
+    // A pre-filtered standalone archive could be indexed as "any". Version the
+    // policy, not the host, so old indexes and receipts cannot supply it again.
+    hash.update('\nplatform-lock:').update(platformLockSha256 || 'none:host-tools-v2');
+    return `sha256:${hash.digest('hex')}`;
+}
+
+/**
+ * 一个组件的内容摘要：它的每个文件的路径、内容、能不能执行。两个版本里摘要相同，解压出来的东西就相同。
+ * 压缩包自己的 SHA-256 不能这么用：同样的内容每次打出来字节都不一样。
+ */
+async function componentDigest(component) {
+    const hashes = await mapLimit(component.files, fileHash);
+    const hash = crypto.createHash('sha256');
+    hash.update(JSON.stringify(component.files.map((file, index) => [file.path, hashes[index], (file.mode & 0o111) !== 0])));
     return `sha256:${hash.digest('hex')}`;
 }
 
@@ -513,7 +603,17 @@ const ENTRY_MTIME = new Date('1985-10-26T08:15:00.000Z');
  * version 是这个包自己的版本号，不写就和 CLI 版本一样。
  * 同名的包已经在而内容不同时不覆盖（force 才覆盖）：一个版本号的包发出去之后不能换内容。
  */
-async function packEntry({ planned, revision, registry, engineRegistry, name, version, output, force }) {
+async function packEntry({ planned, revision, registry, engineRegistry, name, version, output, force, platforms }) {
+    if (platforms !== undefined) {
+        if (!platforms || typeof platforms !== 'object' || Array.isArray(platforms) || !Object.keys(platforms).length) {
+            throw new Error('Entry platforms must be an object of host releases');
+        }
+        for (const [host, release] of Object.entries(platforms)) {
+            if (!release || typeof release !== 'object' || typeof release.revision !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(release.revision)) {
+                throw new Error(`Entry platform ${host} needs a sha256 revision`);
+            }
+        }
+    }
     const tar = require('tar');
     const manifest = readJson(path.join(planned.root, 'package.json'));
     const installed = dependency => {
@@ -542,9 +642,13 @@ async function packEntry({ planned, revision, registry, engineRegistry, name, ve
             bin: { [name || 'cocos']: './dist/entry/cli.js' },
             dependencies: { commander: installed('commander'), tar: installed('tar') },
         });
-        await writeJson(path.join(target, 'cli-entry.json'), {
-            schemaVersion: 1, cliVersion: planned.version, revision,
-            ...(registry ? { registry } : {}), ...(engineRegistry ? { engineRegistry } : {}), ...(name ? { command: name } : {}),
+        const registries = {
+            ...(registry ? { registry } : {}), ...(engineRegistry ? { engineRegistry } : {}),
+        };
+        await writeJson(path.join(target, 'cli-entry.json'), platforms ? {
+            schemaVersion: 1, cliVersion: planned.version, platforms, ...registries, ...(name ? { command: name } : {}),
+        } : {
+            schemaVersion: 1, cliVersion: planned.version, revision, ...registries, ...(name ? { command: name } : {}),
         });
         const file = path.join(output, 'npm', `${packageName.replace(/^@/, '').replace('/', '-')}-${packageVersion}.tgz`);
         await fsp.mkdir(path.dirname(file), { recursive: true });
@@ -667,9 +771,9 @@ async function packCliComponents(options) {
     const source = options.source || path.join(__dirname, '..');
     const planned = await planCliComponents({ source, platforms: options.platforms, dryRun: Boolean(options.dryRun),
         preparedRelease: options.preparedRelease, platformLockSha256: options.platformLockSha256 });
-    const requested = resolveRequestedComponents(planned, options);
+    const selected = new Set(resolveRequestedComponents(planned, options));
+    const requested = [...selected];
     for (const name of requested) if (!planned.components[name]) throw new Error(`Unknown CLI component: ${name}`);
-    const selected = new Set(requested);
     // 只发布一部分组件时，它们依赖的组件也得在里面，否则装出来的索引里有指向不存在组件的依赖，谁也装不了
     for (const name of requested) {
         const absent = planned.components[name].deps.filter(dep => !selected.has(dep));
@@ -686,7 +790,9 @@ async function packCliComponents(options) {
         components: requested.map(name => {
             const component = planned.components[name];
             return {
-                name, ...(component.partner ? { partner: component.partner } : {}), artifact: component.artifact, deps: component.deps,
+                name, ...(component.partner ? { partner: component.partner } : {}),
+                ...(component.dependenciesOf ? { dependenciesOf: component.dependenciesOf } : {}),
+                artifact: component.artifact, deps: component.deps,
                 files: component.files.length, unpackedBytes: component.unpackedBytes, packages: component.packages.length,
             };
         }),
@@ -697,6 +803,7 @@ async function packCliComponents(options) {
         throw new Error(`Tools of this machine are not installed: ${missingTools.join(', ')}. Their components would be published without them, under the same revision. Run: npm run download-tools`);
     }
 
+    const concurrency = npmPackConcurrency();
     summary.revision = await cliRevision(planned, options.platformLockSha256);
     const tag = summary.revision.replace(/^sha256:/, '').slice(0, 12);
     const relative = `${planned.version}/${tag}`;
@@ -776,14 +883,14 @@ async function packCliComponents(options) {
             index.platforms = listed(index, selectedPlatforms);
             for (const [partner, own] of Object.entries(index.partners || {})) own.platforms = listed(own, selectedPartnerPlatforms[partner]);
         };
-        for (const item of summary.components) {
+        await mapReleaseItems(summary.components, concurrency, async item => {
             const component = planned.components[item.name];
             // 没有文件的组件（这台机器没有的工具）不发布
-            if (!item.files) { item.skipped = 'no files'; continue; }
+            if (!item.files) { item.skipped = 'no files'; return; }
             // any 固定由 macOS 写；其它机器只补 host，保留索引里已有的 any
             if (item.artifact === 'any' && !publishAny) {
                 item.skipped = `portable archives are published from ${PORTABLE_PUBLISHER} only`;
-                continue;
+                return;
             }
             const entry = holderOf(item.name).components[item.name] ??= { title: component.title, deps: component.deps, packs: component.packs, artifacts: {} };
             Object.assign(entry, { title: component.title, deps: component.deps, packs: component.packs });
@@ -792,15 +899,18 @@ async function packCliComponents(options) {
             if (existing && !options.force && await isPublishedArchive(summary.output, existing)) {
                 // 修订号相同，内容就相同；已经发布的压缩包不重写，装过它的机器记着它的摘要。
                 // 只留和索引记的摘要对得上的：文件在、内容坏了的，下面重新打一份，索引改记新打的这份
-                Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, kept: true });
-                continue;
+                const digest = existing.digest || await componentDigest(component);
+                if (!existing.digest) entry.artifacts[item.artifact] = { ...existing, digest };
+                Object.assign(item, { sha256: existing.sha256, bytes: existing.bytes, digest, kept: true });
+                return;
             }
             options.onProgress?.(item);
+            const digest = await componentDigest(component);
             // 压缩包按内容命名（<名字>-<摘要前缀>.tgz）：同一个下载地址永远是同一份内容，--force 重打出不同内容也不会动已经发布的文件
             const archive = await writeArchive(component.files, planned.root, directory, baseName);
-            Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes });
-            entry.artifacts[item.artifact] = { file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, files: item.files, unpackedBytes: item.unpackedBytes };
-        }
+            Object.assign(item, { sha256: archive.sha256, bytes: archive.bytes, digest });
+            entry.artifacts[item.artifact] = { file: `${relative}/${archive.file}`, sha256: archive.sha256, bytes: archive.bytes, digest, files: item.files, unpackedBytes: item.unpackedBytes };
+        });
         // 索引到这里才写，而且只写一次：压缩包先全部写好，依赖查过都在，再整体替换。
         // 中途停下的话，下载源上还是上一份索引；不会出现组件已经登记、它依赖的组件还没写进来的索引。
         advertise();
@@ -852,7 +962,8 @@ async function main() {
             + 'Does not build the npm entry package; use workflow/pack-cli-entry.js (npm run pack:cli-entry) for that.\n'
             + '--profile public (default) publishes only game preview + MCP components to .publish/cli-registry.\n'
             + `--profile pink publishes every component to .publish/pink-cli-registry (${PUBLIC_COMPONENTS.join(', ')} plus native/simulator/sdk/extras).\n`
-            + '--components publishes only the named components; the others already in the index stay. With the public profile (the default)\n'
+            + '--components publishes only the named components; the others already in the index stay. Naming a component also publishes\n'
+            + `    its third-party packages as <component>${DEPS_SUFFIX}. With the public profile (the default)\n`
             + '    only components of the public profile can be named; the others need --profile pink. Public and PinK registries use\n'
             + '    separate output directories: a run with one profile refuses a directory that holds a release of the other.\n'
             + 'A revision needs the component that holds the runtime: a run that starts a revision has to publish it.\n'

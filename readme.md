@@ -4,7 +4,11 @@
 [![Cocos Engine](https://img.shields.io/badge/Cocos-Engine-orange.svg)](https://github.com/cocos/cocos4)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-![cli logo](./static/image.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./static/logo/cocos-cli-lockup-dark.png">
+  <img src="./static/logo/cocos-cli-lockup.png" alt="COCOS CLI" width="652">
+</picture>
+
 > 🚀 A powerful command-line interface tool for Cocos Engine development
 
 ## ✨ Features
@@ -97,6 +101,8 @@ Run this command in an existing game repository using the Cocos CLI Node.js runt
 ```bash
 cocos agent install
 ```
+
+PinK remains the default. Choose `--host codex` or `--host claude` to register another host. Run `cocos tools profile --guide` if you are unsure of the project version. See [game goals, independent checks and headless inspection](docs/en/cocos-game-tools.md).
 
 On a new computer, use `cocos agent install --with-browser` to prepare browser playtests in the same step. It reuses Playwright and Chrome when available and prepares any missing Playwright or Chromium components using the existing Node.js runtime and npm.
 

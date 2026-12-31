@@ -31,8 +31,11 @@ import type {
     IReflectionProbeTaskState,
     IReflectionProbeCancelOptions,
 } from '../../common';
+import { toolWriteOptions, type TextToolToken } from '../../../tscene/tool-write';
 import { NodeEventType } from '../../common';
 import { BaseService, register, Service } from './core';
+import type { UndoService } from './undo';
+import { trackBakeRecording } from './baking/text-tool-recording';
 import type { IEditorSessionService } from './core/editor-session';
 import { ServiceEvents } from './core/global-events';
 import { Rpc } from '../rpc';
@@ -109,12 +112,20 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
     private _task: IReflectionProbeTaskState = this._idleTask();
     private _baking = false;
     private _cancelRequested = false;
+    // Once a scene save starts, cancellation cannot promise that nothing was written.
+    private _committing = false;
+    private _sceneFileStale = false;
     private _taskReady?: () => void;
     private _batchProbes?: IReflectionProbeDescriptor[];
     private _batchSelection?: IRemoteRendererSelection;
 
     private _idleTask(): IReflectionProbeTaskState {
         return { revision: 0, logs: [], taskId: null, status: 'idle', remaining: [], total: 0, completed: 0, results: [], failures: [] };
+    }
+
+    /** A bake or clear task is running. */
+    public get isBaking(): boolean {
+        return this._baking;
     }
 
     private _publish(message?: string, level: 'info' | 'error' = 'info'): void {
@@ -204,7 +215,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
         }
         if (!options.taskId || options.taskId !== this._task.taskId) { throw new Error('Unknown reflection-probe bake task.'); }
         if (this._task.status === 'clearing') { throw new Error('Clearing reflection-probe data cannot be cancelled.'); }
-        if (this._task.status !== 'baking' || this._cancelRequested) { return structuredClone(this._task); }
+        if (this._task.status !== 'baking' || this._cancelRequested || this._committing) { return structuredClone(this._task); }
         this._cancelRequested = true;
         this._task.status = 'cancelling';
         this._publish('Reflection-probe cancellation requested; waiting for cleanup.');
@@ -327,6 +338,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
             this._assertNotCancelled();
             this._task.current = { nodePath, componentUuid };
             this._publish();
+            await this._assertSceneFileFresh(sceneUrl, toolWriteOptions(options).textToolWrite);
             const prepared = await Rpc.getInstance().request(
                 'reflectionProbeBakeHost',
                 'prepare',
@@ -336,6 +348,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
                 this._assertNotCancelled();
                 if (source) { this.assertSceneIdentity(source); }
                 const applyOptions: IApplyBakedCubemapOptions = {
+                    ...toolWriteOptions(options),
                     source,
                     sceneUrl,
                     nodePath,
@@ -345,6 +358,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
                     saveScene: options.saveScene !== false,
                     timeoutMs: Math.max(1, deadline - Date.now()),
                 };
+                await this._assertSceneFileFresh(sceneUrl, toolWriteOptions(options).textToolWrite);
                 await this.applyBakedCubemap(applyOptions);
                 await Rpc.getInstance().request('reflectionProbeBakeHost', 'commit', [{
                     operationId: prepared.operationId,
@@ -384,6 +398,18 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
                 this._publish(`Reflection probe failed: ${nodePath}: ${message}`, 'error');
             }
             this.broadcast('reflection-probe:bake-end', nodePath, message);
+            throw error;
+        }
+    }
+
+    /** A text scene edited meanwhile cannot take the result, so no further cubemap may replace one on disk. */
+    private async _assertSceneFileFresh(sceneUrl: string, auth?: TextToolToken): Promise<void> {
+        const uuid = this._getSceneIdentity()?.sceneUuid;
+        if (!uuid || !/\.tscene$/i.test(sceneUrl)) return;
+        try {
+            await Rpc.getInstance().request('textAssetHost', 'assertToolWriteFresh', [uuid, auth]);
+        } catch (error) {
+            this._sceneFileStale = true;
             throw error;
         }
     }
@@ -458,6 +484,7 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
                 } else {
                     try {
                         results.push(await this._bakeOne({
+                            ...toolWriteOptions(options),
                             nodePath: probe.nodePath,
                             saveScene: false,
                             timeoutMs: remaining,
@@ -497,15 +524,16 @@ export class ReflectionProbeService extends BaseService<IReflectionProbeEvents> 
             }
 
             this._batchProbes = undefined;
-            if (results.length && options.saveScene !== false) {
+            if (!this._cancelRequested && results.length && options.saveScene !== false) {
                 this._assertBeforeDeadline(deadline, 'batch scene save');
                 if (source) { this.assertSceneIdentity(source); }
-await Service.Editor.save({});
-Service.Undo.markSaved();
+                this._committing = true;
+                await Service.Editor.save(toolWriteOptions(options));
             }
 
             this.broadcast('reflection-probe:bake-all-end', results.length, failures.length);
             return {
+                ...(this._cancelRequested ? { status: 'cancelled' as const } : {}),
                 sceneUrl: active.sceneUrl,
                 totalCount: this._task.total,
                 bakedCount: results.length,
@@ -543,6 +571,7 @@ Service.Undo.markSaved();
         const sceneUrl = await this._queryCurrentSceneUrl();
         this._assertClearBeforeDeadline(deadline, 'scene update');
         const cleared = await this.clearBakedCubemaps({
+                ...toolWriteOptions(options),
                 sceneUrl,
                 source,
                 saveScene: options.saveScene !== false,
@@ -682,9 +711,8 @@ Service.Undo.markSaved();
             if (options.saveScene) {
                 if (options.source) { this.assertSceneIdentity(options.source); }
                 this._assertClearBeforeDeadline(deadline, 'scene save');
-                await Service.Editor.save({});
+                await Service.Editor.save(toolWriteOptions(options));
                 sceneSaved = true;
-                Service.Undo.markSaved();
             }
             return {
                 sceneUrl: options.sceneUrl,
@@ -811,7 +839,9 @@ Service.Undo.markSaved();
 
         const previousCubemap = component.cubemap;
         let sceneSaved = false;
+        const recording = trackBakeRecording(toolWriteOptions(options).textToolWrite);
         const commandId = Service.Undo.beginRecording([component.uuid], {
+            ...recording.options,
             label: 'Bake reflection probe',
             scope: {
                 nodePath: options.nodePath,
@@ -823,18 +853,31 @@ Service.Undo.markSaved();
             component.cubemap = textureCube;
             this._notifyCubemapChanged(node, component);
             await Service.Engine.repaintInEditMode();
+            const undo = Service.Undo as UndoService;
+            const before = options.saveScene && undo.hasOnlyActiveRecording(commandId)
+                ? { checkpoint: undo.createCheckpoint(), revision: undo.getHistoryRevision() }
+                : undefined;
             if (options.saveScene) {
                 if (options.source) { this.assertSceneIdentity(options.source); }
                 this._assertBeforeDeadline(deadline, 'scene save');
-                await Service.Editor.save({});
+                this._assertNotCancelled();
+                this._committing = true;
+                await Service.Editor.save(toolWriteOptions(options));
                 sceneSaved = true;
             }
-            await Service.Undo.endRecording(commandId);
-            if (options.saveScene) {
-                // Editor.save marks the command that existed before this
-                // recording was finalized. Advance the saved checkpoint to
-                // the newly committed bake command so Pink is not left dirty.
-                Service.Undo.markSaved();
+            const saved = before && undo.createCheckpoint();
+            const unchanged = before && saved && undo.hasOnlyActiveRecording(commandId)
+                && undo.getHistoryRevision() === before.revision
+                && saved.generation === before.checkpoint.generation && saved.commandId === before.checkpoint.commandId;
+            await undo.endRecording(commandId);
+            // Snapshot capture can yield. Only this recording may have advanced history since serialization.
+            if (before && unchanged && !undo.hasActiveRecording() && !undo.isGroupActive() && !undo.isApplying()) {
+                const after = undo.createCheckpoint();
+                const delta = undo.getHistoryRevision() - before.revision;
+                if (after.generation === before.checkpoint.generation) {
+                    if (delta === 1 && after.commandId === commandId) undo.markSaved(after);
+                    if (delta === 0 && after.commandId === before.checkpoint.commandId) undo.markSaved(before.checkpoint);
+                }
             }
             return { applied: true, saved: options.saveScene };
         } catch (error) {
@@ -857,6 +900,8 @@ Service.Undo.markSaved();
                 // Preserve the original apply/save failure.
             }
             throw error;
+        } finally {
+            await recording.report();
         }
     }
 
@@ -943,7 +988,8 @@ Service.Undo.markSaved();
 
     private _isBatchFatalError(error: unknown): boolean {
         const message = this._errorMessage(error);
-        return this._isUnknownRemoteApplyState(error)
+        return this._sceneFileStale
+            || this._isUnknownRemoteApplyState(error)
             || message.includes('selected for the reflection-probe batch is no longer available')
             || message.includes('that captured the reflection probe is no longer connected')
             || message.includes('WebGL scene changed during reflection-probe bake')
@@ -960,6 +1006,7 @@ Service.Undo.markSaved();
         if (owner && gfx.deviceManager.gfxDevice.gfxAPI !== gfx.API.UNKNOWN) { this.assertSceneIdentity(owner); }
         this._baking = true;
         this._cancelRequested = false;
+        this._sceneFileStale = false;
         this._task = { ...this._idleTask(), taskId: globalThis.crypto.randomUUID(), source: owner, status };
         this._publish(status === 'clearing' ? 'Clearing reflection-probe bake data.' : 'Reflection-probe bake started.');
         try {
@@ -974,6 +1021,7 @@ Service.Undo.markSaved();
             this._task.current = undefined;
             this._task.remaining = [];
             this._baking = false;
+            this._committing = false;
             this._batchProbes = undefined;
             this._batchSelection = undefined;
             this._taskReady?.();

@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
-import { join, relative, basename } from 'path';
+import { join, relative, basename, sep } from 'path';
 import utils from '../../../base/utils';
 import builderConfig from '../../share/builder-config';
 import { getBuildPath, getBuildUrlPath, registerBuildPath } from '../../build.middleware';
@@ -25,19 +25,22 @@ export async function getPreviewUrl(dest: string, platform?: string) {
     const serverService = (await import('../../../../server/server')).serverService;
     const buildKey = getBuildUrlPath(rawPath);
     console.log(`getPreviewUrl: rawPath=${rawPath}, buildKey=${buildKey}, platform=${platform}`);
+
+    let segments: string[];
     if (buildKey) {
-        return `${serverService.url}/build/${buildKey}/index.html`;
-    }
-    
-    if (rawPath.startsWith(builderConfig.projectRoot) && platform) {
+        segments = buildKey.split('/');
+    } else if (rawPath.startsWith(builderConfig.projectRoot) && platform) {
         const registerName = basename(rawPath);
         registerBuildPath(platform, registerName, rawPath);
-        return `${serverService.url}/build/${platform}/${registerName}/index.html`;
+        segments = [platform, registerName];
+    } else {
+        const buildRoot = join(builderConfig.projectRoot, 'build');
+        segments = relative(buildRoot, rawPath).split(sep);
     }
-    
-    const buildRoot = join(builderConfig.projectRoot, 'build');
-    const relativePath = relative(buildRoot, rawPath);
-    return serverService.url + '/build/' + relativePath + '/index.html';
+
+    // 逐段编码，保留路由分隔符，避免目录名中的 # 被浏览器当成片段标识
+    const urlPath = segments.map(encodeURIComponent).join('/');
+    return `${serverService.url}/build/${urlPath}/index.html`;
 }
 
 /**

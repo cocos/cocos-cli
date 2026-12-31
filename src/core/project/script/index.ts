@@ -6,6 +6,8 @@ import { safeOutputJSON } from '../utils';
 
 import { createDefaultEngineSettings, defaultProjectSettings } from './settings-template';
 import { GlobalPaths } from '../../../global';
+import { importPackModule } from '../../packs';
+import { clearProjectFormatModeCache } from '../../tscene/format-registry';
 
 export interface IProject {
     /**
@@ -98,9 +100,7 @@ export class Project implements IProject {
 
     private _projectPath: string = '';
     private _type: ProjectType = '3d';
-    private _pkgPath: string | undefined;
-    private _tmpDir: string | undefined;
-    private _libraryDir: string | undefined;
+    private _savedInfoJson?: string;
     private _info: ProjectInfo = {
         name: 'unknow',
         type: '3d',
@@ -124,27 +124,24 @@ export class Project implements IProject {
     }
 
     get pkgPath(): string {
-        if (!this._pkgPath) {
-            this._pkgPath = Project.getPackageJsonPath(this._projectPath);
-        }
-        return this._pkgPath;
+        return Project.getPackageJsonPath(this._projectPath);
     }
 
     get tmpDir(): string {
-        if (!this._tmpDir) {
-            this._tmpDir = join(this._projectPath, 'temp');
-        }
-        return this._tmpDir;
+        return join(this._projectPath, 'temp');
     }
 
     get libraryDir(): string {
-        if (!this._libraryDir) {
-            this._libraryDir = join(this._projectPath, 'library');
-        }
-        return this._libraryDir;
+        return join(this._projectPath, 'library');
     }
 
-    public static async create(projectPath: string, type: ProjectType = '3d'): Promise<boolean> {
+    public static create(projectPath: string, type?: ProjectType): Promise<boolean>;
+    public static create(projectPath: string, type?: ProjectType, explicitSceneFormat?: 'text' | 'json'): Promise<boolean>;
+    public static async create(
+        projectPath: string,
+        type: ProjectType = '3d',
+        explicitSceneFormat?: 'text' | 'json',
+    ): Promise<boolean> {
         try {
             const packageJSONPath = Project.getPackageJsonPath(projectPath);
             if (existsSync(packageJSONPath)) {
@@ -152,6 +149,13 @@ export class Project implements IProject {
             }
             const { selectProjectEngine } = await import('../../engine/selection');
             await selectProjectEngine();
+            const sceneFormat: 'text' | 'json' = explicitSceneFormat
+                ?? (process.env.COCOS_PROJECT_SCENE_FORMAT?.trim().toLowerCase() === 'text' ? 'text' : 'json');
+            const createsScene = explicitSceneFormat !== undefined || sceneFormat === 'text';
+            if (createsScene && sceneFormat === 'json') {
+                const { prepareFormatDefaults } = await importPackModule<typeof import('../../tscene/defaults')>('tscene', 'core/tscene/defaults');
+                await prepareFormatDefaults();
+            }
             await mkdir(projectPath, { recursive: true });
             const requiredDirs = [
                 join(projectPath, 'temp'),
@@ -160,12 +164,40 @@ export class Project implements IProject {
             ].map(dir => !existsSync(dir) ? mkdir(dir, { recursive: true }) : Promise.resolve());
 
             await Promise.all(requiredDirs);
-            await safeOutputJSON(packageJSONPath, Project.generateProjectInfo(projectPath, type));
+            const projectInfo = Project.generateProjectInfo(projectPath, type);
+            if (!createsScene) {
+                await safeOutputJSON(packageJSONPath, projectInfo);
+            }
             
             // 写入默认的 settings
             const settingsDir = join(projectPath, 'settings', 'v2', 'packages');
             await safeOutputJSON(join(settingsDir, 'engine.json'), createDefaultEngineSettings(GlobalPaths.enginePath));
             await safeOutputJSON(join(settingsDir, 'project.json'), defaultProjectSettings);
+            if (!createsScene) {
+                return true;
+            }
+            const cocosConfig: Record<string, unknown> = {
+                sceneFormat,
+                engine: {
+                    designResolution: {
+                        width: defaultProjectSettings.general.designResolution.width,
+                        height: defaultProjectSettings.general.designResolution.height,
+                        fitWidth: true,
+                        fitHeight: false,
+                    },
+                },
+            };
+            await safeOutputJSON(join(projectPath, 'settings', 'cocos.config.json'), cocosConfig);
+            clearProjectFormatModeCache(projectPath);
+            const { createSceneFile } = await importPackModule<typeof import('../../tscene/template')>('tscene', 'core/tscene/template');
+            const scene = createSceneFile(projectPath, {
+                file: sceneFormat === 'json' ? 'assets/Main.scene' : 'assets/Main.tscene',
+                template: type === '2d' ? '2d' : '3d',
+            });
+            if (!scene.ok) {
+                throw new Error(`Failed to create project, ${scene.message}`);
+            }
+            await safeOutputJSON(packageJSONPath, projectInfo);
 
             return true;
         } catch (error) {
@@ -216,6 +248,8 @@ export class Project implements IProject {
                 this._info = { ...this._info, ...keyOrValue };
             }
 
+            // Explicit updates keep the existing close-time save/retry behavior.
+            this._savedInfoJson = undefined;
             await safeOutputJSON(this.pkgPath, this._info);
             return true;
         } catch (error) {
@@ -224,21 +258,29 @@ export class Project implements IProject {
     }
 
     public async open(projectPath: string): Promise<boolean> {
-        this._projectPath = projectPath;
-        if (!existsSync(projectPath) || !existsSync(this.pkgPath)) {
+        const pkgPath = Project.getPackageJsonPath(projectPath);
+        if (!existsSync(projectPath) || !existsSync(pkgPath)) {
             throw new Error(`Failed to open project ${projectPath} : package.json not found.`);
-        } else {
-            const info: ProjectInfo = await readJSON(this.pkgPath);
-            if (!this.isValid(info)) {
-                throw new Error(`Failed to open project ${projectPath}: package.json data error.`);
-            }
-            await this.updateInfo(info);
         }
+        const info: ProjectInfo = await readJSON(pkgPath);
+        if (!this.isValid(info)) {
+            throw new Error(`Failed to open project ${projectPath}: package.json data error.`);
+        }
+        this._projectPath = projectPath;
+        this._info = structuredClone(info);
+        this._savedInfoJson = JSON.stringify(this._info);
+        clearProjectFormatModeCache(projectPath);
         return true;
     }
 
     public async close(): Promise<boolean> {
-        return await safeOutputJSON(this.pkgPath, this.getInfo());
+        const json = JSON.stringify(this._info);
+        if (this._savedInfoJson !== undefined && this._savedInfoJson === json) {
+            return true;
+        }
+        const saved = await safeOutputJSON(this.pkgPath, this.getInfo());
+        if (saved) this._savedInfoJson = json;
+        return saved;
     }
 
     /**

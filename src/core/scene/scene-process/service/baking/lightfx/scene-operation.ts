@@ -9,6 +9,10 @@ export class LightFXSceneOperation {
 
     constructor(private readonly host: Pick<ILightFXBakeHostService, 'reserveSceneOperation' | 'releaseSceneOperation'> = lightFXBakeHost) {}
 
+    public get isActive(): boolean {
+        return this.active !== null;
+    }
+
     get hostTransactionId(): string {
         if (!this.transactionId) throw new Error('No LightFX scene transaction is reserved.');
         return this.transactionId;

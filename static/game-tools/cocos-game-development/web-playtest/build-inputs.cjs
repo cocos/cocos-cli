@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const { createRequire } = require('node:module');
 const path = require('node:path');
-const { fileInfo } = require('./web-source.cjs');
+const { playwrightPackage } = require('./portable-tools.cjs');
 const { scanBuildInputs } = require('../scripts/playtest-inputs.cjs');
 const { managedWebOptions } = require('../scripts/project-files.cjs');
 
@@ -12,19 +12,14 @@ const { managedWebOptions } = require('../scripts/project-files.cjs');
 function toolInputs({ node, chrome, playwright }) {
     const files = [node, playwright];
     if (chrome) files.push(chrome);
-    const manifest = path.join(path.dirname(playwright), 'package.json');
-    const info = fileInfo(manifest);
-    if (info?.isFile()) {
-        if (info.size > 1048576) throw new Error('Playwright manifest exceeds 1 MiB');
-        files.push(manifest);
-        const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-        if (pkg.name === 'playwright' || pkg.name === 'playwright-core') {
-            files.unshift(path.dirname(manifest));
-            if (pkg.dependencies?.['playwright-core']) {
-                const resolve = createRequire(playwright).resolve;
-                const core = resolve('playwright-core/package.json');
-                files.unshift(path.dirname(core), core, resolve('playwright-core'));
-            }
+    const { manifest, pkg } = playwrightPackage(playwright);
+    if (manifest) files.push(manifest);
+    if (pkg) {
+        files.unshift(path.dirname(manifest));
+        if (pkg.dependencies?.['playwright-core']) {
+            const resolve = createRequire(playwright).resolve;
+            const core = resolve('playwright-core/package.json');
+            files.unshift(path.dirname(core), core, resolve('playwright-core'));
         }
     }
     return new Set(files.map(file => fs.realpathSync.native(file)));
@@ -44,7 +39,8 @@ function buildInputFingerprint({ sdk, engine, ...tools }, project, artifacts, de
     if (extensions !== undefined && !path.isAbsolute(extensions)) return { diagnostic: '内置扩展目录需要绝对路径。' };
     const result = scanBuildInputs(project, { sdk, engine, compileEngine, extensions, artifacts, files, deadline });
     if (result?.digest) result.compileEngine = compileEngine;
-    if (result?.digest && (!files || !tools.chrome)) result.reusable = false;
+    // Playwright delegates to Selenium before considering a local executablePath.
+    if (result?.digest && (!files || !tools.chrome || process.env.SELENIUM_REMOTE_URL)) result.reusable = false;
     return result;
 }
 

@@ -82,6 +82,14 @@ describe('asset-config builtin Localization mount reconcile', () => {
         expect(() => assetConfig.resolveBuiltinLocalizationMount()).toThrow('not unique');
     });
 
+    it('external discovery excludes both project and builtin extension mounts', async () => {
+        await createProjectMount('project-assets', { name: 'project-assets', readonly: true, visible: true });
+        await createMount('builtin-assets', { name: 'builtin-assets', readonly: true, visible: true });
+        const assetConfig = await loadAssetConfig();
+        await assetConfig.init({ discovery: 'external' });
+        expect(assetConfig.data.assetDBList.map((item: { name: string }) => item.name)).toEqual(['assets', 'internal']);
+    });
+
     async function loadAssetConfig(): Promise<any> {
         jest.resetModules();
         const configurationInstance = {

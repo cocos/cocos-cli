@@ -1,0 +1,21 @@
+name: PR edits
+run-name: ${{ (github.event.changes.title || github.event.changes.base) && 'Recheck PR title or base change' || 'Ignore PR description edit' }}
+
+on:
+  pull_request:
+    types: [edited]
+
+# GitHub can display unevaluated job names on skipped checks. Keep these labels
+# static and distinct from the checks on the latest code submission.
+jobs:
+  tests-on-edit:
+    name: PR Test (title or base change only)
+    if: github.event.changes.title || github.event.changes.base
+    uses: ./.github/workflows/pr-test.yml
+    secrets:
+      FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+
+  dts-on-edit:
+    name: Check DTS (title or base change only)
+    if: github.event.changes.title || github.event.changes.base
+    uses: ./.github/workflows/check-dts.yml
