@@ -465,6 +465,77 @@ describe('platform packages released with a server-managed key', () => {
                 expect(() => taskToken(key)).toThrow(/authorization.*changed/);
             });
 
+            it('does not reopen a cancelled login for a concurrent task waiting on the same key', async () => {
+                mockGetSession.mockReset()
+                    .mockResolvedValueOnce({ accessToken: OTHER_TOKEN })
+                    .mockRejectedValueOnce(new Error('cancelled'))
+                    .mockResolvedValue({ accessToken: TOKEN });
+                service.mockReturnValueOnce('Key request failed (HTTP 401)');
+                const results = await Promise.allSettled([
+                    usePlatformKey(directory, 'openpaas', pink),
+                    usePlatformKey(directory, 'openpaas', pink),
+                ]);
+                for (const result of results) {
+                    if (result.status === 'fulfilled') result.value.release();
+                }
+                expect(results).toMatchObject([
+                    { status: 'rejected', reason: { failure: 'token-required' } },
+                    { status: 'rejected', reason: { failure: 'token-required' } },
+                ]);
+                expect(mockGetSession).toHaveBeenCalledTimes(2);
+                expect(service).toHaveBeenCalledTimes(1);
+                await authorize();
+                expect(loaderOf(directory).requests.at(-1)?.accessToken).toBe(TOKEN);
+            });
+
+            it('shares a renewal when a second platform returns 401 after the first retry', async () => {
+                const other = protectedPlugin(extra, 'other', 'other');
+                const otherIdentity = { ...pink, platformCode: 'other' };
+                let finish!: () => void;
+                const delayed = new Promise<void>(resolve => { finish = resolve; });
+                mockGetSession.mockResolvedValueOnce({ accessToken: OTHER_TOKEN });
+                service.mockImplementation(async ({ root, accessToken }) => {
+                    if (accessToken === TOKEN) return;
+                    if (root === other) await delayed;
+                    return 'Key request failed (HTTP 401)';
+                });
+                const first = authorize();
+                const second = openPlatformKey(other, 'other', otherIdentity);
+                try {
+                    await first;
+                    expect(loaderOf(other).requests).toHaveLength(1);
+                } finally {
+                    finish();
+                    await second;
+                }
+                expect(loaderOf(other).requests.map(r => r.accessToken)).toEqual([OTHER_TOKEN, TOKEN]);
+                expect(mockGetSession.mock.calls).toEqual([
+                    ['pink', [], { createIfNone: true }], ['pink', [], { forceNewSession: true }],
+                ]);
+            });
+
+            it('discards a slow lookup that completes after PinK has renewed the session', async () => {
+                const other = protectedPlugin(extra, 'other', 'other');
+                let rejectOld!: (error: string) => void;
+                let started!: () => void;
+                const loading = new Promise<void>(resolve => { started = resolve; });
+                service.mockImplementationOnce(() => new Promise<string>(resolve => {
+                    rejectOld = resolve;
+                    started();
+                }));
+                let completeLookup!: (session: { accessToken: string }) => void;
+                const slowLookup = new Promise(resolve => { completeLookup = resolve; });
+                mockGetSession.mockResolvedValueOnce({ accessToken: OTHER_TOKEN }).mockReturnValueOnce(slowLookup);
+                const first = authorize();
+                await loading;
+                const second = openPlatformKey(other, 'other', { ...pink, platformCode: 'other' });
+                rejectOld('Key request failed (HTTP 401)');
+                await first;
+                completeLookup({ accessToken: OTHER_TOKEN });
+                await second;
+                expect(loaderOf(other).requests.map(r => r.accessToken)).toEqual([TOKEN]);
+            });
+
             it('holds the session used by the loader even if PinK rotates it on every lookup', async () => {
                 mockGetSession.mockResolvedValueOnce({ accessToken: OTHER_TOKEN });
                 const key = await usePlatformKey(directory, 'openpaas', pink);

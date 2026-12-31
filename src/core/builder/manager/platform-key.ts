@@ -204,7 +204,12 @@ export async function usePlatformKey(root: string, platform: string, identity: P
         const signIn = buildTokenDigest(token.clientId, token.accessToken);
         const asking = pending.get(root);
         if (asking) {
-            await asking.request.catch(() => undefined);
+            // A cancelled PinK prompt must also stop callers waiting on that same login.
+            if (token.source === 'pink' && asking.signIn === signIn) {
+                await asking.request;
+            } else {
+                await asking.request.catch(() => undefined);
+            }
             continue;
         }
         if (running.get(root)) {
@@ -235,9 +240,14 @@ function isHeldHere(root: string): boolean {
     return name !== undefined && holder.get(root)?.name === name && open.has(root);
 }
 
-// Coalesce simultaneous prompts. PinK owns refresh and logout, so never cache a completed session.
-let signingIn: Promise<string> | undefined;
-let renewing: Promise<string> | undefined;
+// Requests already in flight share one renewal, even if their 401s arrive at different times.
+// Detach the round as soon as the prompt settles so a later build always consults the host.
+interface PinkSignIn {
+    lookup?: Promise<string>;
+    renewal?: Promise<string>;
+}
+let pinkSignIn: PinkSignIn = {};
+
 async function getPinkSession(force: boolean): Promise<string> {
     // Only an extension host provides vscode. OAuth builds must not load it.
     const { authentication } = require('vscode') as typeof import('vscode');
@@ -247,14 +257,20 @@ async function getPinkSession(force: boolean): Promise<string> {
     return token;
 }
 
-async function pinkToken(platform: string, force = false): Promise<BuildToken> {
+async function pinkToken(platform: string, rejected?: PinkSignIn): Promise<BuildToken> {
+    const round = rejected ?? pinkSignIn;
     try {
-        if (force) {
-            renewing ??= getPinkSession(true).finally(() => { renewing = undefined; });
-        } else if (!renewing) {
-            signingIn ??= getPinkSession(false).finally(() => { signingIn = undefined; });
+        if (rejected) {
+            round.renewal ??= getPinkSession(true).finally(() => { pinkSignIn = {}; });
         }
-        return { clientId: 'pink', source: 'pink', accessToken: await (renewing ?? signingIn!) };
+        // A lookup started before the 401 can finish after the prompt. Its old token
+        // must not supersede the new session or undo a cancellation.
+        const request = round.renewal ?? (round.lookup ??= getPinkSession(false).finally(() => { round.lookup = undefined; }));
+        let accessToken = await request;
+        if (round.renewal && request !== round.renewal) {
+            accessToken = await round.renewal;
+        }
+        return { clientId: 'pink', source: 'pink', accessToken };
     } catch {
         throw new PlatformKeyError(platform, 'token-required',
             `Building ${platform} requires a PinK session. Start the build from PinK and complete sign-in.`);
@@ -287,14 +303,15 @@ async function fetchPlatformKey(root: string, platform: string, identity: Platfo
         loader ??= loadPlatformLoader(root, load);
         // The loader drops the key it holds before it asks, also when the request then fails.
         open.delete(root);
+        const round = token.source === 'pink' ? pinkSignIn : undefined;
         try {
             await loader.initialize({ accessToken: token.accessToken, environment: identity.environment });
         } catch (error) {
-            if (token.source !== 'pink' || describeFailure(platform, identity, token, error).failure !== 'sign-in-rejected') {
+            if (!round || describeFailure(platform, identity, token, error).failure !== 'sign-in-rejected') {
                 throw error;
             }
             // createIfNone may have reused a session the key service no longer accepts.
-            token = await pinkToken(platform, true);
+            token = await pinkToken(platform, round);
             signIn = buildTokenDigest(token.clientId, token.accessToken);
             await loader.initialize({ accessToken: token.accessToken, environment: identity.environment });
         }
