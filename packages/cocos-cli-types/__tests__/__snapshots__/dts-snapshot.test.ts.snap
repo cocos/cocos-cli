@@ -8842,6 +8842,7 @@ export declare interface IAnimationRootResult {
     rootPath: string;
 }
 export declare interface IAnimationSaveOptions {
+    recoverTo?: string;
     saveScene?: boolean;
     target?: string;
 }
@@ -8876,6 +8877,7 @@ export declare interface IAnimationStateInfo {
     time: number;
     playState: AnimationPlayState_2;
     dirty: boolean;
+    missingClipSource?: boolean;
     sceneDirty: boolean;
     selection: string[];
     restoreSelectionOnExit: boolean;
@@ -8944,6 +8946,7 @@ export declare interface IAssetMeta<T extends ISupportCreateType | 'unknown' = '
     name?: string;
 }
 export declare interface IAssetService extends IServiceEvents {
+    assetAdded(uuid: string): Promise<void>;
     assetChanged(uuid: string): Promise<void>;
     assetDeleted(uuid: string): Promise<void>;
 }
@@ -10167,6 +10170,7 @@ export declare interface IServiceEvents {
     onBeforeChangeComponent?(node: Node_2): void;
     onBeforeAddComponent?(name: string, node: Node_2): void;
     onBeforeRemoveComponent?(comp: Component): void;
+    onAssetAdded?(uuid: string): void;
     onAssetDeleted?(uuid: string): void;
     onAssetChanged?(uuid: string): void;
     onAssetRefreshed?(uuid: string): void;
@@ -15594,14 +15598,13 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     private readonly _animationStates;
     private _curEditTime;
     private _playState;
-    private readonly _selfSavedClipRefreshes;
     private readonly _playback;
-    private readonly _onAssetRefreshed;
     constructor();
     get hasSession(): boolean;
     enter(options: IAnimationEnterOptions): Promise<IAnimationStateInfo>;
     exit(options: IAnimationExitOptions): Promise<IAnimationStateInfo>;
     queryState(): Promise<IAnimationStateInfo>;
+    private _currentState;
     queryRoot(options: IAnimationTargetOptions): Promise<IAnimationRootResult>;
     queryRootInfo(options: IAnimationTargetOptions): Promise<IAnimationRootInfo>;
     queryClips(options: IAnimationTargetOptions): Promise<IAnimationClipsInfo>;
@@ -15616,6 +15619,9 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     applyOperations(options: IAnimationOperationOptions): Promise<IAnimationOperationResult>;
     save(options?: IAnimationSaveOptions): Promise<boolean>;
     preserveCurrentClipAssetForChange(uuid: string): boolean;
+    onAssetAdded(uuid: string): void;
+    onAssetChanged(uuid: string): void;
+    private _refreshMissingClip;
     onAssetDeleted(uuid: string): void;
     onEditorClosed(): void;
     onEditorDisposed(): void;
@@ -15624,13 +15630,10 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     private _resolveClipForQuery;
     private _getAnimationState;
     private _stopCurrent;
-    private _resetAnimationStatePreservingClip;
     private _restoreFailedOperationSnapshot;
     private _restoreCurrentClipSnapshot;
-    private _restoreCurrentClipAfterSelfSave;
     private _restoreClipSnapshotWithStateRecreation;
     private _refreshCurrentClipAsset;
-    private _rebindCurrentAnimationStateClip;
     private _inactiveState;
     private _disposeSessionAndBroadcast;
     private _disposeSession;
@@ -15646,8 +15649,6 @@ declare class AnimationService extends BaseService<Record<string, any>> implemen
     private _isAnimationSessionDirty;
     private _isSceneSessionDirty;
     private _createAnimationUndoScope;
-    private _markSelfSavedClipRefresh;
-    private _shouldSuppressSelfSavedClipRefresh;
     private _createPreviousScenePropertyUndoScope;
     private _resolveScenePropertyNodePath;
 }
@@ -16027,8 +16028,8 @@ declare class AssetQueryManager {
 declare class AssetService extends BaseService<IAssetEvents> implements IAssetService {
     private getEditorSession;
     private isCurrentEditorSession;
+    assetAdded(uuid: string): Promise<void>;
     assetChanged(uuid: string): Promise<void>;
-    private _preserveCurrentAnimationClipAsset;
     assetDeleted(uuid: string): Promise<void>;
     onEditorOpened(): void;
     onEditorClosed(): void;
@@ -17313,6 +17314,7 @@ declare interface IAnimationStateInfo {
     time: number;
     playState: AnimationPlayState_2;
     dirty: boolean;
+    missingClipSource?: boolean;
     sceneDirty: boolean;
     selection: string[];
     restoreSelectionOnExit: boolean;
@@ -17338,6 +17340,7 @@ declare interface IApplyBakedCubemapOptions {
 }
 declare type IAsset = VirtualAsset | Asset_2;
 declare interface IAssetEvents {
+    'asset:added': [uuid: string];
     'asset:change': [uuid: string];
     'asset:deleted': [uuid: string];
     'asset-refresh': [uuid: string];
@@ -18122,6 +18125,7 @@ declare interface IServiceEvents {
     onBeforeChangeComponent?(node: Node_2): void;
     onBeforeAddComponent?(name: string, node: Node_2): void;
     onBeforeRemoveComponent?(comp: Component): void;
+    onAssetAdded?(uuid: string): void;
     onAssetDeleted?(uuid: string): void;
     onAssetChanged?(uuid: string): void;
     onAssetRefreshed?(uuid: string): void;
@@ -19026,6 +19030,7 @@ declare const Scene_2: {
     isPrefabInstance: (params: IIsPrefabInstanceParams) => Promise<boolean>;
     init: () => Promise<void>;
     repaintInEditMode: () => Promise<void>;
+    assetAdded: (uuid: string) => Promise<void>;
     assetChanged: (uuid: string) => Promise<void>;
     assetDeleted: (uuid: string) => Promise<void>;
     investigatePackerDriver: () => Promise<void>;

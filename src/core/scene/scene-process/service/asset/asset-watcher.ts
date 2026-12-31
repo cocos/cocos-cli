@@ -97,50 +97,29 @@ function invokeAssetSetter(obj: any, propName: string, assetOrUrl: any) {
     obj = obj.deref();
     if (!obj) return;
     const pd = js.getPropertyDescriptor(obj, propName);
-    let newData = assetOrUrl;
 
-    if (pd && pd.get) {
+    if (pd?.get && pd.set) {
+        const set: (value: unknown, forceRefresh?: boolean) => void = pd.set;
         const data = pd.get.call(obj);
+        let next = assetOrUrl;
+        // Compare against the original slots. Clearing the entire array first
+        // destroys unrelated bindings such as Animation.defaultClip.
         if (Array.isArray(data)) {
-            for (let i = 0; i < data.length; i++) {
-                if (data[i] && assetOrUrl && data[i]._uuid === assetOrUrl._uuid) {
-                    data[i] = assetOrUrl;
-                }
-            }
-
-            newData = data;
-        }
-
-        if (pd.set) {
-            const forceRefresh = true;
-
-            try {
-                // 如果是数组，需要清空该数组，防止数组内判断资源是否修改的判断阻止更新
-                if (Array.isArray(data)) {
-                    // @ts-ignore
-                    pd.set.call(
-                        obj,
-                        new Array(newData.length).fill(null),
-                        // @ts-ignore
-                        forceRefresh,
-                    );
-                }
-            } catch (e) {
-                console.error(e);
-            }
-            // @ts-ignore
-            pd.set.call(obj, newData, forceRefresh);
-
-            // 发出 asset-refresh的消息
-            if (assetOrUrl._uuid) {
-                ServiceEvents.emit<IAssetEvents>('asset-refresh', assetOrUrl._uuid);
+            const matches = (item: Asset | null) => item && assetOrUrl && item.uuid === assetOrUrl.uuid;
+            next = data.map(item => matches(item) ? assetOrUrl : item);
+            // A dependency refresh can reuse the same instance. Invalidate only
+            // those slots whose identity would otherwise suppress the setter.
+            if (assetOrUrl && data.includes(assetOrUrl)) {
+                set.call(obj, data.map(item => item === assetOrUrl ? null : item), true);
             }
         }
-    } else {
-        // animation graph 问题先绕过
-        if (obj && obj.constructor && obj.constructor.name === 'AnimationController' && propName === 'graph') {
-            obj[propName] = newData;
+        set.call(obj, next, true);
+
+        if (assetOrUrl?._uuid) {
+            ServiceEvents.emit<IAssetEvents>('asset-refresh', assetOrUrl._uuid);
         }
+    } else if (obj.constructor?.name === 'AnimationController' && propName === 'graph') {
+        obj[propName] = assetOrUrl;
     }
 }
 
@@ -530,6 +509,10 @@ class AssetWatcherManager {
             || uuid.endsWith('@e9a6d')
             || uuid.endsWith('@40c10');
     }
+    public hasReferences(uuid: string): boolean {
+        return assetListener.hasEventListener(uuid) || assetManager.references!.has(uuid);
+    }
+
     public async onAssetChanged(uuid: string) {
         const generation = this.generation;
         const info = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [uuid]);
@@ -547,7 +530,7 @@ class AssetWatcherManager {
 
         // 清除textureCube依赖的imageAsset缓存，临时解决方案，相关issue：https://github.com/cocos/3d-tasks/issues/12569
 
-        if (!assetListener.hasEventListener(uuid) && !assetManager.references!.has(uuid) && !this.isTextureCubeSubImageAsset(uuid)) {
+        if (!this.hasReferences(uuid) && !this.isTextureCubeSubImageAsset(uuid)) {
             return;
         }
 

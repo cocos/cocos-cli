@@ -3,6 +3,7 @@ import { EventEmitter } from 'events';
 const assetManager: any = new EventEmitter();
 assetManager.changeOriginOf = jest.fn(() => undefined);
 const scriptManager = new EventEmitter();
+const assetAdded = jest.fn();
 const assetChanged = jest.fn();
 const assetDeleted = jest.fn();
 
@@ -12,7 +13,7 @@ jest.mock('../scene-configs', () => ({ sceneConfigInstance: {} }));
 jest.mock('../../base/i18n', () => ({ __esModule: true, default: {} }));
 jest.mock('../main-process/scene-worker', () => ({ sceneWorker: {} }));
 jest.mock('../main-process/proxy/asset-proxy', () => ({
-    AssetProxy: { assetChanged, assetDeleted },
+    AssetProxy: { assetAdded, assetChanged, assetDeleted },
 }));
 jest.mock('../main-process/proxy/script-proxy', () => ({
     ScriptProxy: {
@@ -45,6 +46,7 @@ describe('main-process Asset DB notifications', () => {
         disposeModuleMessages();
         assetManager.removeAllListeners();
         scriptManager.removeAllListeners();
+        assetAdded.mockReset().mockResolvedValue(undefined);
         assetChanged.mockReset().mockResolvedValue(undefined);
         assetDeleted.mockReset().mockResolvedValue(undefined);
         assetManager.changeOriginOf.mockReset().mockReturnValue(undefined);
@@ -83,6 +85,21 @@ describe('main-process Asset DB notifications', () => {
         expect(assetManager.listenerCount('asset-add')).toBe(0);
         expect(assetManager.listenerCount('asset-change')).toBe(0);
         expect(assetManager.listenerCount('asset-delete')).toBe(0);
+    });
+
+    it('forwards additions without rewriting them as changes and orders them after deletion', async () => {
+        await listenModuleMessages();
+        const clip = { uuid: 'walk', meta: { importer: 'animation-clip' } };
+        assetManager.emit('asset-delete', clip);
+        assetManager.emit('asset-add', { ...clip, uuid: 'new' });
+        assetManager.emit('asset-add', clip);
+        assetManager.emit('asset-add', clip);
+        await flushNotifications();
+        expect(assetChanged).not.toHaveBeenCalled();
+        expect(assetAdded).toHaveBeenCalledWith('new');
+        expect(assetAdded.mock.calls.filter(([uuid]) => uuid === 'walk')).toHaveLength(2);
+        const firstWalk = assetAdded.mock.calls.findIndex(([uuid]) => uuid === 'walk');
+        expect(assetDeleted.mock.invocationCallOrder[0]).toBeLessThan(assetAdded.mock.invocationCallOrder[firstWalk]);
     });
 
     it('serializes related events by UUID without globally blocking other assets', async () => {
@@ -158,14 +175,17 @@ describe('main-process Asset DB notifications', () => {
         assetManager.emit('asset-delete', script);
         scriptManager.emit('pack-build-end', 'editor');
         await flushNotifications();
+        expect(assetAdded).not.toHaveBeenCalled();
         expect(assetChanged).not.toHaveBeenCalled();
         expect(assetDeleted).not.toHaveBeenCalled();
         for (const name of Object.keys(scripts)) expect(scripts[name]).not.toHaveBeenCalled();
 
         accepts = true;
+        assetManager.emit('asset-add', asset('added-uuid'));
         assetManager.emit('asset-change', asset('ready-uuid'));
         scriptManager.emit('pack-build-end', 'editor');
         await flushNotifications();
+        expect(assetAdded.mock.calls).toEqual([['added-uuid']]);
         expect(assetChanged.mock.calls).toEqual([['ready-uuid']]);
         expect(scripts.investigatePackerDriver).toHaveBeenCalledTimes(1);
     });

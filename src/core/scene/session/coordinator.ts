@@ -101,7 +101,7 @@ export class SceneSessionCoordinator {
         // Apply can wait for a reload triggered by these internal Asset DB callbacks.
         // They must reach the worker while Apply owns the command queue. Network
         // commands still use execute(), and cannot enter this notification path.
-        if (module === 'Asset' && (method === 'assetChanged' || method === 'assetDeleted')) {
+        if (module === 'Asset' && (method === 'assetAdded' || method === 'assetChanged' || method === 'assetDeleted')) {
             return this.requestResourceNotification(method, args, options);
         }
         // Bake jobs may wait for a renderer. Their status/cancel must remain reachable.

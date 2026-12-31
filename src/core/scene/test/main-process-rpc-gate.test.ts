@@ -155,7 +155,7 @@ describe('main-process Rpc host / worker split', () => {
             rpc.setWorkerGate(stoppable);
 
             await expect(rpc.getInstance().request('Editor', 'queryCurrent')).resolves.toBeNull();
-            for (const [module, method] of [['Asset', 'assetChanged'], ['Asset', 'assetDeleted'], ['Script', 'scriptChange'],
+            for (const [module, method] of [['Asset', 'assetAdded'], ['Asset', 'assetChanged'], ['Asset', 'assetDeleted'], ['Script', 'scriptChange'],
                 ['Script', 'loadScript'], ['Script', 'removeScript'], ['Script', 'investigatePackerDriver']] as const) {
                 await expect((rpc.getInstance() as any).request(module, method, ['uuid'])).resolves.toBeUndefined();
             }

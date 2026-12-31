@@ -33,7 +33,7 @@ const SERVICE_MAP_EVENTS = [
     'editor:open', 'editor:close', 'editor:reload', 'editor:save',
     'node:add', 'node:remove', 'node:before-remove', 'node:before-add',
     'node:before-change', 'node:change', 'node:added', 'node:removed',
-    'asset:change', 'asset:deleted',
+    'asset:added', 'asset:change', 'asset:deleted',
     'component:add', 'component:remove', 'component:added', 'component:removed',
     'component:set-property', 'component:before-add-component', 'component:before-remove-component',
     'script:execution-finished',

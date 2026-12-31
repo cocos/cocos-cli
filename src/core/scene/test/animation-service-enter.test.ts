@@ -1,3 +1,4 @@
+const mockAnimationRequest = jest.fn();
 const mockService = {
     Editor: {
         getCurrentEditorType: jest.fn(() => 'scene'),
@@ -17,6 +18,9 @@ const mockService = {
         queryNodeTree: jest.fn(),
     },
     Undo: {
+        beginRecording: jest.fn(() => 'rebind'),
+        endRecording: jest.fn(),
+        cancelRecording: jest.fn(),
         createCheckpoint: jest.fn(() => ({ commandId: null, generation: 0 })),
         hasScopedDifference: jest.fn(() => false),
         hasScopedDifferenceAfterCheckpoint: jest.fn(() => false),
@@ -36,6 +40,7 @@ jest.mock('cc', () => ({
     AnimationState: class AnimationState {
         clip: unknown;
         initialize = jest.fn();
+        destroy = jest.fn();
 
         constructor(clip: unknown) {
             this.clip = clip;
@@ -47,11 +52,15 @@ jest.mock('cc', () => ({
     RealCurve: class RealCurve {},
     Scene: class Scene {},
     SkeletalAnimation: class SkeletalAnimation {},
-    animation: {},
+    animation: { AnimationController: class AnimationController {} },
     assetManager: { assets: { get: jest.fn() }, loadAny: jest.fn() },
     editorExtrasTag: Symbol.for('editorExtrasTag'),
     js: { getClassName: jest.fn(() => 'cc.Component') },
 }));
+
+jest.mock('cc/editor/new-gen-anim', () => ({
+    visitAnimationClipsInController: (controller: { graphClips: unknown[] }) => controller.graphClips,
+}), { virtual: true });
 
 jest.mock('cc/editor/embedded-player', () => ({
     EmbeddedAnimationClipPlayable: class EmbeddedAnimationClipPlayable {},
@@ -78,8 +87,13 @@ jest.mock('../scene-process/service/dump', () => ({
 
 jest.mock('../scene-process/rpc', () => ({
     Rpc: {
-        getInstance: jest.fn(() => ({ request: jest.fn() })),
+        getInstance: jest.fn(() => ({ request: mockAnimationRequest })),
     },
+}));
+
+jest.mock('../scene-process/service/animation/clip-library', () => ({
+    ...jest.requireActual('../scene-process/service/animation/clip-library'),
+    createWorkingClip: ({ _uuid, ...data }: any) => ({ ...data }),
 }));
 
 jest.mock('../scene-process/service/animation/service-save', () => ({
@@ -117,28 +131,24 @@ describe('AnimationService enter', () => {
         service._session = { clipUuid: 'clip-uuid', rootUuid: rootNode.uuid, undoBaseline: { commandId: null, generation: 0 } };
         service._getSessionRootNode = jest.fn(() => rootNode);
         service._isAnimationSessionDirty = jest.fn(() => dirty);
-        service._animationStates.get = jest.fn(() => ({ clip: oldClip }));
-        service._animationStates.reset = jest.fn();
-        service._getAnimationState = jest.fn(async () => ({ clip: importedClip }));
+        service._animationStates.create('clip-uuid', oldClip);
         service.setTime = jest.fn(async () => true);
         service._broadcastClipChanged = jest.fn();
         assetManager.assets.get.mockReturnValue(importedClip);
 
+        expect(service.preserveCurrentClipAssetForChange('unrelated')).toBe(false);
         expect(service.preserveCurrentClipAssetForChange('clip-uuid')).toBe(dirty);
         const refresh = service._refreshCurrentClipAsset('clip-uuid');
         if (mode === 'editing-during-load') {
             service._isAnimationSessionDirty.mockReturnValue(true);
         }
         await refresh;
-        const preserved = mode !== 'clean';
-        expect(animComp.defaultClip.speed).toBe(preserved ? 1 : 2.5);
-        expect(animComp.defaultClip.wrapMode).toBe(preserved ? 2 : 22);
-        if (preserved) {
-            expect(service._animationStates.reset).not.toHaveBeenCalled();
-        } else {
-            expect(service._animationStates.reset).toHaveBeenCalledWith('clip-uuid');
-            expect(service._broadcastClipChanged).toHaveBeenCalledWith('asset-refresh');
-        }
+        const working = service._animationStates.get('clip-uuid').clip;
+        expect(working).not.toBe(importedClip);
+        expect(working.speed).toBe(mode === 'clean' ? 2.5 : 1);
+        expect(working.wrapMode).toBe(mode === 'clean' ? 22 : 2);
+        expect(animComp.defaultClip).toBe(oldClip);
+        expect(service._broadcastClipChanged).toHaveBeenCalledTimes(mode === 'clean' ? 1 : 0);
     });
 
     it('reports whether an editing session is open', () => {
@@ -185,7 +195,268 @@ describe('AnimationService enter', () => {
         const { assetManager } = require('cc');
         assetManager.assets.get.mockReset();
         assetManager.loadAny.mockReset();
+        mockAnimationRequest.mockReset();
         saveAnimationServiceClipMock.mockResolvedValue(true);
+    });
+
+    function createRecoverySession() {
+        const { Animation, AnimationClip, assetManager } = require('cc');
+        const service = new AnimationService();
+        const clip = Object.assign(new AnimationClip(), { name: 'Walk', speed: 3, events: [] });
+        const source = Object.assign(new AnimationClip(), { _uuid: 'old', name: 'Walk', speed: 1, events: [] });
+        const other = Object.assign(new AnimationClip(), { _uuid: 'other', name: 'Idle' });
+        const component = Object.assign(new Animation(), { uuid: 'component', clips: [source, other], defaultClip: source });
+        const root = { getComponent: (type: unknown) => type === Animation ? component : null };
+        service._session = { clipUuid: 'old', rootUuid: 'root', undoBaseline: { generation: 0 } };
+        service._getSessionRootNode = () => root;
+        service._isAnimationSessionDirty = jest.fn(() => true);
+        service._animationStates.create('old', clip);
+        service._broadcastStateChanged = jest.fn();
+        service._broadcastClipChanged = jest.fn();
+        service.setTime = jest.fn();
+        service._stopCurrent = jest.fn();
+        return { service, clip, source, other, component, assetManager };
+    }
+
+    it('preserves edits after a deletion notification until explicitly discarded', async () => {
+        const { service, clip } = createRecoverySession();
+        service.onAssetDeleted('old');
+        expect(service._broadcastStateChanged).toHaveBeenCalledTimes(1);
+        expect(await service.queryState()).toMatchObject({ active: true, dirty: true, missingClipSource: true });
+        await expect(service.exit({})).rejects.toThrow('explicitly discard');
+        await expect(service.changeEditClip({ clipUuid: 'other' })).rejects.toThrow('Recover or discard');
+        expect(service._animationStates.get('old').clip).toBe(clip);
+        await service.exit({ save: false });
+        expect((await service.queryState()).active).toBe(false);
+    });
+
+    it('switches only the recovered binding after import succeeds', async () => {
+        const { service, source, component, other, assetManager } = createRecoverySession();
+        const recovered = Object.assign(new (require('cc').AnimationClip)(), { _uuid: 'new', name: 'Copy' });
+        service.onAssetDeleted('other');
+        expect((await service.queryState()).missingClipSource).toBeUndefined();
+        service.onAssetDeleted('old');
+        mockAnimationRequest.mockResolvedValueOnce(null);
+        await expect(service.save()).rejects.toThrow('asset not found');
+        expect(mockAnimationRequest).toHaveBeenCalledWith('assetManager', 'queryAssetInfo', ['old']);
+        expect(saveAnimationServiceClipMock).not.toHaveBeenCalled();
+        const recoverTo = '/project/assets/Copy.anim';
+        mockAnimationRequest.mockRejectedValueOnce(new Error('occupied'));
+        await expect(service.save({ recoverTo })).rejects.toThrow('occupied');
+        expect(component.defaultClip).toBe(source);
+        expect((await service.queryState()).missingClipSource).toBe(true);
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'new' });
+        assetManager.assets.get.mockReturnValue(recovered);
+        (EditorExtends.serialize as jest.Mock).mockReturnValueOnce('edited clip');
+        await expect(service.save({ recoverTo })).resolves.toBe(true);
+        expect(mockAnimationRequest).toHaveBeenLastCalledWith('assetManager', 'createAsset', [{
+            target: recoverTo, content: 'edited clip', overwrite: false,
+        }]);
+        expect(component.clips).toEqual([recovered, other]);
+        expect(component.defaultClip).toBe(recovered);
+        expect((await service.queryState()).clipUuid).toBe('new');
+        expect((await service.queryState()).missingClipSource).toBeFalsy();
+        expect(service._animationStates.get('new').clip).not.toBe(recovered);
+        expect(service._animationStates.get('new').clip.name).toBe('Copy');
+        expect(mockService.Undo.endRecording).toHaveBeenCalledWith('rebind');
+    });
+
+    it('recovers a default-only clip without appending a slot, including on rollback', async () => {
+        const { service, source, component, other, assetManager } = createRecoverySession();
+        component.clips = [null, other];
+        let current = source;
+        Object.defineProperty(component, 'defaultClip', {
+            get: () => current,
+            set: value => {
+                current = value;
+                if (value && !component.clips.includes(value)) {
+                    component.clips.push(value);
+                }
+            },
+        });
+        service.onAssetDeleted('old');
+        const recovered = Object.assign(new (require('cc').AnimationClip)(), { _uuid: 'new', name: 'Copy' });
+        mockAnimationRequest.mockResolvedValue({ uuid: 'new' });
+        assetManager.assets.get.mockReturnValue(recovered);
+        mockService.Undo.endRecording.mockRejectedValueOnce(new Error('recording failed'));
+        await expect(service.save({ recoverTo: 'First.anim' })).rejects.toThrow('recording failed');
+        expect(component.defaultClip).toBe(source);
+        expect(component.clips).toEqual([null, other]);
+        await service.save({ recoverTo: 'Copy.anim' });
+        expect(component.defaultClip).toBe(recovered);
+        expect(component.clips).toEqual([null, other]);
+    });
+
+    it('keeps a replacement default if the binding changes while recovery is loading', async () => {
+        const { service, component, other, assetManager } = createRecoverySession();
+        component.clips = [other];
+        service.onAssetDeleted('old');
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'new' });
+        assetManager.assets.get.mockImplementationOnce(() => {
+            component.defaultClip = other;
+            return Object.assign(new (require('cc').AnimationClip)(), { _uuid: 'new' });
+        });
+        await expect(service.save({ recoverTo: 'Copy.anim' })).rejects.toThrow('binding changed');
+        expect(component.defaultClip).toBe(other);
+        expect(component.clips).toEqual([other]);
+        expect(mockService.Undo.beginRecording).not.toHaveBeenCalled();
+    });
+
+    it('exports graph-only edits without changing the controller or discarding the session', async () => {
+        const { service, source } = createRecoverySession();
+        const { AnimationController } = require('cc').animation;
+        const controller = Object.assign(new AnimationController(), { graphClips: [source] });
+        service._getSessionRootNode = () => ({ getComponent: (type: unknown) => type === AnimationController ? controller : null });
+        service.onAssetDeleted('old');
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'copy' });
+        (EditorExtends.serialize as jest.Mock).mockReturnValueOnce('edited graph clip');
+        await expect(service.save({ recoverTo: 'Copy.anim' })).resolves.toBe(true);
+        expect(mockAnimationRequest).toHaveBeenCalledWith('assetManager', 'createAsset', [{
+            target: 'Copy.anim', content: 'edited graph clip', overwrite: false,
+        }]);
+        expect(controller.graphClips).toEqual([source]);
+        expect(mockService.Undo.beginRecording).not.toHaveBeenCalled();
+        expect(await service.queryState()).toMatchObject({ clipUuid: 'old', dirty: true, missingClipSource: true });
+    });
+
+    it.each(['save', 'refresh'])('recognizes a restored source on %s without replacing working data', async mode => {
+        const { service, clip } = createRecoverySession();
+        service.onAssetDeleted('old');
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'old' });
+        if (mode === 'refresh') {
+            await service._refreshCurrentClipAsset('old');
+            expect(await service.queryState()).toMatchObject({ dirty: true });
+            expect((await service.queryState()).missingClipSource).toBeFalsy();
+        }
+        await expect(service.save()).resolves.toBe(true);
+        expect(mockAnimationRequest).toHaveBeenCalledTimes(1);
+        expect(mockAnimationRequest).toHaveBeenCalledWith('assetManager', 'queryAssetInfo', ['old']);
+        expect(saveAnimationServiceClipMock).toHaveBeenCalledWith(expect.objectContaining({ clip }));
+        expect((await service.queryState()).missingClipSource).toBeFalsy();
+        await service.exit({ save: false });
+    });
+
+    it('ignores an earlier asset query when the same clip is deleted again', async () => {
+        const { service } = createRecoverySession();
+        service.onAssetDeleted('old');
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'old' });
+        const refresh = service._refreshCurrentClipAsset('old');
+        service.onAssetDeleted('old');
+        await refresh;
+        expect((await service.queryState()).missingClipSource).toBe(true);
+        await service.exit({ save: false });
+    });
+
+    it('keeps the missing session if the restoration query fails', async () => {
+        const { service } = createRecoverySession();
+        service.onAssetDeleted('old');
+        mockAnimationRequest.mockRejectedValueOnce(new Error('query failed'));
+        await expect(service.save()).rejects.toThrow('query failed');
+        expect(await service.queryState()).toMatchObject({ dirty: true, missingClipSource: true });
+        expect(saveAnimationServiceClipMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps the original save requests and preserves edits if deletion is reported during save', async () => {
+        const { service, clip } = createRecoverySession();
+        saveAnimationServiceClipMock.mockImplementationOnce(
+            jest.requireActual('../scene-process/service/animation/service-save').saveAnimationServiceClip,
+        );
+        (EditorExtends.serialize as jest.Mock).mockReturnValueOnce('edited clip');
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'old' })
+            .mockImplementationOnce(async () => {
+                service.onAssetDeleted('old');
+                return { uuid: 'old' };
+            });
+        await expect(service.save()).rejects.toThrow('deleted during save');
+        expect(mockAnimationRequest.mock.calls).toEqual([
+            ['assetManager', 'queryAssetInfo', ['old']],
+            ['assetManager', 'saveAsset', ['old', 'edited clip']],
+        ]);
+        expect(await service.queryState()).toMatchObject({ dirty: true, missingClipSource: true });
+        expect(service._animationStates.get('old').clip).toBe(clip);
+    });
+
+    it('reports the recovered binding even if the scene save fails', async () => {
+        const { service, assetManager } = createRecoverySession();
+        service.onAssetDeleted('old');
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'new' });
+        assetManager.assets.get.mockReturnValue(Object.assign(new (require('cc').AnimationClip)(), { _uuid: 'new' }));
+        service._saveSceneForAnimationSession = jest.fn().mockRejectedValue(new Error('scene save failed'));
+        await expect(service.save({ recoverTo: 'Copy.anim', saveScene: true })).rejects.toThrow('scene save failed');
+        expect(service._broadcastStateChanged).toHaveBeenLastCalledWith('change-clip', expect.objectContaining({
+            clipUuid: 'new', sceneDirty: true,
+        }));
+    });
+
+    it('retains a dirty clip if import fails and keeps unrelated defaults on retry', async () => {
+        const { service, clip, source, component, other, assetManager } = createRecoverySession();
+        component.defaultClip = other;
+        service.onAssetDeleted('old');
+        const recoverTo = '/project/assets/Copy.anim';
+        mockAnimationRequest.mockResolvedValue({ uuid: 'new' });
+        assetManager.loadAny.mockImplementationOnce((_uuid: string, done: (error: Error) => void) => done(new Error('import failed')));
+        await expect(service.save({ recoverTo })).rejects.toThrow('import failed');
+        expect(service._animationStates.get('old').clip).toBe(clip);
+        expect(component.clips).toEqual([source, other]);
+
+        const recovered = Object.assign(new (require('cc').AnimationClip)(), { _uuid: 'new', name: 'Copy' });
+        assetManager.assets.get.mockReturnValue(recovered);
+        service._saveSceneForAnimationSession = jest.fn();
+        mockService.Undo.hasDifferenceOutsideScope.mockReturnValue(false);
+        mockService.Undo.isDirty.mockReturnValue(false);
+        await service.save({ recoverTo, saveScene: true });
+        expect(component.defaultClip).toBe(other);
+        expect(service._saveSceneForAnimationSession).toHaveBeenCalledWith(service._session);
+        expect(service._broadcastStateChanged).toHaveBeenLastCalledWith('change-clip', await service.queryState());
+    });
+
+    it('does not enable recovery for unrelated save failures', async () => {
+        const { service } = createRecoverySession();
+        saveAnimationServiceClipMock.mockRejectedValueOnce(new Error('read only'));
+        await expect(service.save()).rejects.toThrow('read only');
+        expect((await service.queryState()).missingClipSource).toBeUndefined();
+        await expect(service.save({ recoverTo: '/assets/Foo.anim' })).rejects.toThrow('Only a missing');
+    });
+
+    it('keeps normal deletion for clean clips and model sub-assets', () => {
+        const { service } = createRecoverySession();
+        service.exit = jest.fn().mockResolvedValue({});
+        service._isAnimationSessionDirty.mockReturnValue(false);
+        service.onAssetDeleted('old');
+        service._session.clipUuid = 'model@walk';
+        service._animationStates.create('model@walk', new (require('cc').AnimationClip)());
+        service._isAnimationSessionDirty.mockReturnValue(true);
+        service.onAssetDeleted('model@walk');
+        expect(service.exit).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps unsaved inactive edits on reimport and ignores an obsolete restoration', async () => {
+        const { service, clip, source } = createRecoverySession();
+        await service.changeEditClip({ clipUuid: 'other' });
+        source.speed = 9;
+        await service._refreshCurrentClipAsset('old');
+        expect(service._animationStates.get('old').clip).toBe(clip);
+        service._broadcastStateChanged.mockClear();
+        service.onAssetDeleted('old');
+        mockAnimationRequest.mockResolvedValueOnce({ uuid: 'old' });
+        const refresh = service._refreshCurrentClipAsset('old');
+        service.onAssetDeleted('old');
+        await refresh;
+        expect(service._broadcastStateChanged).not.toHaveBeenCalled();
+        await service.changeEditClip({ clipUuid: 'old' });
+        expect(await service.queryState()).toMatchObject({ clipUuid: 'old', dirty: true, missingClipSource: true });
+        expect(service._animationStates.get('old').clip.speed).toBe(3);
+    });
+
+    it('removes a clean inactive clip without exiting or touching the active clip', async () => {
+        const { service } = createRecoverySession();
+        service._isAnimationSessionDirty.mockReturnValue(false);
+        await service.changeEditClip({ clipUuid: 'other' });
+        const active = service._animationStates.get('other');
+        service.onAssetDeleted('old');
+        expect(service._animationStates.get('old')).toBeUndefined();
+        expect(service._animationStates.get('other')).toBe(active);
+        expect(await service.queryState()).toMatchObject({ active: true, clipUuid: 'other', dirty: false });
     });
 
     it.each(['onEditorClosed', 'onEditorDisposed'])('broadcasts a single exit for an active session on %s', hook => {
@@ -225,8 +496,6 @@ describe('AnimationService enter', () => {
         service._session = session;
         service._getSessionRootNode = jest.fn(() => ({ getComponent: jest.fn(() => null) }));
         service._getAnimationState = jest.fn(async () => ({ clip }));
-        service._restoreCurrentClipAfterSelfSave = jest.fn();
-        service._markSelfSavedClipRefresh = jest.fn();
 
         await expect(service.save({ target: '/project/assets/anims/RunCopy.anim' })).resolves.toBe(true);
 
@@ -235,8 +504,6 @@ describe('AnimationService enter', () => {
             clip,
             target: '/project/assets/anims/RunCopy.anim',
         }));
-        expect(service._restoreCurrentClipAfterSelfSave).not.toHaveBeenCalled();
-        expect(service._markSelfSavedClipRefresh).not.toHaveBeenCalled();
         expect(mockService.Undo.markSaved).not.toHaveBeenCalled();
         expect(mockService.Undo.createCheckpoint).not.toHaveBeenCalled();
         expect(session.undoBaseline).toBe(undoBaseline);
@@ -507,7 +774,7 @@ describe('AnimationService enter', () => {
         };
         service._getSessionRootNode = jest.fn(() => rootNode);
         service._getAnimationState = jest.fn(async () => ({ clip }));
-        service._resetAnimationStatePreservingClip = jest.fn();
+        service._animationStates.reset = jest.fn();
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
         try {
@@ -526,7 +793,7 @@ describe('AnimationService enter', () => {
                 result: false,
                 reason: expect.stringContaining(second.uuid),
             });
-            expect(service._resetAnimationStatePreservingClip).not.toHaveBeenCalled();
+            expect(service._animationStates.reset).not.toHaveBeenCalled();
             expect(clip._tracks).toHaveLength(0);
             expect(warn).toHaveBeenCalledWith(expect.stringContaining(second.uuid));
         } finally {
@@ -562,7 +829,7 @@ describe('AnimationService enter', () => {
         };
         service._getSessionRootNode = jest.fn(() => rootNode);
         service._getAnimationState = jest.fn(async () => ({ clip }));
-        service._resetAnimationStatePreservingClip = jest.fn(async () => undefined);
+        service._animationStates.reset = jest.fn(async () => undefined);
         service._restoreFailedOperationSnapshot = jest.fn(async () => undefined);
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
@@ -585,7 +852,7 @@ describe('AnimationService enter', () => {
                 result: false,
                 reason: expect.stringContaining(second.uuid),
             });
-            expect(service._resetAnimationStatePreservingClip).toHaveBeenCalledTimes(1);
+            expect(service._animationStates.reset).toHaveBeenCalledTimes(1);
             expect(service._restoreFailedOperationSnapshot).toHaveBeenCalledTimes(1);
         } finally {
             warn.mockRestore();
@@ -634,7 +901,7 @@ describe('AnimationService enter', () => {
         }
     });
 
-    it('waits for animation state initialization before sampling time zero', async () => {
+    it('samples a private working clip at time zero', async () => {
         const { Animation } = require('cc');
         const service = new AnimationService() as any;
         const clip = { _uuid: 'clip-uuid', name: 'Idle' };
@@ -648,12 +915,8 @@ describe('AnimationService enter', () => {
             children: [],
             getComponent: jest.fn((ctor) => ctor === Animation ? animComp : null),
         };
-        let resolveState!: () => void;
-
         (globalThis as any).EditorExtends.Node.getNodeByPath.mockReturnValueOnce(rootNode);
-        service._getAnimationState = jest.fn(() => new Promise<void>((resolve) => {
-            resolveState = resolve;
-        }));
+        service._getSessionRootNode = () => rootNode;
         service.broadcast = jest.fn();
         service.setTime = jest.fn(async () => true);
         service.queryState = jest.fn(async () => ({
@@ -669,15 +932,12 @@ describe('AnimationService enter', () => {
             restoreSelectionOnExit: true,
         }));
 
-        const enterPromise = service.enter({ rootPath: 'Canvas/AnimatedRoot' });
-        await Promise.resolve();
-        await Promise.resolve();
-
-        expect(service.setTime).not.toHaveBeenCalled();
-
-        resolveState();
-        await enterPromise;
-
+        await service.enter({ rootPath: 'Canvas/AnimatedRoot' });
+        const working = service._animationStates.get(clip._uuid).clip;
+        expect(working).not.toBe(clip);
+        expect(working.name).toBe(clip.name);
+        expect(working._uuid).toBeUndefined();
+        expect(animComp.defaultClip).toBe(clip);
         expect(service.setTime).toHaveBeenCalledWith({ time: 0 });
     });
 
@@ -706,292 +966,44 @@ describe('AnimationService enter', () => {
         service._session = { clipUuid: 'clip-uuid', rootUuid: 'root-uuid', rootPath: 'Canvas/AnimatedRoot' };
         service._getSessionRootNode = jest.fn(() => rootNode);
 
-        await expect(service._getAnimationState('clip-uuid')).rejects.toThrow('Animation clips not found');
+        await expect(service._getAnimationState('clip-uuid')).rejects.toThrow('Animation clip is not open');
 
         expect(assetManager.loadAny).not.toHaveBeenCalled();
     });
 
-    it('keeps dirty animation state authoritative during current clip asset refresh', async () => {
-        const { Animation, AnimationClip, assetManager } = require('cc');
-        const service = new AnimationService() as any;
-        service._isAnimationSessionDirty = jest.fn(() => true);
-        const currentClip = new AnimationClip();
-        currentClip._uuid = 'clip-uuid';
-        currentClip.name = 'Current';
-        const reloadedClip = new AnimationClip();
-        reloadedClip._uuid = 'clip-uuid';
-        reloadedClip.name = 'Reloaded';
-        const animComp = new Animation();
-        animComp.clips = [reloadedClip];
-        animComp.defaultClip = reloadedClip;
-        const rootNode = {
-            uuid: 'root-uuid',
-            getComponent: jest.fn((ctor) => ctor === Animation ? animComp : null),
-        };
-
-        assetManager.assets.get.mockReturnValue(reloadedClip);
-        service._session = {
-            clipUuid: 'clip-uuid',
-            rootUuid: rootNode.uuid,
-            rootPath: 'Canvas/AnimatedRoot',
-            undoBaseline: { commandId: null, generation: 0 },
-            globalDirtyAtEnter: false,
-        };
-        service._getSessionRootNode = jest.fn(() => rootNode);
-        service._animationStates.get = jest.fn(() => ({ clip: currentClip }));
-        service._animationStates.reset = jest.fn();
-        service._animationStates.create = jest.fn();
-        service._getAnimationState = jest.fn(async () => ({ clip: currentClip }));
-        service.setTime = jest.fn(async () => true);
-        service._broadcastClipChanged = jest.fn();
-
-        await service._refreshCurrentClipAsset('clip-uuid');
-
-        expect(assetManager.assets.get).not.toHaveBeenCalled();
-        expect(service._animationStates.reset).not.toHaveBeenCalled();
-        expect(service._animationStates.create).not.toHaveBeenCalled();
-        expect(service.setTime).not.toHaveBeenCalled();
-        expect(service._broadcastClipChanged).not.toHaveBeenCalledWith('asset-refresh');
-        expect(animComp.clips).toEqual([currentClip]);
-        expect(animComp.defaultClip).toBe(currentClip);
-    });
-
-    it('ignores the asset refresh triggered by saving the current clip', async () => {
-        const { Animation, AnimationClip, assetManager } = require('cc');
-        const service = new AnimationService() as any;
-        const currentClip = new AnimationClip();
-        currentClip._uuid = 'clip-uuid';
-        currentClip.name = 'Current';
-        const reloadedClip = new AnimationClip();
-        reloadedClip._uuid = 'clip-uuid';
-        reloadedClip.name = 'Reloaded';
-        const animComp = new Animation();
-        animComp.clips = [currentClip];
-        animComp.defaultClip = currentClip;
-        const rootNode = {
-            uuid: 'root-uuid',
-            getComponent: jest.fn((ctor) => ctor === Animation ? animComp : null),
-        };
-
-        assetManager.assets.get.mockReturnValue(reloadedClip);
-        service._session = {
-            clipUuid: 'clip-uuid',
-            rootUuid: rootNode.uuid,
-            rootPath: 'Canvas/AnimatedRoot',
-            undoBaseline: { commandId: null, generation: 0 },
-            globalDirtyAtEnter: false,
-        };
-        service._getSessionRootNode = jest.fn(() => rootNode);
-        service._animationStates.get = jest.fn(() => ({ clip: currentClip }));
-        service._animationStates.reset = jest.fn();
-        service._animationStates.create = jest.fn();
-        service._getAnimationState = jest.fn(async () => ({ clip: currentClip }));
-        service.setTime = jest.fn(async () => true);
-        service._broadcastClipChanged = jest.fn();
-
-        await expect(service.save()).resolves.toBe(true);
-        await service._refreshCurrentClipAsset('clip-uuid');
-        await service._refreshCurrentClipAsset('clip-uuid');
-
-        expect(service._animationStates.reset).not.toHaveBeenCalled();
-        expect(service._animationStates.create).not.toHaveBeenCalled();
-        expect(service._broadcastClipChanged).not.toHaveBeenCalledWith('asset-refresh');
-    });
-
-    it('keeps self-save asset refresh suppression after re-entering the same clip', async () => {
-        const { Animation, AnimationClip, assetManager } = require('cc');
-        const service = new AnimationService() as any;
-        const currentClip = new AnimationClip();
-        currentClip._uuid = 'clip-uuid';
-        currentClip.name = 'Current';
-        const reloadedClip = new AnimationClip();
-        reloadedClip._uuid = 'clip-uuid';
-        reloadedClip.name = 'Reloaded';
-        const animComp = new Animation();
-        animComp.clips = [currentClip];
-        animComp.defaultClip = currentClip;
-        const rootNode = {
-            uuid: 'root-uuid',
-            getComponent: jest.fn((ctor) => ctor === Animation ? animComp : null),
-        };
-        const createSession = () => ({
-            clipUuid: 'clip-uuid',
-            rootUuid: rootNode.uuid,
-            rootPath: 'Canvas/AnimatedRoot',
-            undoBaseline: { commandId: null, generation: 0 },
-            globalDirtyAtEnter: false,
-        });
-
-        assetManager.assets.get.mockReturnValue(reloadedClip);
-        service._session = createSession();
-        service._getSessionRootNode = jest.fn(() => rootNode);
-        service._animationStates.get = jest.fn(() => ({ clip: currentClip }));
-        service._animationStates.reset = jest.fn();
-        service._animationStates.create = jest.fn();
-        service._animationStates.clear = jest.fn();
-        service._getAnimationState = jest.fn(async () => ({ clip: currentClip }));
-        service.setTime = jest.fn(async () => true);
-        service._broadcastClipChanged = jest.fn();
-
-        await expect(service.save()).resolves.toBe(true);
-        service._disposeSession();
-        service._session = createSession();
-        service._animationStates.reset.mockClear();
-        service._animationStates.create.mockClear();
-        service.setTime.mockClear();
-        service._broadcastClipChanged.mockClear();
-        assetManager.assets.get.mockClear();
-
-        await service._refreshCurrentClipAsset('clip-uuid');
-
-        expect(assetManager.assets.get).not.toHaveBeenCalled();
-        expect(service._animationStates.reset).not.toHaveBeenCalled();
-        expect(service._animationStates.create).not.toHaveBeenCalled();
-        expect(service.setTime).not.toHaveBeenCalled();
-        expect(service._broadcastClipChanged).not.toHaveBeenCalledWith('asset-refresh');
-        expect(animComp.clips).toEqual([currentClip]);
-        expect(animComp.defaultClip).toBe(currentClip);
-    });
-
-    it('rebinds the current clip after save when asset refresh replaced the component binding', async () => {
-        const { Animation, AnimationClip } = require('cc');
-        const service = new AnimationService() as any;
-        const currentClip = new AnimationClip();
-        currentClip._uuid = 'clip-uuid';
-        currentClip.name = 'Current';
-        currentClip.events = null;
-        const staleClip = new AnimationClip();
-        staleClip._uuid = 'clip-uuid';
-        staleClip.name = 'Stale';
-        const animComp = new Animation();
-        animComp.clips = [currentClip];
-        animComp.defaultClip = currentClip;
-        const rootNode = {
-            uuid: 'root-uuid',
-            getComponent: jest.fn((ctor) => ctor === Animation ? animComp : null),
-        };
-
-        service._session = {
-            clipUuid: 'clip-uuid',
-            rootUuid: rootNode.uuid,
-            rootPath: 'Canvas/AnimatedRoot',
-            undoBaseline: { commandId: null, generation: 0 },
-            globalDirtyAtEnter: false,
-        };
-        service._getSessionRootNode = jest.fn(() => rootNode);
-        service._getAnimationState = jest.fn(async () => ({ clip: currentClip }));
+    it('does not bind the working clip back on save or suppress a subsequent external refresh', async () => {
+        const { service, component, assetManager, clip } = createRecoverySession();
+        const { AnimationClip } = require('cc');
+        const imported = Object.assign(new AnimationClip(), { _uuid: 'old', name: 'Walk', speed: 5 });
+        service._isAnimationSessionDirty.mockReturnValue(false);
         saveAnimationServiceClipMock.mockImplementationOnce(async () => {
-            animComp.clips = [staleClip];
-            animComp.defaultClip = staleClip;
+            component.clips[0] = component.defaultClip = imported;
+            expect(service.preserveCurrentClipAssetForChange('old')).toBe(true);
+            await service._refreshCurrentClipAsset('old');
+            expect(service._animationStates.get('old').clip).toBe(clip);
             return true;
         });
-
-        await expect(service.save()).resolves.toBe(true);
-
-        expect(animComp.clips).toEqual([currentClip]);
-        expect(animComp.defaultClip).toBe(currentClip);
-        expect(currentClip.events).toEqual([]);
+        await service.save();
+        expect(component.defaultClip).toBe(imported);
+        expect(service.preserveCurrentClipAssetForChange('old')).toBe(false);
+        assetManager.assets.get.mockReturnValue(imported);
+        await service._refreshCurrentClipAsset('old');
+        expect(service._animationStates.get('old').clip).not.toBe(imported);
+        expect(service._animationStates.get('old').clip.speed).toBe(5);
     });
 
-    it('restores the current clip snapshot when self save mutates the editing clip', async () => {
-        const { Animation, AnimationClip } = require('cc');
-        const service = new AnimationService() as any;
-        const currentClip = new AnimationClip();
-        currentClip._uuid = 'clip-uuid';
-        currentClip.name = 'Current';
-        currentClip.events = [{ frame: 0, func: 'before-save', params: ['ok'] }];
-        const animComp = new Animation();
-        animComp.clips = [currentClip];
-        animComp.defaultClip = currentClip;
-        const rootNode = {
-            uuid: 'root-uuid',
-            getComponent: jest.fn((ctor) => ctor === Animation ? animComp : null),
-        };
-
-        service._session = {
-            clipUuid: 'clip-uuid',
-            rootUuid: rootNode.uuid,
-            rootPath: 'Canvas/AnimatedRoot',
-            undoBaseline: { commandId: null, generation: 0 },
-            globalDirtyAtEnter: false,
-        };
-        service._getSessionRootNode = jest.fn(() => rootNode);
-        service._getAnimationState = jest.fn(async () => ({ clip: currentClip }));
-        service._animationStates.get = jest.fn(() => ({ clip: currentClip }));
-        service._animationStates.reset = jest.fn();
-        service._animationStates.create = jest.fn();
-        service._restoreClipSnapshotWithStateRecreation = jest.fn(async (uuid: string, clip: any, snapshot: any) => {
-            service._animationStates.reset(uuid);
-            const restoredEvents = snapshot.events.map((event: any) => ({
-                frame: event.frame,
-                func: event.func,
-                params: event.params,
-            }));
-            clip.events = restoredEvents;
-            clip._events = restoredEvents;
-            service._animationStates.create(uuid, clip);
-        });
-        service.setTime = jest.fn(async () => true);
+    it('does not mark later edits saved when the working state changes during save', async () => {
+        const { service, clip } = createRecoverySession();
+        const baseline = service._session.undoBaseline;
         saveAnimationServiceClipMock.mockImplementationOnce(async () => {
-            currentClip.events = [];
+            clip.speed = 4;
+            service._animationStates.reset('old');
+            service._animationStates.create('old', clip);
             return true;
         });
-
-        await expect(service.save()).resolves.toBe(true);
-
-        expect(service._restoreClipSnapshotWithStateRecreation).toHaveBeenCalledWith('clip-uuid', currentClip, expect.objectContaining({
-            events: [{ frame: 0, func: 'before-save', params: ['ok'] }],
-        }), true);
-        expect(service._animationStates.reset).toHaveBeenCalledWith('clip-uuid');
-        expect(service._animationStates.create).toHaveBeenCalledWith('clip-uuid', currentClip);
-        expect(service.setTime).toHaveBeenCalledWith({ time: 0 });
-        expect(animComp.clips).toEqual([currentClip]);
-        expect(animComp.defaultClip).toBe(currentClip);
-        expect(currentClip.events).toEqual([{ frame: 0, func: 'before-save', params: ['ok'] }]);
-    });
-
-    it('ignores a current clip refresh that started before saving the current clip', async () => {
-        const { Animation, AnimationClip, assetManager } = require('cc');
-        const service = new AnimationService() as any;
-        const currentClip = new AnimationClip();
-        currentClip._uuid = 'clip-uuid';
-        currentClip.name = 'Current';
-        const reloadedClip = new AnimationClip();
-        reloadedClip._uuid = 'clip-uuid';
-        reloadedClip.name = 'Reloaded';
-        const animComp = new Animation();
-        animComp.clips = [currentClip];
-        animComp.defaultClip = currentClip;
-        const rootNode = {
-            uuid: 'root-uuid',
-            getComponent: jest.fn((ctor) => ctor === Animation ? animComp : null),
-        };
-        assetManager.assets.get.mockReturnValue(undefined);
-        service._session = {
-            clipUuid: 'clip-uuid',
-            rootUuid: rootNode.uuid,
-            rootPath: 'Canvas/AnimatedRoot',
-            undoBaseline: { commandId: null, generation: 0 },
-            globalDirtyAtEnter: false,
-        };
-        service._getSessionRootNode = jest.fn(() => rootNode);
-        service._animationStates.get = jest.fn(() => ({ clip: currentClip }));
-        service._animationStates.reset = jest.fn();
-        service._animationStates.create = jest.fn();
-        service._getAnimationState = jest.fn(async () => ({ clip: currentClip }));
-        service.setTime = jest.fn(async () => true);
-        service._broadcastClipChanged = jest.fn();
-
-        const refresh = service._refreshCurrentClipAsset('clip-uuid');
-        await expect(service.save()).resolves.toBe(true);
-        expect(assetManager.loadAny).toHaveBeenCalledTimes(1);
-        assetManager.loadAny.mock.calls[0][1](null, reloadedClip);
-        await refresh;
-        expect(service._animationStates.reset).not.toHaveBeenCalled();
-        expect(service._animationStates.create).not.toHaveBeenCalled();
-        expect(service._broadcastClipChanged).not.toHaveBeenCalledWith('asset-refresh');
-        expect(animComp.clips).toEqual([currentClip]);
-        expect(animComp.defaultClip).toBe(currentClip);
+        await expect(service.save()).rejects.toThrow('session changed');
+        expect(service._session.undoBaseline).toBe(baseline);
+        expect(service._animationStates.get('old').clip.speed).toBe(4);
     });
 
     it('keeps a running animation state playing after frame value query', async () => {
@@ -1178,7 +1190,7 @@ describe('AnimationService enter', () => {
         service._curEditTime = 0.5;
         service.setTime = jest.fn(async () => true);
 
-        await expect(service._restoreFailedOperationSnapshot(clip, snapshot, {})).resolves.toBeUndefined();
+        await expect(service._restoreFailedOperationSnapshot('clip-uuid', clip, snapshot)).resolves.toBeUndefined();
 
         expect(service._animationStates.reset).toHaveBeenCalledWith('clip-uuid');
         expect(service._animationStates.create).toHaveBeenCalledWith('clip-uuid', clip);
@@ -1219,7 +1231,7 @@ describe('AnimationService enter', () => {
         service._curEditTime = 0.5;
         service.setTime = jest.fn(async () => true);
 
-        await expect(service._restoreFailedOperationSnapshot(clip, snapshot, {})).resolves.toBeUndefined();
+        await expect(service._restoreFailedOperationSnapshot('clip-uuid', clip, snapshot)).resolves.toBeUndefined();
 
         expect(order).toEqual(['reset:stale', 'create:restored']);
         expect(clip.events).toEqual([{ frame: 0.5, func: 'restored', params: ['ok'] }]);

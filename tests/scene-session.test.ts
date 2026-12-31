@@ -117,7 +117,7 @@ describe('shared scene ownership', () => {
         expect(owner.version.revision).toBe(3);
     });
 
-    it.each(['assetChanged', 'assetDeleted'])('waits for an in-flight %s before snapshots and subsequent commands', async method => {
+    it.each(['assetAdded', 'assetChanged', 'assetDeleted'])('waits for an in-flight %s before snapshots and subsequent commands', async method => {
         const resource = deferred();
         let state = 'updating';
         const calls: string[] = [];

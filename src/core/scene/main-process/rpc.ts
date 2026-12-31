@@ -79,7 +79,7 @@ export interface IRpcWorkerGate {
 
 /** AssetDB and script notifications only matter to a running worker; they never start one. */
 const WORKER_NOTIFICATIONS: Readonly<Record<string, readonly string[]>> = {
-    Asset: ['assetChanged', 'assetDeleted'],
+    Asset: ['assetAdded', 'assetChanged', 'assetDeleted'],
     Script: ['investigatePackerDriver', 'loadScript', 'removeScript', 'scriptChange'],
 };
 

@@ -59,6 +59,7 @@ const SERVICE_EVENTS_MAP: EventMap = {
     'node:removed': 'onNodeRemoved',
 
     // Asset 事件
+    'asset:added': 'onAssetAdded',
     'asset:change': 'onAssetChanged',
     'asset:deleted': 'onAssetDeleted',
 

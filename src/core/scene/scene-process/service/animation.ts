@@ -30,7 +30,8 @@ import {
     IUndoScope,
     NodeEventType,
 } from '../../common';
-import { BaseService, register, Service, ServiceEvents } from './core';
+import { BaseService, register, Service } from './core';
+import { Rpc } from '../rpc';
 import {
     animationClipSnapshotsEqual,
     captureAnimationClipSnapshot,
@@ -41,6 +42,7 @@ import { syncAnimationClipDuration } from './animation/clip-duration';
 import { applyClipOperation, validateAnimationOperation } from './animation/clip-operations';
 import { queryAuxiliaryCurveValueAtFrame } from './animation/auxiliary-curve';
 import { captureAnimationSampledState, restoreAnimationSampledState } from './animation/sampled-state';
+import { recoverAnimationClip } from './animation/clip-recovery';
 import { saveAnimationServiceClip } from './animation/service-save';
 import { AnimationStateRegistry } from './animation/state-registry';
 import { AnimationClipSnapshotCommand } from './animation/undo';
@@ -55,7 +57,7 @@ import {
     loadAnimationClip,
     queryAnimationClipsInfo,
     queryNodeAnimationData,
-    rebindNodeAnimationClip,
+    createWorkingClip,
     resolveAnimationClip,
 } from './animation/clip-library';
 import {
@@ -83,18 +85,12 @@ import {
     resolveAnimationTargetNode,
 } from './animation/service-target';
 
-const SELF_SAVE_ASSET_REFRESH_SUPPRESSION_MS = 5000;
-
 @register('Animation')
 export class AnimationService extends BaseService<Record<string, any>> implements IAnimationService {
     private _session: IAnimationSession | null = null;
-    private readonly _animationStates = new AnimationStateRegistry(
-        () => this._getSessionRootNode(),
-        async (uuid) => resolveAnimationClip(await queryNodeAnimationData(this._getSessionRootNode(), uuid), uuid),
-    );
+    private readonly _animationStates: AnimationStateRegistry;
     private _curEditTime = 0;
     private _playState: AnimationPlayState = 'stop';
-    private readonly _selfSavedClipRefreshes = new Map<string, number>();
     private readonly _playback = new AnimationServicePlayback({
         getCurrentState: () => this._session ? this._animationStates.get(this._session.clipUuid) : undefined,
         getEditTime: () => this._curEditTime,
@@ -110,16 +106,10 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             this._broadcastStateChanged(reason, currentState);
         },
     });
-    private readonly _onAssetRefreshed = (uuid: string) => {
-        void this._refreshCurrentClipAsset(uuid).catch((error) => {
-            this._disposeSessionAndBroadcast();
-            console.error('[Animation] refresh animation clip failed:', error);
-        });
-    };
 
     constructor() {
         super();
-        ServiceEvents?.on?.('asset-refresh', this._onAssetRefreshed);
+        this._animationStates = new AnimationStateRegistry(() => this._getSessionRootNode());
     }
 
     /** An animation editing session is open. */
@@ -130,18 +120,22 @@ export class AnimationService extends BaseService<Record<string, any>> implement
     async enter(options: IAnimationEnterOptions): Promise<IAnimationStateInfo> {
         assertAnimationEditorOpened(Service.Editor.getRootNode());
 
+        if (this._session && this._animationStates.getEntry(this._session.clipUuid)?.missingClipSource) {
+            throw new Error('Recover or discard the missing animation clip before entering another session.');
+        }
         if (this._session) {
             await this.exit({ restoreSelection: false, restoreSampledSceneState: true });
         }
 
         const rootNode = queryAnimationRootNode(this._resolveNode(options), Service.Editor.getRootNode());
-        const animData = await queryNodeAnimationData(rootNode, options.clipUuid, { recoverClipBinding: true });
+        const animData = await queryNodeAnimationData(rootNode);
         const clip = resolveAnimationClip(animData, options.clipUuid);
         const uuid = clipUuid(clip);
         if (!uuid) {
             throw new Error('Animation clip uuid is empty.');
         }
 
+        const workingClip = createWorkingClip(clip);
         this._session = {
             previousEditorType: Service.Editor.getCurrentEditorType(),
             previousSelection: Service.Selection.query(),
@@ -156,7 +150,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
 
         this._playState = 'stop';
         this._curEditTime = 0;
-        await this._getAnimationState(uuid);
+        this._animationStates.create(uuid, workingClip, this._session.undoBaseline);
         await this.setTime({ time: 0 });
         const state = await this.queryState();
         this._broadcastStateChanged('enter', state);
@@ -166,6 +160,9 @@ export class AnimationService extends BaseService<Record<string, any>> implement
     async exit(options: IAnimationExitOptions): Promise<IAnimationStateInfo> {
         const session = requireAnimationSession(this._session);
 
+        if (this._animationStates.getEntry(session.clipUuid)?.missingClipSource && options.save === undefined) {
+            throw new Error('Recover or explicitly discard the missing animation clip before exiting.');
+        }
         if (options.save) {
             await this.save();
         } else {
@@ -201,6 +198,10 @@ export class AnimationService extends BaseService<Record<string, any>> implement
     }
 
     async queryState(): Promise<IAnimationStateInfo> {
+        return this._currentState();
+    }
+
+    private _currentState(): IAnimationStateInfo {
         if (!this._session) return this._inactiveState();
         const editorType = Service.Editor.getCurrentEditorType();
         const selection = Service.Selection.query();
@@ -216,6 +217,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             time: this._curEditTime,
             playState: this._playState,
             dirty: this._isAnimationSessionDirty(this._session),
+            ...(this._animationStates.getEntry(this._session.clipUuid)?.missingClipSource && { missingClipSource: true }),
             sceneDirty: this._isSceneSessionDirty(this._session),
             selection,
             restoreSelectionOnExit: this._session.restoreSelectionOnExit,
@@ -246,7 +248,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
                 useBakedAnimation: false,
             };
         }
-        const clipsInfo = await queryAnimationClipsInfo(rootNode);
+        const clipsInfo = await this.queryClips({ rootUuid: rootNode.uuid });
         const activeSession = this._session?.rootUuid === rootNode.uuid ? this._session : null;
         const clipUuid = activeSession?.clipUuid || clipsInfo.defaultClip;
         return {
@@ -260,7 +262,17 @@ export class AnimationService extends BaseService<Record<string, any>> implement
     }
 
     async queryClips(options: IAnimationTargetOptions): Promise<IAnimationClipsInfo> {
-        return await queryAnimationClipsInfo(this._resolveRootNode(options));
+        const root = this._resolveRootNode(options);
+        const info = await queryAnimationClipsInfo(root);
+        // Unnamed placeholders are omitted from the component menu. Keep unsaved copies selectable.
+        if (this._session?.rootUuid === root.uuid) {
+            for (const missing of this._animationStates.missingClips()) {
+                if (!info.clipsMenu.some(item => item.uuid === missing.uuid)) {
+                    info.clipsMenu.push(missing);
+                }
+            }
+        }
+        return info;
     }
 
     async queryClip(options: IAnimationQueryClipOptions): Promise<IAnimationClipDump> {
@@ -281,7 +293,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         const state = this._session?.rootUuid === rootNode.uuid
             ? this._animationStates.get(uuid)
             : undefined;
-        return createAnimationServiceClipDump(rootNode, clip, state);
+        return createAnimationServiceClipDump(rootNode, state?.clip ?? clip, state);
     }
 
     async queryProperties(options: IAnimationTargetOptions) {
@@ -423,11 +435,18 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             return true;
         }
 
+        if (this._animationStates.getEntry(session.clipUuid)?.missingClipSource) {
+            throw new Error('Recover or discard the missing animation clip before switching clips.');
+        }
         await this._stopCurrent();
-        resolveAnimationClip(await queryNodeAnimationData(this._getSessionRootNode(), options.clipUuid, { recoverClipBinding: true }), options.clipUuid);
+        if (!this._animationStates.getEntry(options.clipUuid)?.missingClipSource) {
+            const source = resolveAnimationClip(await queryNodeAnimationData(this._getSessionRootNode()), options.clipUuid);
+            if (!this._animationStates.getEntry(options.clipUuid)) {
+                this._animationStates.create(options.clipUuid, createWorkingClip(source), Service.Undo.createCheckpoint());
+            }
+        }
         session.clipUuid = options.clipUuid;
         this._curEditTime = 0;
-        await this._getAnimationState(options.clipUuid);
         await this.setTime({ time: 0 });
         this._broadcastClipChanged('change-clip');
         this._broadcastStateChanged('change-clip', await this.queryState());
@@ -454,7 +473,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             const inputFailure = validateAnimationOperation(inputOperation, session.clipUuid);
             if (inputFailure) {
                 if (shouldRestoreOnFailure) {
-                    await this._restoreFailedOperationSnapshot(clip, before, rootNode);
+                    await this._restoreFailedOperationSnapshot(session.clipUuid, clip, before);
                 }
                 return inputFailure;
             }
@@ -463,7 +482,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             );
             if (targetFailure) {
                 if (shouldRestoreOnFailure) {
-                    await this._restoreFailedOperationSnapshot(clip, before, rootNode);
+                    await this._restoreFailedOperationSnapshot(session.clipUuid, clip, before);
                 }
                 return targetFailure;
             }
@@ -474,7 +493,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
                     reason: `Method '${inputOperation.type}' is not allowed in skeleton animation.`,
                 } as IAnimationOperationResult;
                 if (shouldRestoreOnFailure) {
-                    await this._restoreFailedOperationSnapshot(clip, before, rootNode);
+                    await this._restoreFailedOperationSnapshot(session.clipUuid, clip, before);
                 }
                 return skeletonFailure;
             }
@@ -488,7 +507,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             });
             if (isAnimationOperationResult(normalized)) {
                 if (shouldRestoreOnFailure) {
-                    await this._restoreFailedOperationSnapshot(clip, before, rootNode);
+                    await this._restoreFailedOperationSnapshot(session.clipUuid, clip, before);
                 }
                 return normalized;
             }
@@ -497,7 +516,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             const failure = validateAnimationOperation(operation, session.clipUuid);
             if (failure) {
                 if (shouldRestoreOnFailure) {
-                    await this._restoreFailedOperationSnapshot(clip, before, rootNode);
+                    await this._restoreFailedOperationSnapshot(session.clipUuid, clip, before);
                 }
                 return failure;
             }
@@ -505,7 +524,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             let result = false;
             shouldRestoreOnFailure = true;
             try {
-                await this._resetAnimationStatePreservingClip(session.clipUuid, clip, propertyMetadataContext);
+                this._animationStates.reset(session.clipUuid);
                 result = await applyClipOperation(clip, operation, {
                     rootNode,
                     rootPath: session.rootPath,
@@ -513,7 +532,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
                 });
             } catch (error) {
                 const normalizedError = error instanceof Error ? error : new Error(String(error));
-                await this._restoreFailedOperationSnapshot(clip, before, rootNode);
+                await this._restoreFailedOperationSnapshot(session.clipUuid, clip, before);
                 return {
                     state: 'failure',
                     result: false,
@@ -526,7 +545,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
                     result: false,
                     reason: `call method ${operation.type} failed`,
                 } as IAnimationOperationResult;
-                await this._restoreFailedOperationSnapshot(clip, before, rootNode);
+                await this._restoreFailedOperationSnapshot(session.clipUuid, clip, before);
                 return failureResult;
             }
             appliedOperations.push(operation);
@@ -536,17 +555,17 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         if (shouldSyncDuration) {
             syncAnimationClipDuration(clip);
         }
-        await this._resetAnimationStatePreservingClip(session.clipUuid, clip, propertyMetadataContext);
         this._animationStates.create(session.clipUuid, clip);
         await this.setTime({ time: this._curEditTime });
         const after = shouldRecordUndo ? captureAnimationClipSnapshot(clip, propertyMetadataContext) : null;
         const undoRecorded = Boolean(before && after && !animationClipSnapshotsEqual(before, after));
         if (undoRecorded && before && after) {
+            const uuid = session.clipUuid;
             const undoCommand = new AnimationClipSnapshotCommand({
-                clipUuid: session.clipUuid,
+                clipUuid: uuid,
                 before,
                 after,
-                applySnapshot: (snapshot) => this._restoreCurrentClipSnapshot(session.clipUuid, snapshot),
+                applySnapshot: (snapshot) => this._restoreCurrentClipSnapshot(uuid, snapshot),
             });
             const previousScope = options.absorbPreviousScenePropertyUndo === true
                 ? this._createPreviousScenePropertyUndoScope(session.rootPath, appliedOperations)
@@ -577,9 +596,49 @@ export class AnimationService extends BaseService<Record<string, any>> implement
 
     async save(options: IAnimationSaveOptions = {}): Promise<boolean> {
         const session = requireAnimationSession(this._session);
-        const state = await this._getAnimationState(session.clipUuid);
+        const uuid = session.clipUuid;
+        const state = await this._getAnimationState(uuid);
+        const entry = this._animationStates.getEntry(uuid);
         const rootNode = this._getSessionRootNode();
         ensureClipEvents(state.clip);
+        if (options.recoverTo !== undefined) {
+            if (!entry?.missingClipSource || options.target || uuid.includes('@')) {
+                throw new Error('Only a missing standalone animation clip can be recovered.');
+            }
+            const recovered = await recoverAnimationClip(rootNode, state.clip, uuid, options.recoverTo,
+                () => this._session === session && !!entry.missingClipSource && this._animationStates.get(uuid) === state);
+            if (this._session !== session) {
+                throw new Error('Animation session changed during recovery.');
+            }
+            if (!recovered) {
+                // A controller-only clip has no component binding to switch.
+                return true;
+            }
+            // Keep the working copy and preview. Only the component uses the imported asset.
+            this._animationStates.retarget(uuid, clipUuid(recovered), recovered.name);
+            entry.missingClipSource = false;
+            entry.undoBaseline = Service.Undo.createCheckpoint();
+            const nextSession: IAnimationSession = {
+                ...session,
+                clipUuid: clipUuid(recovered),
+                undoBaseline: entry.undoBaseline,
+                globalDirtyAtEnter: true,
+            };
+            this._session = nextSession;
+            await this.setTime({ time: this._curEditTime });
+            this._broadcastClipChanged('change-clip');
+            try {
+                if (options.saveScene) {
+                    await this._saveSceneForAnimationSession(nextSession);
+                    nextSession.globalDirtyAtEnter = Service.Undo.isDirty();
+                }
+            } finally {
+                if (this._session === nextSession) {
+                    this._broadcastStateChanged('change-clip', this._currentState());
+                }
+            }
+            return true;
+        }
         if (options.target) {
             return await saveAnimationServiceClip({
                 session,
@@ -589,26 +648,32 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             });
         }
 
-        const propertyMetadataContext = createAnimationPropertyCurveMetadataContext(rootNode);
-        const savedSnapshot = captureAnimationClipSnapshot(state.clip, propertyMetadataContext);
-        const animationDirtyAtSave = this._isAnimationSessionDirty(session);
-        this._markSelfSavedClipRefresh(session.clipUuid);
-        let saved = false;
-        try {
-            saved = await saveAnimationServiceClip({
-                session,
-                rootNode,
-                clip: state.clip,
-            });
-        } catch (error) {
-            this._selfSavedClipRefreshes.delete(session.clipUuid);
-            throw error;
+        if (!entry) {
+            throw new Error(`Animation clip is not open: ${uuid}`);
         }
-        if (saved) {
-            await this._restoreCurrentClipAfterSelfSave(session.clipUuid, state.clip, savedSnapshot, propertyMetadataContext);
-            const currentState = await this._getAnimationState(session.clipUuid);
-            rebindNodeAnimationClip(rootNode, currentState.clip);
-            this._markSelfSavedClipRefresh(session.clipUuid);
+        if (entry.missingClipSource) {
+            await this._refreshMissingClip(uuid);
+            if (this._session !== session || session.clipUuid !== uuid) {
+                throw new Error('Animation session changed during save.');
+            }
+            if (entry.missingClipSource) {
+                throw new Error(`Animation clip asset not found: ${uuid}`);
+            }
+        }
+        const animationDirtyAtSave = this._isAnimationSessionDirty(session);
+        entry.sourceRevision++;
+        entry.saving = true;
+        try {
+            const saved = await saveAnimationServiceClip({ session, rootNode, clip: state.clip });
+            if (entry.missingClipSource) {
+                throw new Error(`Animation clip was deleted during save: ${uuid}`);
+            }
+            if (this._session !== session || session.clipUuid !== uuid || this._animationStates.get(uuid) !== state) {
+                throw new Error('Animation session changed during save.');
+            }
+            if (!saved) {
+                return false;
+            }
             if (options.saveScene === true) {
                 await this._saveSceneForAnimationSession(session);
             } else {
@@ -618,32 +683,72 @@ export class AnimationService extends BaseService<Record<string, any>> implement
                     Service.Undo.markSaved();
                 }
             }
-            session.undoBaseline = {
+            entry.undoBaseline = {
                 ...Service.Undo.createCheckpoint(),
                 includeCheckpointCommand: animationDirtyAtSave,
             };
+            session.undoBaseline = entry.undoBaseline;
             session.globalDirtyAtEnter = Service.Undo.isDirty();
-        } else {
-            this._selfSavedClipRefreshes.delete(session.clipUuid);
+            return true;
+        } finally {
+            entry.saving = false;
         }
-        return saved;
     }
 
-
+    /** Whether a source refresh should keep the current working clip. Engine caches refresh independently. */
     preserveCurrentClipAssetForChange(uuid: string): boolean {
-        if (!this._session || this._session.clipUuid !== uuid || !this._animationStates.get(uuid)) {
-            return false;
+        const session = this._session;
+        const entry = this._animationStates.getEntry(uuid);
+        return !!session && !!entry
+            && (entry.missingClipSource || entry.saving || this._isAnimationSessionDirty(session, uuid));
+    }
+
+    onAssetAdded(uuid: string): void {
+        if (this._animationStates.getEntry(uuid)?.missingClipSource) {
+            this.onAssetChanged(uuid);
         }
-        // External imports must refresh clean clips; keep unsaved edits and self-save callbacks intact.
-        if (!this._isAnimationSessionDirty(this._session) && !this._shouldSuppressSelfSavedClipRefresh(uuid)) {
-            return false;
+    }
+
+    onAssetChanged(uuid: string): void {
+        void this._refreshCurrentClipAsset(uuid).catch(error => {
+            console.warn('[Animation] Failed to refresh clip:', error);
+        });
+    }
+
+    private async _refreshMissingClip(uuid: string): Promise<void> {
+        const entry = this._animationStates.getEntry(uuid);
+        if (!entry?.missingClipSource) {
+            return;
         }
-        this._rebindCurrentAnimationStateClip(uuid);
-        return true;
+        const revision = entry.sourceRevision;
+        const info = await Rpc.getInstance().request('assetManager', 'queryAssetInfo', [uuid]);
+        // Ignore a query that predates a second deletion or a change of session.
+        if (info?.uuid === uuid && this._animationStates.getEntry(uuid) === entry
+            && entry.missingClipSource && entry.sourceRevision === revision) {
+            entry.missingClipSource = false;
+            if (this._session?.clipUuid === uuid) {
+                this._broadcastStateChanged('asset-refresh', this._currentState());
+            }
+        }
     }
 
     onAssetDeleted(uuid: string): void {
-        if (!this._session || this._session.clipUuid !== uuid) {
+        const session = this._session;
+        const entry = this._animationStates.getEntry(uuid);
+        if (!session || !entry) {
+            return;
+        }
+        entry.sourceRevision++;
+        if (!uuid.includes('@') && (entry.missingClipSource || this._isAnimationSessionDirty(session, uuid))) {
+            const wasMissing = entry.missingClipSource;
+            entry.missingClipSource = true;
+            if (!wasMissing && session.clipUuid === uuid) {
+                this._broadcastStateChanged('asset-refresh', this._currentState());
+            }
+            return;
+        }
+        if (session.clipUuid !== uuid) {
+            this._animationStates.remove(uuid);
             return;
         }
         void this.exit({ restoreSelection: false, restoreSampledSceneState: true }).catch((error) => {
@@ -673,7 +778,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         const rootNode = hasTarget ? this._resolveRootNode(options) : this._getSessionRootNode();
         const defaultUuid = this._session?.rootUuid === rootNode.uuid ? this._session.clipUuid : undefined;
         const targetUuid = options.clipUuid || defaultUuid;
-        const animData = await queryNodeAnimationData(rootNode, targetUuid);
+        const animData = await queryNodeAnimationData(rootNode);
         return {
             rootNode,
             clip: resolveAnimationClip(animData, targetUuid),
@@ -689,25 +794,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         await this._playback.stopCurrent();
     }
 
-    private async _resetAnimationStatePreservingClip(
-        uuid: string,
-        clip: AnimationClip,
-        options = createAnimationPropertyCurveMetadataContext(this._getSessionRootNode()),
-    ): Promise<void> {
-        if (!this._animationStates.get(uuid)) {
-            return;
-        }
-
-        // AnimationState.destroy() may touch curves it initialized. Preserve the
-        // current clip data around reset so state cleanup cannot wipe existing or
-        // newly edited keyframes.
-        const snapshot = captureAnimationClipSnapshot(clip, options);
-        this._animationStates.reset(uuid);
-        await restoreAnimationClipSnapshot(clip, snapshot);
-    }
-
-    private async _restoreFailedOperationSnapshot(clip: AnimationClip, snapshot: IAnimationClipSnapshot, _rootNode: Node): Promise<void> {
-        const uuid = clipUuid(clip);
+    private async _restoreFailedOperationSnapshot(uuid: string, clip: AnimationClip, snapshot: IAnimationClipSnapshot): Promise<void> {
         try {
             await this._restoreClipSnapshotWithStateRecreation(uuid, clip, snapshot);
         } catch (error) {
@@ -725,92 +812,64 @@ export class AnimationService extends BaseService<Record<string, any>> implement
 
         const state = await this._getAnimationState(uuid);
         const clip = state.clip;
-        await this._restoreClipSnapshotWithStateRecreation(uuid, clip, snapshot, true);
+        await this._restoreClipSnapshotWithStateRecreation(uuid, clip, snapshot);
         await this.setTime({ time: this._curEditTime });
         this._broadcastClipChanged('undo-redo');
-    }
-
-    private async _restoreCurrentClipAfterSelfSave(
-        uuid: string,
-        clip: AnimationClip,
-        snapshot: IAnimationClipSnapshot,
-        propertyMetadataContext: ReturnType<typeof createAnimationPropertyCurveMetadataContext>,
-    ): Promise<void> {
-        const currentState = this._animationStates.get(uuid);
-        if (!currentState || currentState.clip !== clip) {
-            return;
-        }
-
-        const currentSnapshot = captureAnimationClipSnapshot(clip, propertyMetadataContext);
-        if (animationClipSnapshotsEqual(currentSnapshot, snapshot)) {
-            return;
-        }
-
-        await this._restoreClipSnapshotWithStateRecreation(uuid, clip, snapshot, true);
-        await this.setTime({ time: this._curEditTime });
     }
 
     private async _restoreClipSnapshotWithStateRecreation(
         uuid: string,
         clip: AnimationClip,
         snapshot: IAnimationClipSnapshot,
-        shouldRecreateState = Boolean(this._animationStates.get(uuid)),
     ): Promise<void> {
-        if (shouldRecreateState) {
-            // Destroy the old state before replacing clip tracks; destroy() may touch curves it initialized.
-            this._animationStates.reset(uuid);
-        }
+        this._animationStates.reset(uuid);
         try {
             await restoreAnimationClipSnapshot(clip, snapshot);
-        } catch (error) {
-            if (shouldRecreateState) {
-                this._animationStates.create(uuid, clip);
-            }
-            throw error;
-        }
-        if (shouldRecreateState) {
+        } finally {
             this._animationStates.create(uuid, clip);
         }
     }
 
     private async _refreshCurrentClipAsset(uuid: string): Promise<void> {
-        if (!this._session || this._session.clipUuid !== uuid) {
+        const session = this._session;
+        const entry = this._animationStates.getEntry(uuid);
+        if (!session || !entry) {
             return;
         }
-
+        const revision = ++entry.sourceRevision;
+        if (entry.missingClipSource) {
+            await this._refreshMissingClip(uuid);
+            return;
+        }
         if (this.preserveCurrentClipAssetForChange(uuid)) {
             return;
         }
-
-        if (this._shouldSuppressSelfSavedClipRefresh(uuid)) {
+        if (session.clipUuid !== uuid) {
+            this._animationStates.remove(uuid);
             return;
         }
 
-        const time = this._curEditTime;
-        const clip = await loadAnimationClip(uuid);
-        if (!this._session || this._session.clipUuid !== uuid) {
+        const source = await loadAnimationClip(uuid);
+        if (!source || this._session !== session || this._animationStates.getEntry(uuid) !== entry || entry.sourceRevision !== revision
+            || this.preserveCurrentClipAssetForChange(uuid)) {
             return;
         }
-        if (this.preserveCurrentClipAssetForChange(uuid) || this._shouldSuppressSelfSavedClipRefresh(uuid)) {
+        if (session.clipUuid !== uuid) {
+            this._animationStates.remove(uuid);
             return;
         }
-        const rootNode = this._getSessionRootNode();
-        if (clip) {
-            rebindNodeAnimationClip(rootNode, clip);
+        const workingClip = createWorkingClip(source);
+        const wasPlaying = this._playState === 'playing';
+        // A refresh can follow our own save. Undoing the saved command must still count as an edit.
+        const state = this._animationStates.create(uuid, workingClip, entry.undoBaseline);
+        await this.setTime({ time: this._curEditTime });
+        if (this._session !== session || this._animationStates.get(uuid) !== state) {
+            return;
         }
-        this._animationStates.reset(uuid);
-        await this._getAnimationState(uuid);
-        await this.setTime({ time });
+        if (wasPlaying && this._playState === 'playing') {
+            this._playback.resume(state);
+        }
         this._broadcastClipChanged('asset-refresh');
-    }
-
-    private _rebindCurrentAnimationStateClip(uuid: string): void {
-        const currentState = this._animationStates.get(uuid);
-        if (!currentState) {
-            return;
-        }
-        const rootNode = this._getSessionRootNode();
-        rebindNodeAnimationClip(rootNode, currentState.clip);
     }
 
     private _inactiveState(): IAnimationStateInfo {
@@ -930,18 +989,20 @@ export class AnimationService extends BaseService<Record<string, any>> implement
 
     private async _discardAnimationSessionChanges(session: IAnimationSession): Promise<void> {
         const scope = this._createAnimationUndoScope(session.clipUuid);
-        const result = await Service.Undo.discardScopedChangesAfterCheckpoint(session.undoBaseline, scope);
+        const baseline = this._animationStates.getEntry(session.clipUuid)?.undoBaseline ?? session.undoBaseline;
+        const result = await Service.Undo.discardScopedChangesAfterCheckpoint(baseline, scope);
         if (!result.success) {
             throw new Error(result.reason || 'Failed to discard animation changes.');
         }
     }
 
-    private _isAnimationSessionDirty(session: IAnimationSession): boolean {
-        const scope = this._createAnimationUndoScope(session.clipUuid);
-        if (session.undoBaseline.includeCheckpointCommand) {
-            return Service.Undo.hasScopedDifference(session.undoBaseline, scope);
+    private _isAnimationSessionDirty(session: IAnimationSession, uuid = session.clipUuid): boolean {
+        const scope = this._createAnimationUndoScope(uuid);
+        const baseline = this._animationStates.getEntry(uuid)?.undoBaseline ?? session.undoBaseline;
+        if (baseline.includeCheckpointCommand) {
+            return Service.Undo.hasScopedDifference(baseline, scope);
         }
-        return Service.Undo.hasScopedDifferenceAfterCheckpoint(session.undoBaseline, scope);
+        return Service.Undo.hasScopedDifferenceAfterCheckpoint(baseline, scope);
     }
 
     private _isSceneSessionDirty(session: IAnimationSession): boolean {
@@ -960,22 +1021,6 @@ export class AnimationService extends BaseService<Record<string, any>> implement
             editorType: 'animation',
             mode: 'animation',
         };
-    }
-
-    private _markSelfSavedClipRefresh(uuid: string): void {
-        this._selfSavedClipRefreshes.set(uuid, Date.now());
-    }
-
-    private _shouldSuppressSelfSavedClipRefresh(uuid: string): boolean {
-        const savedAt = this._selfSavedClipRefreshes.get(uuid);
-        if (savedAt === undefined) {
-            return false;
-        }
-        if (Date.now() - savedAt <= SELF_SAVE_ASSET_REFRESH_SUPPRESSION_MS) {
-            return true;
-        }
-        this._selfSavedClipRefreshes.delete(uuid);
-        return false;
     }
 
     private _createPreviousScenePropertyUndoScope(rootPath: string, operations: IAnimationOperation[]): Partial<IUndoScope> | null {

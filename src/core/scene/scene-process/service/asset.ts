@@ -22,6 +22,20 @@ export class AssetService extends BaseService<IAssetEvents> implements IAssetSer
         return queryRegisteredService<IEditorSessionService>('Editor')?.isCurrentEditorSession?.(session) ?? true;
     }
 
+    public async assetAdded(uuid: string) {
+        const session = this.getEditorSession();
+        if (!this.isCurrentEditorSession(session)) {
+            return;
+        }
+        // A restored asset may still have placeholder references in the scene.
+        if (assetWatcherManager.hasReferences(uuid)) {
+            await assetWatcherManager.onAssetChanged(uuid);
+        }
+        if (this.isCurrentEditorSession(session)) {
+            this.emit('asset:added', uuid);
+        }
+    }
+
     public async assetChanged(uuid: string) {
         const session = this.getEditorSession();
         if (!this.isCurrentEditorSession(session)) {
@@ -29,27 +43,13 @@ export class AssetService extends BaseService<IAssetEvents> implements IAssetSer
             this.releaseAsset(uuid);
             return;
         }
-        if (!this._preserveCurrentAnimationClipAsset(uuid)) {
-            this.releaseAsset(uuid);
-            await assetWatcherManager.onAssetChanged(uuid);
-        }
+        this.releaseAsset(uuid);
+        await assetWatcherManager.onAssetChanged(uuid);
         if (this.isCurrentEditorSession(session)) {
             this.emit('asset:change', uuid);
         }
     }
 
-
-    private _preserveCurrentAnimationClipAsset(uuid: string): boolean {
-        const animationService = queryRegisteredService<{
-            preserveCurrentClipAssetForChange?: (uuid: string) => boolean;
-        }>('Animation');
-        return animationService?.preserveCurrentClipAssetForChange?.(uuid) === true;
-    }
-
-    /**
-     * 主进程监听 asset 事件，所触发事件
-     * @param uuid
-     */
     public async assetDeleted(uuid: string) {
         const session = this.getEditorSession();
         if (!this.isCurrentEditorSession(session)) {

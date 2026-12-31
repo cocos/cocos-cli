@@ -1,6 +1,8 @@
 import {
     Animation,
     AnimationClip,
+    Asset,
+    deserialize,
     Node,
     animation,
     assetManager as ccAssetManager,
@@ -13,7 +15,36 @@ import type { IAnimationData } from './types';
 import { clipUuid } from './utils';
 import { getNodePath, queryAnimationComponent } from './scene-node';
 
-export async function queryNodeAnimationData(node: Node, preferredClipUuid?: string, options: { allowEmpty?: boolean; recoverClipBinding?: boolean } = {}): Promise<IAnimationData> {
+// Only the editable clip is private. Referenced assets (sprite frames, embedded
+// clips, etc.) keep their engine identity, even if they are no longer cached.
+export function createWorkingClip(source: AnimationClip): AnimationClip {
+    const references = new Map<string, Asset>();
+    const data = EditorExtends.serialize(source, {
+        stringify: false,
+        valueReplacer(_owner: object, _key: string | number, value: unknown) {
+            if (value instanceof Asset && value.uuid) {
+                references.set(value.uuid, value);
+            }
+            return value;
+        },
+    });
+    const details = new deserialize.Details();
+    const clip = deserialize(data, details);
+    if (!(clip instanceof AnimationClip) || clip === source) {
+        throw new Error('Failed to copy animation clip.');
+    }
+    details.assignAssetsBy(uuid => {
+        const asset = references.get(uuid);
+        if (!asset) {
+            throw new Error(`Missing animation dependency: ${uuid}`);
+        }
+        return asset;
+    });
+    clip.onLoaded();
+    return clip;
+}
+
+export async function queryNodeAnimationData(node: Node, options: { allowEmpty?: boolean } = {}): Promise<IAnimationData> {
     const animComp = queryAnimationComponent(node);
     if (!animComp) {
         throw new Error(`Animation component not found on node: ${getNodePath(node)}`);
@@ -44,14 +75,6 @@ export async function queryNodeAnimationData(node: Node, preferredClipUuid?: str
     if (!defaultClip?.name || !clipUuid(defaultClip)) {
         defaultClip = clips[0] || null;
     }
-    if (options.recoverClipBinding && (clips.length === 0 || !defaultClip) && preferredClipUuid && animComp instanceof Animation) {
-        const recoveredClip = await loadAnimationClip(preferredClipUuid);
-        if (recoveredClip?.name) {
-            rebindAnimationComponentClip(animComp, recoveredClip);
-            clips = uniqAnimationClips((animComp.clips || []).filter((clip): clip is AnimationClip => Boolean(clip?.name)));
-            defaultClip = animComp.defaultClip?.name ? animComp.defaultClip : clips[0] || null;
-        }
-    }
     if (clips.length === 0 || !defaultClip) {
         if (options.allowEmpty) {
             return { node, animComp, clips, defaultClip };
@@ -63,7 +86,7 @@ export async function queryNodeAnimationData(node: Node, preferredClipUuid?: str
 }
 
 export async function queryAnimationClipsInfo(rootNode: Node): Promise<IAnimationClipsInfo> {
-    const animData = await queryNodeAnimationData(rootNode, undefined, { allowEmpty: true });
+    const animData = await queryNodeAnimationData(rootNode, { allowEmpty: true });
     return {
         rootUuid: rootNode.uuid,
         rootPath: getNodePath(rootNode),
@@ -118,110 +141,18 @@ export async function visitAnimationClipsInController(controller: animation.Anim
     return Array.from(mod.visitAnimationClipsInController(controller) as Iterable<AnimationClip>);
 }
 
-export function rebindNodeAnimationClip(node: Node, clip: AnimationClip): void {
-    const component = node.getComponent(Animation);
-    if (!component) {
-        return;
-    }
-    if (queryAnimationComponent(node) === component) {
-        rebindAnimationComponentClip(component, clip);
-        return;
-    }
-
-    // Assigning Animation.clips stops every state and may clear an unrelated default.
-    const uuid = clipUuid(clip);
+export function setDefaultClipPreservingSlots(component: Animation, clip: AnimationClip | null): void {
     const slots = component.clips;
-    if (!Array.isArray(slots)) {
+    // The engine otherwise appends a default-only clip and creates a state over a namesake.
+    if (!clip || slots.includes(clip)) {
+        component.defaultClip = clip;
         return;
     }
-    const isDefault = clipUuid(component.defaultClip) === uuid;
-    if (!uuid || (!isDefault && !slots.some(item => clipUuid(item) === uuid))) {
-        return;
-    }
-    ensureAnimationClipRuntimeArrays(clip);
-    const previousNames = new Set<string>();
-    slots.forEach((item, index) => {
-        if (item && clipUuid(item) === uuid) {
-            previousNames.add(item.name);
-            slots[index] = clip;
-        }
-    });
-    if (isDefault && component.defaultClip !== clip) {
-        if (component.defaultClip) {
-            previousNames.add(component.defaultClip.name);
-        }
-        // A default-only clip would otherwise be appended and create a state over a namesake.
-        const defaultOnly = !slots.includes(clip);
-        if (defaultOnly) {
-            slots.push(clip);
-        }
-        try {
-            component.defaultClip = clip;
-        } finally {
-            if (defaultOnly) {
-                slots.pop();
-            }
-        }
-    }
-    for (const name of previousNames) {
-        if (name && name !== clip.name && clipUuid(component.getState(name)?.clip) === uuid) {
-            component.removeState(name);
-        }
-    }
-    if (clip.name) {
-        const state = component.getState(clip.name);
-        if (!state || clipUuid(state.clip) === uuid) {
-            component.createState(clip);
-        }
-    }
-}
-
-export function rebindAnimationComponentClip(animComp: Animation, clip: AnimationClip): void {
-    const uuid = clipUuid(clip);
-    const currentDefaultUuid = animComp.defaultClip ? clipUuid(animComp.defaultClip) : '';
-    let found = false;
-    const clips: AnimationClip[] = [];
-    ensureAnimationClipRuntimeArrays(clip);
-    for (const item of animComp.clips || []) {
-        if (!item) {
-            continue;
-        }
-        if (clipUuid(item) === uuid) {
-            found = true;
-            clips.push(clip);
-            continue;
-        }
-        if (!item.name) {
-            continue;
-        }
-        ensureAnimationClipRuntimeArrays(item);
-        clips.push(item);
-    }
-    if (!found) {
-        clips.push(clip);
-    }
-    animComp.clips = uniqAnimationClips(clips);
-    if (!currentDefaultUuid || currentDefaultUuid === uuid) {
-        animComp.defaultClip = clip;
-    }
-}
-
-function ensureAnimationClipRuntimeArrays(clip: AnimationClip): void {
-    const clipAny = clip as any;
-    ensureArrayProperty(clipAny, '_tracks');
-    if (!Array.isArray(clipAny._events)) {
-        clipAny.events = [];
-        if (!Array.isArray(clipAny._events)) {
-            clipAny._events = [];
-        }
-    }
-    ensureArrayProperty(clipAny, '_embeddedPlayers');
-    ensureArrayProperty(clipAny, '_auxiliaryCurveEntries');
-}
-
-function ensureArrayProperty(target: Record<string, unknown>, key: string): void {
-    if (!Array.isArray(target[key])) {
-        target[key] = [];
+    slots.push(clip);
+    try {
+        component.defaultClip = clip;
+    } finally {
+        slots.pop();
     }
 }
 
