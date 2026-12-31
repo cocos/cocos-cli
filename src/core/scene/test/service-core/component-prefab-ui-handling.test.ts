@@ -90,6 +90,7 @@ class MockNode {
 
 (global as any).EditorExtends = {
     Node: {
+        getNode: jest.fn(),
         getNodeByPath: mockGetNodeByPath,
         getNodePath: mockGetNodePath,
     },
@@ -136,6 +137,7 @@ jest.mock('../../scene-process/service/core', () => ({
             lock: mockLock,
             unlock: mockUnlock,
             getRootNode: mockGetRootNode,
+            isCurrentEditorSession: () => true,
         },
         Script: {
             queryScriptCid: jest.fn(),
@@ -242,6 +244,25 @@ describe('ComponentService prefab UI handling', () => {
         });
         return service;
     }
+
+    it.each([true, false])('reports a rollback revision only for an isolated text edit (concurrent=%s)', async concurrent => {
+        const { ComponentService } = require('../../scene-process/service/component');
+        const { Service } = require('../../scene-process/service/core');
+        const { canvasRevision, runtimeIdOf } = require('../../scene-process/service/core/canvas-revision');
+        const service = new ComponentService();
+        const node = Object.assign(new MockNode('Box'), { isValid: true });
+        const auth = { token: 'edit', runtimeId: runtimeIdOf(Service.Editor), uuid: 'main', generation: 1, editRevision: canvasRevision.value };
+        const options = { record: false, textToolWrite: auth };
+        const mutate = jest.fn(async () => {
+            if (concurrent) canvasRevision.bump();
+            throw new Error('mutation failed');
+        });
+        await expect(service._recordComponentPropertySnapshot(node, options, mutate)).rejects.toThrow('mutation failed');
+        if (concurrent) expect(mockAssetRequest).not.toHaveBeenCalled();
+        else expect(mockAssetRequest).toHaveBeenCalledWith('textAssetHost', 'recordTextToolEdit', [auth, canvasRevision.value]);
+        await expect(service._recordComponentPropertySnapshot(node, options, mutate)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+        expect(mutate).toHaveBeenCalledTimes(1);
+    });
 
     it('creates a hidden Canvas parent for prefab UI components', async () => {
         const root = mockGetRootNode();

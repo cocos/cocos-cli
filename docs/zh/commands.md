@@ -107,9 +107,17 @@ cocos start-mcp-server --project <project-path> [options]
 - `-p, --port <number>` - MCP 服务的端口，默认 `9527`
 - `--scene-session-file <path>` - 把共享场景会话的连接信息写到这个文件，给单独的编辑器进程使用
 - `--scene-session-origin <origin>` - 允许这个来源的编辑器 WebView 连接共享场景会话
+- `--scene-worker <auto|eager|lazy>` - 场景 Worker 进程的启动方式 (默认: `auto`；环境变量: `COCOS_SCENE_WORKER`)
+  - `auto` - 文本格式项目 (`sceneFormat: "text"`) 且未与编辑器共享场景时按需启动，其余情况随服务器启动
+  - `eager` - 始终随服务器启动并保持运行
+  - `lazy` - 始终在第一次需要场景的调用时启动，空闲后停止
+- `--scene-idle-ms <ms>` - 按需启动的场景 Worker 空闲多久后停止；`0` 表示不停止 (默认: 180000；最大: 2147483647；环境变量: `COCOS_SCENE_IDLE_MS`)
+
+按需启动的 Worker 只在不会丢失任何内容时停止：没有未保存修改、没有撤销历史、编辑器内没有正在进行的操作，也没有已连接的编辑器客户端。停止前打开的场景会在下一次需要它的调用时重新打开。设置 `COCOS_SCENE_WORKER_EVENT_LOG=<文件>` 可记录每次 Worker 启动与退出。
 
 ```bash
 cocos start-mcp-server --project /path/to/project --port 9527
+cocos start-mcp-server --project /path/to/project --scene-worker eager
 ```
 
 ### `cocos doctor`
@@ -147,6 +155,8 @@ cocos engine install browser-engine
 
 下载源通过环境变量 `COCOS_ENGINE_REGISTRY` 或 `config.local.json` 的 `engineRegistry` 配置。
 
+没有人指定引擎目录、默认引擎也还没装时：已经配置了下载源，`engine list` 退出 0，并说明第一次打开工程时会下载引擎。它自己不下载。没有下载源，或者点名的引擎路径不存在时，`engine list` 仍然失败。
+
 ### `cocos component`
 
 查看或提前下载 CLI 组件。只在用 npm 安装命令入口的方式下有用：这种方式下 npm 只装命令清单，其余代码分成组件，第一次执行某个命令时自动下载它需要的组件。平时不需要执行这个命令，给使用时不能联网的机器提前装好用。从源码目录或整包 CLI SDK 运行时，CLI 本来就是完整的，这个命令只会提示不需要下载。
@@ -166,7 +176,7 @@ cocos component install preview
 cocos component install -p web-mobile android
 ```
 
-安装一个组件时，它依赖的组件会一起装上。下载源通过环境变量 `COCOS_CLI_REGISTRY` 配置，没有设置时用入口包自带的地址，或上次安装时记下的地址。组件装在 `~/.cocos/cli` 下，可以用 `COCOS_CLI_STORE` 改到别处。`-p` 里有下载源不提供的平台时命令报错退出，不安装任何组件。另一个进程正在往同一个目录安装时会等它装完，最多等 60 分钟，可以用 `COCOS_CLI_LOCK_TIMEOUT_MS`（毫秒）调整。组件的划分和打包见 [SDK 打包说明](../dev/sdk-packaging.md)。
+安装一个组件时，它依赖的组件会一起装上。下载源通过环境变量 `COCOS_CLI_REGISTRY` 配置，没有设置时用入口包自带的地址，或上次安装时记下的地址。组件装在 `~/.cocos/cli` 下，可以用 `COCOS_CLI_STORE` 改到别处。每个 CLI 版本一个目录；升级后只下载内容变了的组件，其余用本机缓存的压缩包，并且只保留正在用的版本和之前最近用过的一个。`-p` 里有下载源不提供的平台时命令报错退出，不安装任何组件。另一个进程正在往同一个目录安装时会等它装完，最多等 60 分钟，可以用 `COCOS_CLI_LOCK_TIMEOUT_MS`（毫秒）调整。组件的划分和打包见 [SDK 打包说明](../dev/sdk-packaging.md)。
 
 ## 全局选项
 

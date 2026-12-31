@@ -9,7 +9,7 @@ const node = 'Canvas/Score';
 const label = { type: 'cc.Label', path: node + '/cc.Label', uuid: 'label-id', enabled: true };
 const check = ['verify', '--scene', scene, '--node', node, '--component', label.type, '--property', 'string', '--equals', '"Ready"'];
 
-function fixture(overrides = {}) {
+function fixture(overrides = {}, { tools, code = 200 } = {}) {
     const data = {
         'scene-query-current': { assetUrl: scene, assetUuid: 'scene-id' },
         'scene-query-node': { nodeId: 'node-id', path: node, properties: { active: true },
@@ -20,20 +20,26 @@ function fixture(overrides = {}) {
         ...overrides,
     };
     const calls = [];
-    let sessions = 0;
+    let sessions = 0, listings = 0;
     async function connect(options, timeout, use) {
         ++sessions;
-        return use({ call: async (name, args) => {
-            calls.push({ name, args });
-            const result = data[name];
-            return { code: 200, data: typeof result === 'function' ? result() : result };
-        } });
+        return use({
+            list: async () => {
+                ++listings;
+                return new Map((tools ?? Object.keys(data)).map(name => [name, { name }]));
+            },
+            call: async (name, args) => {
+                calls.push({ name, args });
+                const result = data[name];
+                return { code, data: typeof result === 'function' ? result() : result };
+            },
+        });
     }
-    return { data, calls, connect, sessions: () => sessions };
+    return { data, calls, connect, sessions: () => sessions, listings: () => listings };
 }
 
 test('headless uses a single read-only session, binds component by UUID and limits output', async () => {
-    const { connect, calls, sessions } = fixture();
+    const { connect, calls, sessions, listings } = fixture();
     const result = await run([...check, '--asset', scene], connect);
     assert.equal(result.status, 'PASS');
     assert.equal(result.property.value, 'Ready');
@@ -41,6 +47,7 @@ test('headless uses a single read-only session, binds component by UUID and limi
     assert.equal(result.asset.uuid, result.scene.uuid);
     assert.doesNotMatch(JSON.stringify(result), /private/);
     assert.equal(sessions(), 1);
+    assert.equal(listings(), 1);
     assert.deepEqual(calls.map(c => c.name), ['scene-query-current', 'scene-query-node', 'scene-query-component',
         'assets-query-asset-info', 'scene-query-current']);
     assert.deepEqual(calls[2].args, { component: { componentPath: label.path } });
@@ -49,6 +56,39 @@ test('headless uses a single read-only session, binds component by UUID and limi
     assert.equal(output.children.count, 20);
     assert.equal(output.children.paths.length, 12);
     assert.deepEqual(output.components.paths, [label.path]);
+});
+
+test('text project MCP visibility governs live reads, including explicit URLs and attached editors', async () => {
+    const { shouldExposeDecoratorTool, shouldExposeTsceneCustomTool } =
+        require('tsx/cjs/api').require('../../../../src/mcp/project-mode.ts', __filename);
+    const textScene = 'db://assets/Arena.tscene';
+    const endpoint = ['--url', 'http://127.0.0.1:9527/mcp'];
+    for (const hasEditor of [false, true]) {
+        const tools = Object.keys(fixture().data).filter(name => shouldExposeDecoratorTool(name, 'text', hasEditor));
+        if (shouldExposeTsceneCustomTool('tscene-validate', 'text')) tools.push('tscene-validate');
+        const { connect, calls } = fixture({ 'scene-query-current': { assetUrl: textScene, assetUuid: 'scene-id' } }, { tools });
+        const result = await run([...check.map(v => v === scene ? textScene : v), ...endpoint], connect);
+        assert.equal(result.status, 'UNVERIFIED');
+        assert.match(result.reason, hasEditor ? /scene-query-node/ : /scene-query-current/);
+        assert.match(result.reason, /tscene-validate/);
+        assert.deepEqual(calls, []);
+        const snapshot = await run(['snapshot', ...endpoint], connect);
+        assert.equal(snapshot.status, hasEditor ? 'OBSERVED' : 'UNVERIFIED');
+        assert.deepEqual(calls.map(c => c.name), hasEditor ? ['scene-query-current'] : []);
+    }
+});
+
+test('headless requires only queries used by this operation and cannot pass on missing live data', async () => {
+    const { connect, calls } = fixture({}, { tools: ['scene-query-current', 'scene-query-node'] });
+    const property = await run(check, connect);
+    assert.equal(property.status, 'UNVERIFIED');
+    assert.match(property.reason, /scene-query-component/);
+    assert.doesNotMatch(property.reason, /tscene-validate/);
+    const asset = await run(['snapshot', '--asset', scene], connect);
+    assert.equal(asset.status, 'UNVERIFIED');
+    assert.match(asset.reason, /assets-query-asset-info/);
+    assert.deepEqual(calls, []);
+    assert.equal((await run(['snapshot', '--node', node, '--component', label.type], connect)).status, 'OBSERVED');
 });
 
 test('headless rejects an ambiguous type and uses the exact indexed component path', async () => {
@@ -131,7 +171,7 @@ test('headless does not pass on missing data, changed scenes, backend errors or 
         fixture({ 'scene-query-current': () => ({ assetUrl: scene, assetUuid: String(++count) }) }).connect,
         fixture({ 'scene-query-current': undefined }).connect,
         fixture({ 'scene-query-component': { ...label, properties: {} } }).connect,
-        async (_, __, use) => use({ call: async () => ({ code: 400, data: { assetUrl: scene, assetUuid: 'id' } }) }),
+        fixture({}, { code: 400 }).connect,
         async () => { throw new Error('private'); },
     ];
     for (const connect of cases) {

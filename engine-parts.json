@@ -9,6 +9,7 @@
         "cc.config.json", "cc.config.schema.json", "DebugInfos.json", "DebugInfos.d.ts",
         "@types", "editor", "exports",
         "bin/.cache/dev-cli/VERSION", "bin/.cache/dev-cli/editor", "bin/.editor", "bin/.declarations",
+        "bin/components.builtin.manifest.json",
         "cocos/core/platform/macro.ts",
         "native/external/emscripten"
       ]

@@ -1,7 +1,22 @@
+import { Agent as HttpAgent } from 'http';
+import { Agent as HttpsAgent } from 'https';
 import { join } from 'path';
 import { EngineLoader } from './loader';
 import sharp from 'sharp';
 let hasPreload = false;
+
+/**
+ * Configure xhr2 not to reuse keep-alive sockets. The scene worker can block
+ * synchronously (e.g. shader compilation) past the HTTP server's 5s keepAliveTimeout;
+ * reusing a server-closed socket fails with status 0(error) and the editor downloader
+ * does not retry.
+ */
+export function configureNodeXMLHttpRequest() {
+    const XMLHttpRequest = require('xhr2');
+    XMLHttpRequest.prototype.nodejsHttpAgent = new HttpAgent({ keepAlive: false });
+    XMLHttpRequest.prototype.nodejsHttpsAgent = new HttpsAgent({ keepAlive: false });
+    return XMLHttpRequest;
+}
 
 /**
  * 初始化引擎加载器。预先引擎模块，并将其映射为在编辑器内可用的 CommonJS 模块。
@@ -52,7 +67,7 @@ async function preload(options: {
             process: process,
             sharp: sharp, 
             systemLanguage: Intl.DateTimeFormat().resolvedOptions().locale,
-            XMLHttpRequest: require('xhr2'),
+            XMLHttpRequest: configureNodeXMLHttpRequest(),
             SocketIO: require('socket.io-client'),
             WebSocket: WebSocket,
             localStorage: new LocalStorage(join(options.writablePath, 'node.localStorage')), 

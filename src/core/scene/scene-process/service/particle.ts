@@ -79,6 +79,11 @@ export class ParticleService extends BaseService<Pick<INodeEvents, 'node:change'
         return result.filter((comp: any) => comp.enabled);
     }
 
+    /** A selected particle system is playing in the editor. */
+    public get isPlaying(): boolean {
+        return this._getSelectedParticleSystemComponents().some((ps: any) => !!ps.isPlaying);
+    }
+
     onSelectionSelect(path: string, paths: string[]) {
         this._selectedUUIDs = paths.map(p => getNodeByPath(p)?.uuid).filter(Boolean) as string[];
         const components = this._getSelectedParticleSystemComponents();

@@ -15,14 +15,15 @@ const exitCodes = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
 const launchUuid = '065f4533-c740-409c-8386-c236ee1338f4';
 const otherUuid = '739f7b3b-b018-4a60-a820-f22781d185fe';
 
-function runCase(expected, { init = '', read = '', repeat = false, profilerHud, meshEffect, quality, inputs = [{ key: 'Space' }], timeoutMs = 2400, planSteps } = {}) {
+function runCase(expected, { init = '', read = '', repeat = false, profilerHud, meshEffect, quality, inputs = [{ key: 'Space' }], timeoutMs = 2400,
+    planSteps, scenePath = 'assets/chapter-one/Main.scene' } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-browser-controls-'));
     try {
         const scene = path.join(root, 'scene.html');
         fs.writeFileSync(scene, `<canvas id="GameCanvas" tabindex="0"></canvas><script>
             let state = false, timer;
-            const door = { get open() { ${read} return state; } };
-            const currentScene = { name: 'Main', uuid: '${launchUuid}', getChildByName: () => door };
+            const door = { name: 'Door', get open() { ${read} return state; } };
+            const currentScene = { name: 'Main', uuid: '${launchUuid}', children: [door] };
             window.cc = { director: { getScene: () => currentScene } };
             document.querySelector('canvas').getContext('2d').fillRect(50, 50, 30, 30);
             ${init}
@@ -34,7 +35,7 @@ function runCase(expected, { init = '', read = '', repeat = false, profilerHud, 
         if (repeat) steps.push({ ...step, requirement: '再关闭', before: true, after: false });
         const plan = path.join(root, 'plan.json');
         const selected = planSteps || steps;
-        fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/chapter-one/Main.scene', intent: selected.map(s => s.requirement).join('，'),
+        fs.writeFileSync(plan, JSON.stringify({ scene: scenePath, intent: selected.map(s => s.requirement).join('，'),
             steps: selected, profilerHud, meshEffect, quality }));
 
         const job = spawnSync(process.execPath, [runner, plan, pathToFileURL(scene).href, root, playwright, chrome, 'expected', launchUuid],
@@ -71,10 +72,13 @@ test('reports the minimum observation and input time when validating a plan', ()
         assert.equal(minimum(undefined, { performance: slow }), base + samplingWindow(slow).timeoutMs);
         steps.push(step, step);
         assert.equal(minimum(), 4 * 2500 + 15000 + (300 + 60) * 5);
-        const validate = (sequence = [step]) => {
-            fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门', steps: sequence }));
+        const validate = (sequence = [step], options = {}) => {
+            fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', intent: '打开门', steps: sequence, ...options }));
             return spawnSync(process.execPath, [runner, plan], { encoding: 'utf8' });
         };
+        assert.equal(validate([step], { scene: 'assets/Main.tscene', extraScenes: ['assets/maps/B.tscene'] }).status, 0);
+        assert.match(validate([step], { scene: 'assets/Main.tprefab' }).stderr, /scene must be/);
+        assert.match(validate([step], { extraScenes: ['assets/../B.tscene'] }).stderr, /Invalid extraScenes/);
         step.unchanged = true;
         assert.match(validate().stderr, /before only/);
         delete step.after;
@@ -261,6 +265,24 @@ describe('real Chromium browser controls', { skip: !playwright && 'Set PLAYWRIGH
             init: 'onkeydown = () => { state = true; };', timeoutMs: 300 });
         assert.equal(missing.quality.performance.status, 'UNVERIFIED');
         assert.match(missing.diagnostic, /getTotalFrames/);
+    });
+
+    test('matches a text scene path against the runtime scene name', () => {
+        const scenePath = 'assets/maps/Main.tscene';
+        const result = runCase('PASS', { scenePath, timeoutMs: 500, init: 'onkeydown = () => { state = true; };' });
+        assert.equal(result.scene, scenePath);
+        assert.deepEqual(result.launchScenes, Array(2).fill({ name: 'Main', uuid: launchUuid }));
+        const wrong = runCase('FAIL', { scenePath: 'assets/maps/Main.Tscene', timeoutMs: 350,
+            init: `currentScene.uuid = '${otherUuid}'; onkeydown = () => { state = true; };` });
+        assert.match(wrong.diagnostic, /Expected launch scene assets\/maps\/Main\.Tscene/);
+        assert.equal(wrong.steps.length, 0);
+    });
+
+    test('a text scene cannot pass by observing the first of two identically named nodes', () => {
+        const result = runCase('UNVERIFIED', { scenePath: 'assets/maps/Main.tscene', timeoutMs: 350,
+            init: "currentScene.children.push({ name: 'Door', open: false }); onkeydown = () => { state = true; };" });
+        assert.match(result.diagnostic, /Door.*同名/);
+        assert.deepEqual(result.steps[0].inputs, []);
     });
 
     for (const [mode, hide] of [

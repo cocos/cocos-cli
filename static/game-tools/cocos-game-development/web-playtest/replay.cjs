@@ -5,7 +5,7 @@ const path = require('node:path');
 const { inspectPixels } = require('./pixels.cjs');
 const hud = require('./hud.cjs');
 const quality = require('./quality.cjs');
-const { planOf } = require('../scripts/playtest-plan.cjs');
+const { planOf, sceneName } = require('../scripts/playtest-plan.cjs');
 const { batches, meshStep, minimumReplayTime, responseWindow } = require('../scripts/playtest-budget.cjs');
 const { gameCanvas, hasGameImage, measureCanvas, observeWithControl, performInputs, withoutStats } = require('../scripts/playtest-control.cjs');
 const { trackLocalBuild } = require('../scripts/playtest-build.cjs');
@@ -19,25 +19,30 @@ function runningScene() {
     return { name: scene?.name ?? null, uuid: scene?.uuid ?? null };
 }
 
-function sceneField(p) {
+function sceneField(p, resolveNode) {
     const cc = globalThis.cc || globalThis.cclegacy;
     const scene = cc?.director?.getScene();
     if (!scene) return null;
-    let node = scene;
-    for (const name of p.node.split('/')) node = node?.getChildByName(name);
-    let obj = p.component ? node?.getComponent(p.component) : node;
+    const resolved = resolveNode(scene, p.node);
+    if (!resolved.ok) {
+        return resolved.reason === 'ambiguous' || resolved.reason === 'unmapped'
+            ? { __unverified: resolved.diagnostic } : null;
+    }
+    let obj = p.component ? resolved.node?.getComponent(p.component) : resolved.node;
     for (const name of p.field.split('.')) obj = obj?.[name];
     return typeof obj === 'string' || typeof obj === 'boolean' || Number.isFinite(obj) ? obj : null;
 }
 
-function meshBindings({spec, expected}) {
+function meshBindings({spec, expected}, resolveNode) {
     const cc = globalThis.cc || globalThis.cclegacy;
     const scene = cc?.director?.getScene();
     const seen = new Map();
     const targets = spec.nodes.map(name => {
-        let node = scene;
-        for (const part of name.split('/')) node = node?.getChildByName(part);
-        const renderer = node?.getComponent('cc.MeshRenderer');
+        const resolved = resolveNode(scene, name);
+        if (!resolved.ok && (resolved.reason === 'ambiguous' || resolved.reason === 'unmapped')) {
+            return {node: name, active: false, material: null, effect: null, name: null, passes: 0, unverified: resolved.diagnostic};
+        }
+        const renderer = resolved.node?.getComponent('cc.MeshRenderer');
         // Reading the actual render material must not create an instance or change the scene.
         const material = renderer?.getRenderMaterial(spec.slot ?? 0);
         if (material && !seen.has(material)) seen.set(material, seen.size);
@@ -45,7 +50,7 @@ function meshBindings({spec, expected}) {
                 effect: material?.effectAsset?.uuid ?? null, name: material?.effectName ?? null,
                 passes: material?.passes?.length ?? 0};
     });
-    const bound = targets.every(row => row.active && row.effect === expected && row.passes > 0);
+    const bound = targets.every(row => !row.unverified && row.active && row.effect === expected && row.passes > 0);
     const independent = !spec.independent || seen.size === targets.length;
     return {expected, targets, bound, independent};
 }
@@ -67,7 +72,7 @@ async function main() {
         const decoder = await browser.newPage();
         const errors = report.errors;
         const healthy = () => check(errors.length === 0, errors[0]);
-        const expected = path.basename(plan.scene, '.scene');
+        const expected = sceneName(plan.scene);
         check(startScene, 'Missing the imported project scene UUID for ' + plan.scene);
         async function openGame(target) {
             target.on('pageerror', e => errors.push(String(e.stack || e.message).slice(0,1500)));
@@ -101,10 +106,17 @@ async function main() {
             const end = Date.now() + 3000;
             do {
                 healthy();
-                report.meshEffect = await page.evaluate(meshBindings, {spec, expected: expectedEffect});
+                report.meshEffect = await page.evaluate(hud.withNodeResolver(meshBindings), {spec, expected: expectedEffect});
+                const unverified = report.meshEffect.targets.find(row => row.unverified);
+                if (unverified) {
+                    status = 'UNVERIFIED';
+                    throw new Error(unverified.unverified);
+                }
                 if (report.meshEffect.bound && report.meshEffect.independent) {
                     status = 'UNVERIFIED';
-                    const reference = await control.evaluate(meshBindings, {spec, expected:expectedEffect});
+                    const reference = await control.evaluate(hud.withNodeResolver(meshBindings), {spec, expected:expectedEffect});
+                    const refUnverified = reference.targets.find(row => row.unverified);
+                    if (refUnverified) throw new Error(refUnverified.unverified);
                     check(reference.bound && reference.independent, '无法在对照页复现目标 MeshRenderer 和材质绑定');
                     await withoutStats(control, () => hud.inspectMeshes(referenceGame, decoder, report.meshEffect.targets));
                     return;
@@ -143,9 +155,17 @@ async function main() {
             const step = plan.steps[index];
             const observed = {requirement:step.requirement, observe:step.observe, inputs:[]};
             if (idleGame) report.steps.push(observed);
-            const sample = async g => step.observe.pixel
-                ? decoder.evaluate(inspectPixels, { images: [(await g.canvas.screenshot()).toString('base64')], point: step.observe.pixel })
-                : g.page.evaluate(sceneField, step.observe);
+            const sample = async g => {
+                if (step.observe.pixel) {
+                    return decoder.evaluate(inspectPixels, { images: [(await g.canvas.screenshot()).toString('base64')], point: step.observe.pixel });
+                }
+                const value = await g.page.evaluate(hud.withNodeResolver(sceneField), step.observe);
+                if (value && typeof value === 'object' && value.__unverified) {
+                    status = 'UNVERIFIED';
+                    throw new Error(value.__unverified);
+                }
+                return value;
+            };
             const matches = (v,wanted) => step.observe.pixel
                 ? Array.isArray(v) && v.every((n,i) => Math.abs(n-wanted[i]) <= (step.observe.tolerance ?? 12))
                 : v === wanted;
@@ -278,4 +298,7 @@ async function main() {
     process.exitCode = status === 'PASS' ? 0 : status === 'FAIL' ? 1 : 2;
 }
 
-main().catch(e => { console.error(e.message); process.exitCode=2; });
+module.exports = { main, planOf, sceneField, meshBindings };
+if (require.main === module) {
+    main().catch(e => { console.error(e.message); process.exitCode=2; });
+}

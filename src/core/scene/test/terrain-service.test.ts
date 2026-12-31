@@ -863,6 +863,27 @@ describe('TerrainService target-safe public capability', () => {
         expect((fixture.terrain as any).isTerrainChange).toBe(false);
     });
 
+    it('keeps a Terrain dirty when it is edited again while its bytes are being written', async () => {
+        const fixture = createFixture();
+        (fixture.terrain as any)._asset = { _uuid: '10f83b52-8786-4de7-89e1-92e34e3176fc' };
+        const service = new TerrainService();
+        // Edits mark the selected terrain dirty through the public setter.
+        service.selectedComponents.push(fixture.terrain);
+        service.isTerrainChange = true;
+        jest.spyOn(service, 'serialize').mockReturnValue(new Uint8Array([1]));
+        mockAssetBinarySave.mockImplementation(async (uuid: string) => {
+            service.isTerrainChange = true;
+            return { uuid };
+        });
+
+        await expect(service.saveAsset(false, fixture.terrain)).resolves.toBe(0);
+        expect((fixture.terrain as any).isTerrainChange).toBe(true);
+
+        mockAssetBinarySave.mockImplementation(async (uuid: string) => ({ uuid }));
+        await expect(service.saveAsset(false, fixture.terrain)).resolves.toBe(0);
+        expect((fixture.terrain as any).isTerrainChange).toBe(false);
+    });
+
     it('keeps a Terrain dirty when the binary client rejects', async () => {
         const fixture = createFixture();
         (fixture.terrain as any)._asset = { _uuid: '10f83b52-8786-4de7-89e1-92e34e3176fc' };

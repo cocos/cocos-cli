@@ -2,12 +2,12 @@
 
 const { spawnSync } = require('node:child_process');
 const { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } = require('node:fs');
-const { resolve, join, relative, isAbsolute, sep } = require('node:path');
+const { basename, dirname, resolve, join, relative, isAbsolute, sep } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { EXIT, compact, executeReceipt, unverified } = require('./pink-command-preview.cjs');
 const { emitHook } = require('./hook-io.cjs');
-const { realPath } = require('../scripts/engine-selection.cjs');
-const { playtestProject } = require('../scripts/agent-release.cjs');
+const { projectSceneFormat, readJson, readToolProfile, realPath } = require('../scripts/engine-selection.cjs');
+const { conflictNames, installed, playtestProject, receiptSceneFormat } = require('../scripts/agent-release.cjs');
 
 const PIN = '.cocos-agent/preview-client.sha256';
 const MANAGED_CLIENT = 'tools/cocos-game-development/web-playtest/bench-preview.cjs';
@@ -59,11 +59,67 @@ function spineEventFailure(project, text) {
     return false;
 }
 
+function validSkillReceipt(data, locations) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    if (data.format !== 1 || data.skill !== 'cocos-game-development') return null;
+    if (!locations.includes(data.layout)) return null;
+    try {
+        return { layout: data.layout, sceneFormat: receiptSceneFormat(data) };
+    } catch {
+        return null;
+    }
+}
+
 function guidePath(project, topic) {
-    const name = 'cocos-game-development';
-    const locations = [join(project, 'docs/game-agent', name), join(project, '.agents/skills', name),
-        resolve(__dirname, '../../../game-agent', name)];
-    return locations.map(root => join(root, 'references', `${topic}.md`)).find(path => fileInfo(path)?.isFile());
+    const example = `references/${topic}.md`;
+    const text = projectSceneFormat(project) === 'text';
+    const format = text ? 'text' : 'json';
+    const locations = ['docs/game-agent/cocos-game-development', '.agents/skills/cocos-game-development'];
+    let receipt = null;
+    let receiptFormat = null;
+    let receiptValid = true;
+    try {
+        const skill = join(project, '.cocos-agent/skill-install.json');
+        receipt = installed(project);
+        if (!receipt && fileInfo(skill)?.isFile()) {
+            receipt = validSkillReceipt(readJson(skill), locations);
+            if (!receipt) receiptValid = false;
+        }
+        if (receiptValid && !receipt) {
+            const legacyRoot = locations.find(root =>
+                fileInfo(join(project, root, '.cocos-game-development-install.json'))?.isFile());
+            if (legacyRoot) receipt = { layout: legacyRoot, sceneFormat: 'json' };
+        }
+        if (receipt) receiptFormat = receiptSceneFormat(receipt);
+    } catch {
+        receiptValid = false;
+    }
+    if (receiptValid && (receipt ? receiptFormat === format : format !== 'text')) {
+        const layout = receipt?.layout ?? (receipt && locations[receipt.pinkDocs ? 0 : 1]);
+        const conflictFiles = conflictNames(receipt?.formatConflicts);
+        for (const root of locations) {
+            if ((layout && layout !== root) || conflictFiles.includes(root + '/' + example)) continue;
+            const candidate = join(project, root, example);
+            if (fileInfo(candidate)?.isFile()) return candidate;
+        }
+    }
+    const here = resolve(__dirname, '..');
+    try {
+        const { agentRoot } = readToolProfile(project);
+        for (const root of [agentRoot, here]) {
+            if (typeof root !== 'string' || !isAbsolute(root) || basename(dirname(root)) !== 'game-tools'
+                || !fileInfo(root)?.isDirectory()) continue;
+            const docs = resolve(root, '../../game-agent/cocos-game-development');
+            if (text) {
+                const variant = join(docs, 'variants/text', example);
+                if (fileInfo(variant)?.isFile()) return variant;
+                if (!fileInfo(join(docs, 'variants/text/SKILL.md'))?.isFile()) continue;
+            }
+            const common = join(docs, example);
+            if (fileInfo(common)?.isFile()) return common;
+        }
+    } catch { /* A missing or unreadable distribution cannot supply guidance. */ }
+    return undefined;
 }
 
 function guidance(project, diagnostic) {
@@ -123,9 +179,21 @@ function authoredClient(project) {
     return files[0];
 }
 
+function hasManagedWeb(project) {
+    if (!fileInfo(join(project, MANAGED_CLIENT))?.isFile()) return false;
+    if (['web-install.json', 'web-install.pending.json'].some(file => fileInfo(join(project, '.cocos-agent', file))?.isFile())) {
+        return true;
+    }
+    if (!fileInfo(join(project, 'tools/cocos-game-development/web-playtest/web-request.cjs'))?.isFile()) return false;
+    const hook = join(project, '.github/hooks/cocos-game-development-preview.json');
+    if (fileInfo(hook)?.isFile() && !readFileSync(hook, 'utf8').includes('web-request.cjs')) return false;
+    return true;
+}
+
 function projectClient(project) {
     const managed = join(project, MANAGED_CLIENT);
-    return fileInfo(managed) ? managed : authoredClient(project) ?? join(project, CLIENT);
+    if (hasManagedWeb(project)) return managed;
+    return authoredClient(project) ?? (fileInfo(managed) ? managed : join(project, CLIENT));
 }
 
 function clientPin(project) {
@@ -137,13 +205,21 @@ function clientPin(project) {
     return undefined;
 }
 
-function assertManagedProtocol(project, path) {
+function assertManagedProtocol(project, path, sceneFormat = projectSceneFormat(project)) {
+    const source = readFileSync(path, 'utf8');
     // Older managed launchers accepted host-only overrides for normal runs.
-    if (readFileSync(path).includes('cocos-engine-host-v2')) return;
-    const installed = ['web-install.json', 'web-install.pending.json'].some(file => fileInfo(join(project, '.cocos-agent', file))?.isFile());
-    throw new Error('已登记的 Web 客户端需要升级以核对宿主引擎。' + (installed
-        ? '请核对工程后使用 cocos agent install --upgrade。'
-        : '缺少安装清单，请维护者核对原客户端与登记来源后升级。'));
+    if (!source.includes('cocos-engine-host-v2')) {
+        const installed = ['web-install.json', 'web-install.pending.json'].some(file => fileInfo(join(project, '.cocos-agent', file))?.isFile());
+        throw new Error('已登记的 Web 客户端需要升级以核对宿主引擎。' + (installed
+            ? '请核对工程后使用 cocos agent install --upgrade。'
+            : '缺少安装清单，请维护者核对原客户端与登记来源后升级。'));
+    }
+    if (sceneFormat === 'text' && !source.includes('.tscene')) {
+        const installed = ['web-install.json', 'web-install.pending.json'].some(file => fileInfo(join(project, '.cocos-agent', file))?.isFile());
+        throw new Error('已登记的 Web 客户端不支持 text 场景格式（.tscene），需要升级。' + (installed
+            ? '请核对工程后使用 cocos agent install --upgrade。'
+            : '缺少安装清单，请维护者核对原客户端与登记来源后升级。'));
+    }
 }
 
 function approvedClient(project, engine) {

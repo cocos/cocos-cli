@@ -8,6 +8,7 @@ export { sceneConfigInstance };
 
 import { middlewareService } from '../../server/middleware';
 import SceneMiddleware from './scene.middleware';
+import type { ISceneWorkerPolicyInput } from './main-process/lifecycle';
 
 const i18nModules: Record<string, () => Promise<any>> = {
     zh: () => import('./i18n/zh'),
@@ -38,9 +39,32 @@ export async function init() {
  * @param enginePath 引擎目录
  * @param projectPath 项目目录
  */
-export async function startupScene(enginePath: string, projectPath: string) {
+export function startupScene(enginePath: string, projectPath: string): Promise<void>;
+/**
+ * @param options Scene worker policy. By default (`auto`) the worker starts with the server, except for a
+ * text-format project without a shared session or host runtime, where the first call that needs it starts it.
+ */
+export function startupScene(enginePath: string, projectPath: string, options?: ISceneWorkerPolicyInput): Promise<void>;
+export async function startupScene(enginePath: string, projectPath: string, options: ISceneWorkerPolicyInput = {}): Promise<void> {
     await init();
-    // 启动场景进程
-    const { sceneWorker } = await import('./main-process/scene-worker');
-    if (!await sceneWorker.start(enginePath, projectPath)) throw new Error('Scene worker startup failed');
+    const { Rpc } = await import('./main-process/rpc');
+    // Host modules (POST /rpc) answer whether or not a worker runs.
+    Rpc.startHost();
+    const { ensureSceneWorkerLifecycle, resolveSceneWorkerPolicy } = await import('./main-process/lifecycle');
+    const { resolveFreshProjectFormatMode } = await import('../tscene/format-registry');
+    const policy = resolveSceneWorkerPolicy(options, {
+        projectFormat: resolveFreshProjectFormatMode(projectPath),
+        customProvider: Rpc.hasCustomProvider(),
+    });
+    const lifecycle = ensureSceneWorkerLifecycle({ enginePath, projectPath, ...policy });
+    if (lifecycle.passThrough || policy.mode === 'eager') {
+        // 启动场景进程
+        try {
+            await lifecycle.launch();
+        } catch (error) {
+            throw new Error('Scene worker startup failed', { cause: error });
+        }
+        return;
+    }
+    console.log(`[Scene] The scene worker starts on demand${policy.idleMs ? ` and stops after ${policy.idleMs} ms idle` : ''}.`);
 }

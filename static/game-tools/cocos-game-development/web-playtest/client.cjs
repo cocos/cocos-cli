@@ -16,10 +16,9 @@ const { requestTimeoutMs, replayTimeout } = require('../scripts/playtest-budget.
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
 const { locateBrowser } = require('./portable-tools.cjs');
-const { assertUnlinked, fileInfo, openState, projectScenes, sha, sourceFingerprint } = require('./web-source.cjs');
+const { assertUnlinked, fileInfo, openState, playtestGuide, projectScenes, readPlanFile, sha, sourceFingerprint, unmigratedRootSceneFormat } = require('./web-source.cjs');
 
 const CODE = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
-const GUIDE = '.cocos-agent/web-playtest.md';
 const insufficientTime = '剩余试玩时间不足以完成所有对照观察。请保留已锁定的验收条件。若需拆分方案，先与开发者确认。';
 const runMarker = 'cocos-web-playtest-v1';
 const retainedNames = /^(?:\.web-playtest-run|build\.log|browser\.json|start\.png|game-only\.png|step-\d+\.png|hud-(?:player|reference-on|reference-off|reference-restored|node-\d+-hidden)\.png)$/;
@@ -280,16 +279,23 @@ function sameBinding(context, tools) {
     catch { return false; }
 }
 
+// Validate before either side of the host queue selects or prepares an SDK.
+function readPlan({ root, planPath }) {
+    try {
+        return readPlanFile(root, planPath);
+    } catch (error) {
+        return { error: receipt('UNVERIFIED', 'plan', error.message) };
+    }
+}
+
 async function run(context, signal) {
     const deadline = context.deadline ?? performance.now() + requestTimeoutMs;
     const { root, planPath, artifacts, clientFile } = context;
-    const info = fs.statSync(planPath, { throwIfNoEntry: false });
-    if (!info?.isFile()) {
-        return receipt('UNVERIFIED', 'plan', `请根据用户原需求编写 ${path.relative(root, planPath)}，逐项核对玩家输入和可观察变化。格式见 ${GUIDE}。`);
+    const { plan, planBytes, error } = readPlan(context);
+    if (error) return error;
+    if (!plan) {
+        return receipt('UNVERIFIED', 'plan', `请根据用户原需求编写 ${path.relative(root, planPath)}，逐项核对玩家输入和可观察变化。${playtestGuide(root).note}`);
     }
-    if (info.size > 128000) throw new Error('验收方案超过 128 KB');
-    const planBytes = fs.readFileSync(planPath);
-    const plan = JSON.parse(planBytes.toString('utf8'));
     const planDigest = sha(planBytes);
     let resolved;
     try { resolved = resolvePlaytestEngine(root, context, { prepare: context.prepareEngine }); }
@@ -312,7 +318,13 @@ async function run(context, signal) {
         fs.writeFileSync(localPlan, planBytes);
         const validation = await capture(node, [runner, localPlan], { timeout: 15000, deadline, signal });
         if (validation.code !== 0) {
-            return receipt('UNVERIFIED', 'plan', `请核对 ${path.relative(root, planPath)} 和 ${GUIDE}。${validation.stderr.trim().slice(0, 500)}`);
+            const guideInfo = playtestGuide(root);
+            const hint = guideInfo.guide
+                ? (guideInfo.conflicting
+                    ? `和 ${guideInfo.guide}（sceneFormat=${guideInfo.format}，需使用 ${guideInfo.extension}）`
+                    : `和 ${guideInfo.guide}`)
+                : `（${guideInfo.note}）`;
+            return receipt('UNVERIFIED', 'plan', `请核对 ${path.relative(root, planPath)} ${hint}。${validation.stderr.trim().slice(0, 500)}`);
         }
         const minimumMs = Number(validation.stdout);
         if (!Number.isSafeInteger(minimumMs) || minimumMs <= 0) {
@@ -605,7 +617,9 @@ async function requestOrRun(context) {
         // Check the effective SDK as well as the option. The two processes can
         // see different profiles, COCOS_ENGINE_ROOT values or CLI installations.
         const deadline = performance.now() + requestTimeoutMs;
-        const selected = fileInfo(context.planPath)
+        const { plan, error } = readPlan(context);
+        if (error) return error;
+        const selected = plan
             ? resolvePlaytestEngine(context.root, context, { prepare: context.prepareEngine }) : undefined;
         request = (selected?.engineKey ?? '') + ':' + randomUUID();
         db.prepare('INSERT INTO requests VALUES (?,?,?,NULL)').run(request, owner.owner, now());
@@ -659,4 +673,4 @@ async function main(args, options) {
     process.exitCode = result.exit_code;
 }
 
-module.exports = { main, buildDiagnostic, copyProject, effectImportError, prepareWebBuild, pruneRuns, receipt, replayTimeout };
+module.exports = { main, buildDiagnostic, copyProject, effectImportError, prepareWebBuild, pruneRuns, readPlan, receipt, replayTimeout, unmigratedRootSceneFormat };

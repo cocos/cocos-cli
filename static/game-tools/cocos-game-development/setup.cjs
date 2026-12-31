@@ -164,17 +164,20 @@ function setup(project, values) {
         throw new Error('此工程不使用 Cocos 4.x 托管构建。请用 cocos tools profile --guide 查看对应版本的开发与验收路径。');
     }
     base.validateProject(project);
-    const previous = agent.installed(project);
-    const release = agent.release(__dirname);
+    const previous = agent.installed(project, true);
+    const sceneFormat = engines.projectSceneFormat(project, { strict: true });
+    const release = agent.release(__dirname, sceneFormat);
+    base.checkFormatUpgrade(previous, release, sceneFormat);
     const docs = base.checkedPath(project, base.DOCS_PATH);
     const skill = base.checkedPath(project, base.SKILL_PATH);
     const pinkDocs = !(base.lstat(skill) || (base.lstat(docs)?.isDirectory() && !base.hasDocsInstall(project)));
     // An explicit host adds a registration. Re-installing or upgrading retains the project's choices.
     const host = values.host;
     if (host !== undefined && !['pink', 'codex', 'claude'].includes(host)) throw new Error('选择 --host pink、codex 或 claude。');
-    const hosts = new Set(previous?.hosts ?? (previous || !host ? ['pink'] : []));
-    if (host) hosts.add(host);
-    const pink = hosts.has('pink');
+    const selected = new Set(previous?.hosts ?? (previous || !host ? ['pink'] : []));
+    if (host) selected.add(host);
+    const pink = selected.has('pink');
+    const hosts = pink && selected.size === 1 ? undefined : [...selected];
     const workspace = pink && workspaceSetting(project);
     const requestedTools = Boolean(values.sdk || values.engine || values.node || values.playwright || values.chrome || values['with-browser']);
     const migration = base.migrationOptions(values);
@@ -211,7 +214,7 @@ function setup(project, values) {
         throw new Error('保留本地修改的 Web 客户端，请核对原登记与本地差异。');
     }
     if (standaloneWeb) {
-        assertManagedProtocol(project, managedPath);
+        assertManagedProtocol(project, managedPath, sceneFormat);
         // A pin authenticates the launcher, not our right to edit it. Older
         // standalone launchers embed paths and ignore the machine profile.
         if (requestedTools) {
@@ -250,7 +253,7 @@ function setup(project, values) {
     base.withInstallRollback(project, transaction => {
         const { write } = transaction;
         if (custom || standaloneWeb) {
-            base.install(project, upgrade, pinkDocs, write);
+            base.install(project, upgrade, pinkDocs, transaction, sceneFormat, hosts);
             base.projectEntry(project, pinkDocs, upgrade, write, pink);
             if (pink) base.pinkStartupHook(project, pinkDocs, upgrade, write);
             if (standaloneWeb) {
@@ -261,10 +264,11 @@ function setup(project, values) {
             }
         } else {
             const { installClient } = require('./web-playtest/install.cjs');
-            if (legacy) saveProfile(project, chosen, saved, write);
-            installClient(project, null, { ...migration, pinkDocs, pink, legacyFiles: legacy?.files }, transaction);
+            installClient(project, null, {
+                ...migration, pinkDocs, hosts, sceneFormat, legacyFiles: legacy?.files, previousRelease: previous,
+            }, transaction);
         }
-        if (!legacy && saveTools) saveProfile(project, chosen, saved, write);
+        if (saveTools) saveProfile(project, chosen, saved, write);
         if (custom && requestedTools) {
             console.log(`工具配置已登记到 ${engines.toolProfile(project)}。现有试玩客户端需自行读取这些配置。`);
         }
@@ -286,10 +290,12 @@ function setup(project, values) {
         }
         base.finishMigration(project, pinkDocs, migration, transaction);
         agent.record(base, project, previous, release, {
-            pinkDocs, web: !custom && !standaloneWeb, hosts: pink && hosts.size === 1 ? undefined : [...hosts],
+            pinkDocs, hosts, sceneFormat, web: !custom && !standaloneWeb,
+            formatConflicts: transaction.formatConflicts, preservedGuides: transaction.preservedGuides,
         }, write);
     });
     console.log(`Cocos 游戏开发 Agent 已安装到 ${project}`);
+    base.nextSteps(pinkDocs, sceneFormat);
     if (host === 'codex') console.log('请在受信任的本地 Codex 工程用 /hooks 核对命令后启用。');
     if (host === 'claude') console.log('请核对 Claude Code 的项目 Hook，确认支持 command args 且 PATH 能找到 Node.js 22.17+。');
     if (!custom && !standaloneWeb) console.log('本地试玩宿主：从游戏根运行 cocos tools playtest --serve。');

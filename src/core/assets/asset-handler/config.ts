@@ -3,6 +3,8 @@ export interface AssetHandlerInfo {
     name: string;
     extensions: string[];
     load: () => AssetHandler | Promise<AssetHandler>;
+    /** Explicit extension registrations fail the import instead of silently falling back. */
+    strict?: boolean;
 }
 
 export const assetHandlerInfos: AssetHandlerInfo[] = [
@@ -95,14 +97,14 @@ export const assetHandlerInfos: AssetHandlerInfo[] = [
     },
     {
         name: 'scene',
-        extensions: ['.scene', '.fire'],
+        extensions: ['.scene', '.fire', '.tscene'],
         load: async () => {
             return (await import('./assets/scene')).default;
         }
     },
     {
         name: 'prefab',
-        extensions: ['.prefab'],
+        extensions: ['.prefab', '.tprefab'],
         load: async () => {
             return (await import('./assets/scene/prefab')).default;
         }

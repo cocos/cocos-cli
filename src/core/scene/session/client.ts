@@ -8,8 +8,15 @@ export class SceneSessionClient {
             throw new SceneSessionError('INVALID_SESSION', 'Expected a protocol 1 loopback scene session');
         }
     }
-    async snapshot(signal?: AbortSignal): Promise<SceneSessionSnapshot> {
-        const snapshot = await this.fetch<SceneSessionSnapshot>('/snapshot', undefined, signal);
+    snapshot(signal?: AbortSignal): Promise<SceneSessionSnapshot>;
+    /**
+     * `ifRunning` asks for the editor state without starting a scene worker that is stopped. Such a worker
+     * holds no unsaved changes, and the snapshot comes back with `idle: true` and no document. A worker
+     * that runs is read as it is: asking does not keep it running.
+     */
+    snapshot(signal?: AbortSignal, options?: { ifRunning?: boolean }): Promise<SceneSessionSnapshot>;
+    async snapshot(signal?: AbortSignal, options?: { ifRunning?: boolean }): Promise<SceneSessionSnapshot> {
+        const snapshot = await this.fetch<SceneSessionSnapshot>(options?.ifRunning ? '/snapshot?ifRunning=1' : '/snapshot', undefined, signal);
         if (snapshot.project !== this.descriptor.project) throw new SceneSessionError('PROJECT_MISMATCH', 'The connection descriptor belongs to a different project');
         return snapshot;
     }
@@ -28,7 +35,12 @@ export class SceneSessionClient {
             redirect: 'error',
         });
         const value = await response.json() as any;
-        if (!response.ok) throw new SceneSessionError(value.code ?? 'HTTP_ERROR', value.message ?? `HTTP ${response.status}`);
+        if (!response.ok) {
+            const errorCode = typeof value?.errorCode === 'string' && value.errorCode.length > 0 ? value.errorCode : undefined;
+            const details = value?.errorDetails;
+            const errorDetails = details && typeof details === 'object' && !Array.isArray(details) ? details : undefined;
+            throw new SceneSessionError(value.code ?? 'HTTP_ERROR', value.message ?? `HTTP ${response.status}`, errorCode, errorDetails);
+        }
         return value as T;
     }
 }

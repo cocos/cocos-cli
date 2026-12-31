@@ -179,6 +179,10 @@ export default class ComponentManager extends EventEmitter {
             return;
         }
         this._map = {};
+        // remove() ignores components that are no longer in _map, so their paths have to go here too.
+        this._pathToUuid.clear();
+        this._uuidToPath.clear();
+        this._caseInsensitivePathMap.clear();
         // this._recycle = {};
 
     }

@@ -3,6 +3,7 @@
 import { AssetDBRegisterInfo, IAsset, IAssetDBInfo, IAssetInfo, QueryAssetsOption } from '../@types/private';
 import * as assetdb from '@cocos/asset-db';
 import type { IAssetFileSystemProvider } from '@cocos/asset-db';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import EventEmitter from 'events';
 import { ensureDirSync, existsSync } from 'fs-extra';
 import { extname, join, relative } from 'path';
@@ -17,17 +18,20 @@ import assetConfig from '../asset-config';
 import scripting from '../../scripting';
 import { AssetChangeInfo, DBChangeType } from '../../scripting/packer-driver/asset-db-interop';
 import { AssetActionEnum } from '@cocos/asset-db';
+import {
+    createTsceneStalenessCache,
+    getLiveMetadata,
+    invalidateLiveMetadata,
+    isTsceneAssetStale,
+    isTsceneSource,
+} from '../asset-handler/assets/scene/tscene';
+import { invalidateMetaAliasCache } from '../asset-handler/utils/resolve-asset-references';
+import { assertAssetOperationAllowed, runAssetHook } from '../extension-runtime';
 
 const AssetDBPriority: Record<string, number> = {
     internal: 99,
     assets: 98,
 };
-
-interface IStartupDatabaseHandleInfo {
-    name: string;
-    afterPreImportResolve: Function;
-    finish?: Function;
-}
 
 interface IStartupDatabaseCleanupInfo {
     name: string;
@@ -36,6 +40,7 @@ interface IStartupDatabaseCleanupInfo {
 }
 
 type RefreshState = 'free' | 'busy' | 'wait';
+interface TaskContext { active: boolean }
 
 interface IWaitingTask {
     func: Function;
@@ -78,11 +83,24 @@ class AssetDBManager extends EventEmitter {
     public assetDBInfo: Record<string, IAssetDBInfo> = {};
     private waitingTaskQueue: IWaitingTaskInfo[] = [];
     private waitingRefreshAsset: string[] = [];
-    private pendingAutoRefreshResolves: Function[] = [];
+    // Preserve the published private member in declarations without allocating the old queue.
+    private declare pendingAutoRefreshResolves: never;
+    /** @internal */
+    private pendingAutoRefreshWaiters: Array<{
+        resolve: (value: boolean) => void;
+        reject: (error: unknown) => void;
+        context?: TaskContext;
+    }> = [];
     private autoRefreshTimer?: NodeJS.Timeout;
     private get assetBusy() {
         return this.assetBusyTask.size > 0;
     }
+    private activeTaskCount = 0;
+    private exclusiveCount = 0;
+    private exclusiveTail: Promise<void> = Promise.resolve();
+    private idleResolvers: Array<() => void> = [];
+    // Already-running operations await nested tasks (notably refreshAsset's directory refresh).
+    private readonly taskContext = new AsyncLocalStorage<TaskContext>();
     private reimportCheck = false;
     private assetBusyTask = new Set();
     private pluginManager = pluginManager;
@@ -131,17 +149,21 @@ class AssetDBManager extends EventEmitter {
      * 启动数据库入口；先完成遗留回滚，失败时保留配置与待清理实例供重试。
      */
     async start() {
+        assertAssetOperationAllowed('start');
         newConsole.trackTimeStart('assets:start-database');
         this.ready = false;
         await this._retryStartupCleanup();
-        const assetDBNames = await this._prepareStartupDatabases();
+        let assetDBNames: string[] = [];
         try {
+            await runAssetHook('beforePreStart');
+            assetDBNames = await this._prepareStartupDatabases();
             if (AssetDBManager.useCache) {
                 await this._startFromCache(assetDBNames);
             } else {
                 await this._startDirectly(assetDBNames);
             }
-            await afterStartDB(this.assetDBInfo);
+            await finalizeStartup();
+            await runAssetHook('beforeReady');
         } catch (error) {
             await this._rollbackStartupDatabases(assetDBNames);
             throw error;
@@ -151,6 +173,12 @@ class AssetDBManager extends EventEmitter {
         // 性能测试: 资源冷导入
         newConsole.trackTimeEnd('asset-db:ready', { output: true });
         this.emit('assets:ready');
+        // Ready is already public. Post-ready hook failures cannot undo it.
+        try {
+            await runAssetHook('afterReady');
+        } catch (error) {
+            console.error(error);
+        }
         // TODO 不是常驻模式，则无需开启，启动成功后，开始加载尚未注册的资源处理器
         // this.assetHandlerManager.activateRegisterAll();
 
@@ -163,12 +191,15 @@ class AssetDBManager extends EventEmitter {
      * 先重试遗留启动回滚；停止失败的实例保持登记，便于调用方再次停止。
      */
     async stop() {
+        assertAssetOperationAllowed('stop');
         this.ready = false;
         await this._retryStartupCleanup();
+        const errors: unknown[] = [];
         for (const name in this.assetDBMap) {
             const db = this.assetDBMap[name];
             if (db) {
-                await db.stop();
+                try { await db.stop(); }
+                catch (error) { errors.push(error); continue; }
                 this.emit('db-removed', db);
                 if (this.assetDBMap[name] === db) {
                     delete this.assetDBMap[name];
@@ -178,28 +209,8 @@ class AssetDBManager extends EventEmitter {
                 }
             }
         }
-    }
-
-    /**
-     * 首次启动数据库
-     */
-    private async _start() {
-        newConsole.trackMemoryStart('assets:worker-init: preStart');
-        const assetDBNames = Object.keys(this.assetDBInfo).sort((a, b) => (AssetDBPriority[b] || 0) - (AssetDBPriority[a] || 0));
-        const startupDatabaseQueue: IStartupDatabaseHandleInfo[] = [];
-        for (const assetDBName of assetDBNames) {
-            const db = await this._createDB(this.assetDBInfo[assetDBName]);
-            const waitingStartupDBInfo = await this._preStartDB(db);
-            startupDatabaseQueue.push(waitingStartupDBInfo);
-        }
-        newConsole.trackMemoryEnd('asset-db:worker-init: preStart');
-
-        newConsole.trackMemoryStart('assets:worker-init: startup');
-        for (let i = 0; i < startupDatabaseQueue.length; i++) {
-            const startupDatabase = startupDatabaseQueue[i];
-            await this._startupDB(startupDatabase);
-        }
-        newConsole.trackMemoryEnd('asset-db:worker-init: startup');
+        if (errors.length === 1) { throw errors[0]; }
+        if (errors.length > 1) { throw new AggregateError(errors, 'Failed to stop all asset databases cleanly.'); }
     }
 
     /**
@@ -280,10 +291,12 @@ class AssetDBManager extends EventEmitter {
      * 全部目录注册完成后，按原优先级直接启动已创建的数据库。
      */
     private async _startDirectly(assetDBNames: readonly string[]) {
-        for (const assetDBName of assetDBNames) {
-            await this._startDB(assetDBName);
-            this.emit('assets:db-ready', this.assetDBInfo[assetDBName]);
+        // Complete each DB before pre-importing the next one, preserving UUID priority.
+        for (const name of assetDBNames) {
+            await this._startDB(name);
+            this.emit('assets:db-ready', this.assetDBInfo[name]);
         }
+        await runAssetHook('afterPreStart');
     }
 
     /**
@@ -292,25 +305,12 @@ class AssetDBManager extends EventEmitter {
     private async _startFromCache(assetDBNames: readonly string[]) {
         console.debug('try start all assetDB from cache...');
         for (const assetDBName of assetDBNames) {
-            const db = this.assetDBMap[assetDBName];
-            if (existsSync(db.cachePath)) {
-                try {
-                    await db.startWithCache();
-                    this.assetDBInfo[assetDBName].state = 'startup';
-                    this.emit('db-started', db);
-                    console.debug(`start db ${assetDBName} with cache success`);
-                    this.emit('assets:db-ready', this.assetDBInfo[assetDBName]);
-                    continue;
-                } catch (error) {
-                    console.error(error);
-                    console.warn(`start db ${assetDBName} with cache failed, try to start db ${assetDBName} without cache`);
-                }
-            }
-
-            // 与冷启动共用完整启动 Promise，让预导入后的失败也能触发回滚。
-            await this._startDB(assetDBName);
+            // Creator's cache path does not dispatch per-DB startup hooks,
+            // including when a missing or corrupt cache falls back to imports.
+            await this._startDB(assetDBName, true, false);
             this.emit('assets:db-ready', this.assetDBInfo[assetDBName]);
         }
+        await runAssetHook('afterPreStart');
     }
 
     public isBusy() {
@@ -395,71 +395,31 @@ class AssetDBManager extends EventEmitter {
     }
 
     /**
-     * 预启动 db, 需要与 _startupDB 搭配使用，请勿单独调用
-     * @param db 
-     * @returns 
-     */
-    private async _preStartDB(db: assetdb.AssetDB) {
-        const hooks: Record<string, Function> = {
-            afterScan,
-        };
-        // HACK 目前因为一些特殊的导入需求，将 db 启动流程强制分成了两次
-        return await new Promise<IStartupDatabaseHandleInfo>(async (resolve, reject) => {
-            const handleInfo: IStartupDatabaseHandleInfo = {
-                name: db.options.name,
-                afterPreImportResolve: () => {
-                    console.error(`Start database ${db.options.name} failed!`);
-                    // 防止意外情况下，资源进程卡死无任何信息
-                    handleInfo.finish && handleInfo.finish();
-                },
-            };
-            // HACK 1/3 启动数据库时，不导入全部资源，先把预导入资源导入完成后进入等待状态
-            hooks.afterPreImport = async () => {
-                await afterPreImport(db);
-                console.debug(`PreImport db ${db.options.name} success`);
-                resolve(handleInfo);
-                return new Promise((resolve) => {
-                    handleInfo.afterPreImportResolve = resolve;
-                });
-            };
-            hooks.afterStart = () => {
-                handleInfo.finish && handleInfo.finish();
-            };
-            db.start({
-                hooks,
-            }).catch((error) => {
-                reject(error);
-            });
-            this.assetDBInfo[db.options.name].state = 'start';
-        });
-    }
-
-    /**
-     * 完全启动之前预启动的 db ，请勿单独调用
-     * @param startupDatabase 
-     */
-    private async _startupDB(startupDatabase: IStartupDatabaseHandleInfo) {
-        console.debug(`Start up the '${startupDatabase.name}' database...`);
-        newConsole.trackTimeStart(`asset-db: startup '${startupDatabase.name}' database...`);
-        // 2/3 结束 afterPreImport 预留的等待状态，正常进入资源的导入流程,标记 finish 作为结束判断
-        await new Promise(async (resolve) => {
-            startupDatabase.finish = resolve;
-            startupDatabase.afterPreImportResolve();
-        });
-        newConsole.trackTimeEnd(`asset-db:worker-startup-database[${startupDatabase.name}]`, { output: true });
-        newConsole.trackMemoryEnd(`asset-db:worker-startup-database[${startupDatabase.name}]`);
-
-        this.assetDBInfo[startupDatabase.name].state = 'startup';
-        const db = this.assetDBMap[startupDatabase.name];
-        this.emit('db-started', db);
-        newConsole.trackTimeEnd(`asset-db: startup '${startupDatabase.name}' database...`);
-    }
-
-    /**
      * 启动某个指定数据库
      * @param name 
      */
-    public async _startDB(name: string) {
+    public async _startDB(name: string, useCache = false, notifyHooks = true) {
+        const database = { name, target: this.assetDBInfo[name].target };
+        if (notifyHooks) { await runAssetHook('beforeStartDB', database); }
+        const db = this.assetDBMap[name];
+        let restored = false;
+        if (useCache && existsSync(db.cachePath)) {
+            try {
+                await db.startWithCache();
+                this.assetDBInfo[name].state = 'startup';
+                this.emit('db-started', db);
+                restored = true;
+            } catch (error) {
+                console.error(error);
+                console.warn(`start db ${name} with cache failed, try to start db ${name} without cache`);
+            }
+        }
+        if (!restored) { await this._startDBDirectly(name); }
+        // Hook failures must not be treated as a corrupt cache and retried.
+        if (notifyHooks) { await runAssetHook('afterStartDB', database); }
+    }
+
+    private async _startDBDirectly(name: string) {
         const db = this.assetDBMap[name];
         newConsole.trackTimeStart(`asset-db:worker-startup-database[${db.options.name}]`);
         newConsole.trackMemoryStart(`asset-db:worker-startup-database[${db.options.name}]`);
@@ -537,6 +497,7 @@ class AssetDBManager extends EventEmitter {
      * @returns 
      */
     async removeDB(name: string) {
+        assertAssetOperationAllowed('stop');
         if (this.isPause) {
             console.log(i18n.t('assets.asset_d_b_pause_tips',
                 { operate: 'removeDB' }
@@ -561,21 +522,27 @@ class AssetDBManager extends EventEmitter {
         try {
             // @ts-ignore
             const res = await this[name](...args);
-            this.assetBusyTask.delete(taskId);
             return res;
         } catch (error) {
             console.error(`${name} failed with args: ${args.toString()}`);
             console.error(error);
+        } finally {
             this.assetBusyTask.delete(taskId);
+            this._notifyIdleIfDrained();
+            void this.step();
         }
     }
 
     private async _removeDB(name: string) {
+        assertAssetOperationAllowed('stop');
         const db = this.assetDBMap[name];
         if (!db) {
             return;
         }
+        const database = { name, target: db.options.target };
+        if (this.ready) { await runAssetHook('beforeStopDB', database); }
         await db.stop();
+        if (this.ready) { await runAssetHook('afterStopDB', database); }
         this.emit('db-removed', db);
         delete this.assetDBMap[name];
         delete this.assetDBInfo[name];
@@ -587,10 +554,11 @@ class AssetDBManager extends EventEmitter {
      * @returns 
      */
     async refresh() {
+        assertAssetOperationAllowed('refresh');
         if (!this.ready) {
             return;
         }
-        if (this.state !== 'free' || this.isPause || this.assetBusy) {
+        if (this.state !== 'free' || this.isPause || this.assetBusy || this.exclusiveCount > 0 || this.activeTaskCount > 0) {
             if (this.isPause) {
                 console.log(i18n.t('assets.asset_d_b_pause_tips',
                     { operate: 'refresh' }
@@ -611,27 +579,34 @@ class AssetDBManager extends EventEmitter {
     private async _refresh() {
         this.state = 'busy';
         newConsole.trackTimeStart('assets:refresh-all-database');
-        for (const name in this.assetDBMap) {
-            if (!this.assetDBMap[name]) {
-                console.debug(`Get assetDB ${name} form manager failed!`);
-                continue;
+        try {
+            await runAssetHook('beforeRefresh');
+            for (const name in this.assetDBMap) {
+                if (!this.assetDBMap[name]) {
+                    console.debug(`Get assetDB ${name} form manager failed!`);
+                    continue;
+                }
+                const db = this.assetDBMap[name];
+                await db.refresh(db.options.target, {
+                    ignoreSelf: true,
+                    // 只有 assets 资源库做 effect 编译处理
+                    hooks: name === 'assets' ? {
+                        afterPreImport: async () => {
+                            await afterPreImport(db);
+                        },
+                    } : {},
+                });
+                console.debug(`refresh db ${name} success`);
             }
-            const db = this.assetDBMap[name];
-            await db.refresh(db.options.target, {
-                ignoreSelf: true,
-                // 只有 assets 资源库做 effect 编译处理
-                hooks: name === 'assets' ? {
-                    afterPreImport: async () => {
-                        await afterPreImport(db);
-                    },
-                } : {},
-            });
-            console.debug(`refresh db ${name} success`);
+            await reconcileStaleTsceneAssets();
+            newConsole.trackTimeEnd('asset-db:refresh-all-database', { output: true });
+            await runAssetHook('afterRefresh');
+            this.emit('assets:refresh-finish');
+        } finally {
+            this.state = 'free';
+            this._notifyIdleIfDrained();
+            void this.step();
         }
-        newConsole.trackTimeEnd('asset-db:refresh-all-database', { output: true });
-        this.emit('assets:refresh-finish');
-        this.state = 'free';
-        this.step();
     }
 
     /**
@@ -644,20 +619,36 @@ class AssetDBManager extends EventEmitter {
         }
 
         this.autoRefreshTimer && clearTimeout(this.autoRefreshTimer);
-        return new Promise((resolve) => {
-            this.pendingAutoRefreshResolves.push(resolve);
+        return new Promise((resolve, reject) => {
+            this.pendingAutoRefreshWaiters.push({ resolve, reject, context: this.taskContext.getStore() });
             this.autoRefreshTimer = setTimeout(async () => {
-                const taskId = 'autoRefreshAssetLazy' + Date.now();
-                this.assetBusyTask.add(taskId);
-                const files = JSON.parse(JSON.stringify(this.waitingRefreshAsset));
-                this.waitingRefreshAsset.length = 0;
-                await Promise.all(files.map((file: string) => assetdb.refresh(file)));
-                this.assetBusyTask.delete(taskId);
-                this.step();
-                this.pendingAutoRefreshResolves.forEach((resolve) => resolve(true));
-                this.pendingAutoRefreshResolves.length = 0;
+                const files = this.waitingRefreshAsset.splice(0);
+                const waiters = this.pendingAutoRefreshWaiters.splice(0);
+                // A later caller may have reset the debounce timer outside the original task.
+                // The whole batch must still finish if an active task is waiting for it to drain.
+                const parent = waiters.find(waiter => waiter.context?.active)?.context;
+                const run = () => this.addTask(this._refreshLazyBatch.bind(this), [files]);
+                try {
+                    await (parent ? this.taskContext.run(parent, run) : run());
+                    for (const waiter of waiters) waiter.resolve(true);
+                } catch (error) {
+                    for (const waiter of waiters) waiter.reject(error);
+                }
             }, 100);
         });
+    }
+
+    private async _refreshLazyBatch(files: string[]) {
+        const taskId = Symbol('autoRefreshAssetLazy');
+        this.assetBusyTask.add(taskId);
+        try {
+            const results = await Promise.allSettled(files.map(async file => assetdb.refresh(file)));
+            const rejected = results.find(result => result.status === 'rejected');
+            if (rejected) throw rejected.reason;
+        } finally {
+            this.assetBusyTask.delete(taskId);
+            this._notifyIdleIfDrained();
+        }
     }
 
     /**
@@ -675,8 +666,50 @@ class AssetDBManager extends EventEmitter {
         return true;
     }
 
+    private _notifyIdleIfDrained() {
+        if (this.state === 'free' && !this.assetBusy && this.activeTaskCount === 0) {
+            for (const resolve of this.idleResolvers.splice(0)) resolve();
+        }
+    }
+
+    private _waitForActiveWork(): Promise<void> {
+        if (this.state === 'free' && !this.assetBusy && this.activeTaskCount === 0) return Promise.resolve();
+        return new Promise(resolve => this.idleResolvers.push(resolve));
+    }
+
+    /** Drain existing work and keep refreshes out until the entire import commits or rolls back. */
+    async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+        const prev = this.exclusiveTail;
+        let releaseTail!: () => void;
+        this.exclusiveTail = new Promise(resolve => { releaseTail = resolve; });
+        this.exclusiveCount++;
+        try {
+            await prev;
+            await this._waitForActiveWork();
+            return await fn();
+        } finally {
+            this.exclusiveCount--;
+            releaseTail();
+            this._notifyIdleIfDrained();
+            void this.step();
+        }
+    }
+
+    private async _runTask(func: Function, args: any[], inStep: boolean) {
+        const context = { active: true };
+        this.activeTaskCount++;
+        try {
+            return await this.taskContext.run(context, () => func(...args));
+        } finally {
+            context.active = false;
+            this.activeTaskCount--;
+            this._notifyIdleIfDrained();
+            if (!inStep) void this.step();
+        }
+    }
+
     async addTask(func: Function, args: any[]): Promise<any> {
-        if (this.isPause || this.state === 'busy') {
+        if (this.isPause || this.state === 'busy' || (this.exclusiveCount > 0 && !this.taskContext.getStore()?.active)) {
             console.log(i18n.t('assets.asset_d_b_pause_tips',
                 { operate: func.name }
             ));
@@ -689,7 +722,7 @@ class AssetDBManager extends EventEmitter {
                 });
             });
         }
-        return await func(...args);
+        return this._runTask(func, args, false);
     }
 
     private _addTaskToQueue(task: IWaitingTask) {
@@ -708,8 +741,14 @@ class AssetDBManager extends EventEmitter {
             return;
         }
 
-        // 不一样的任务添加进队列
-        if (last.func.name !== curTask.func.name || curTask.args.toString() !== last.args.toString()) {
+        // Only identical, adjacent refresh requests are idempotent. In particular,
+        // stringifying write options would collapse different payloads to [object Object].
+        const coalescible = /^bound (_refresh|_refreshAsset|_refreshAssetWithHooks|autoRefreshAssetLazy)$/.test(task.func.name)
+            && last.func.name === task.func.name && last.args.length === task.args.length
+            && task.args.every((arg, i) => (arg === null || !['object', 'function', 'symbol'].includes(typeof arg))
+                && Object.is(arg, last.args[i]))
+            && task.args.join('\0') === last.args.join('\0');
+        if (!coalescible) {
             this.waitingTaskQueue.push(curTask);
             this.step();
             return;
@@ -735,33 +774,17 @@ class AssetDBManager extends EventEmitter {
             this.waitPauseHandle(true);
             this.waitPauseHandle = undefined;
         }
-        // db 暂停时，不处理等待任务
-        if (this.isPause || !this.waitingTaskQueue.length || this.state === 'busy') {
-            return;
-        }
-        // 深拷贝以避免在处理的过程中持续收到任务
-        let waitingTaskQueue = Array.from(this.waitingTaskQueue);
-        const lastWaitingQueue: IWaitingTaskInfo[] = [];
-        // 当同时有资源操作与整体的检查刷新任务时，优先执行资源操作任务
-        waitingTaskQueue = waitingTaskQueue.filter((task) => {
-            if (!this.assetBusy || (this.assetBusy && task.func.name !== '_refresh')) {
-                return true;
-            }
-            lastWaitingQueue.push(task);
-            return false;
-        });
-        this.waitingTaskQueue = lastWaitingQueue;
-        for (let index = 0; index < waitingTaskQueue.length; index++) {
-            const task = waitingTaskQueue[index];
+        // Recheck after every await. An exclusive install can start between queued operations.
+        while (!this.isPause && this.waitingTaskQueue.length && this.state !== 'busy' && !this.exclusiveCount) {
+            const index = this.assetBusy || this.activeTaskCount
+                ? this.waitingTaskQueue.findIndex(task => !/^(bound )?_refresh$/.test(task.func.name))
+                : 0;
+            if (index < 0) return;
+            const [task] = this.waitingTaskQueue.splice(index, 1);
             try {
-                if (task.func.name === '_refresh' && this.assetBusy) {
-                    // 没有执行的任务塞回队列
-                    this.waitingTaskQueue.push(task);
-                    continue;
-                }
-                const res = await task.func(...task.args);
+                const res = await this._runTask(task.func, task.args, true);
                 if (!task.resolves) {
-                    return;
+                    continue;
                 }
                 task.resolves.forEach((resolve) => resolve(res));
             } catch (error) {
@@ -771,8 +794,6 @@ class AssetDBManager extends EventEmitter {
                 }
             }
         }
-
-        // 当前 step 的处理任务完成即可结束，剩余任务会在下一次 step 中处理
     }
 
     /**
@@ -910,7 +931,7 @@ async function afterPreImport(db: assetdb.AssetDB) {
     db.taskManager.stop();
 }
 
-async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
+async function finalizeStartup() {
     await assetHandlerManager.compileEffect(true);
     // 启动数据库后，打开 effect 导入后的自动重新生成 effect.bin 开关
     await assetHandlerManager.startAutoGenEffectBin();
@@ -945,4 +966,98 @@ async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
             }
         }
     }
+
+    await reconcileStaleTsceneAssets();
+}
+
+let inflightReconcile: Promise<void> | undefined;
+let reconcileDirty = false;
+
+export function reconcileStaleTsceneAssets(): Promise<void> {
+    if (inflightReconcile) {
+        reconcileDirty = true;
+        return inflightReconcile;
+    }
+    let pending: Promise<void> | undefined;
+    pending = (async () => {
+        try {
+            await Promise.resolve();
+            do {
+                reconcileDirty = false;
+                const assetsDb = assetDBManager.assetDBMap.assets;
+                if (!assetsDb || !assetsDb.path2asset) {
+                    return;
+                }
+                invalidateLiveMetadata();
+                invalidateMetaAliasCache();
+                const tsceneAssets: any[] = [];
+                for (const asset of assetsDb.path2asset.values()) {
+                    if (asset && asset.source && isTsceneSource(asset.source)) {
+                        tsceneAssets.push(asset);
+                    }
+                }
+                if (tsceneAssets.length === 0) {
+                    continue;
+                }
+                let metadata;
+                try {
+                    metadata = getLiveMetadata();
+                } catch (error) {
+                    console.warn('[tscene] Skipping stale asset reconciliation:', error);
+                    continue;
+                }
+                const stalenessCache = createTsceneStalenessCache();
+                const staleAssets = new Map<string, { uuid: string; url: string; isPrefab: boolean; depends: string[] }>();
+                for (const asset of tsceneAssets) {
+                    if (isTsceneAssetStale(asset, metadata, stalenessCache)) {
+                        const rawDepends = typeof asset.getData === 'function' ? asset.getData('depends') : undefined;
+                        staleAssets.set(asset.uuid, {
+                            uuid: asset.uuid,
+                            url: asset.url || asset.uuid,
+                            isPrefab: asset.source.toLowerCase().endsWith('.tprefab'),
+                            depends: Array.isArray(rawDepends) ? rawDepends.filter((d: unknown): d is string => typeof d === 'string') : [],
+                        });
+                    }
+                }
+                // Reimport `.tprefab` assets in dependency-first topological order before `.tscene` assets.
+                const orderedUuids: string[] = [];
+                const visited = new Set<string>();
+                const visiting = new Set<string>();
+                const visitPrefab = (uuid: string) => {
+                    if (visited.has(uuid) || visiting.has(uuid)) return;
+                    const entry = staleAssets.get(uuid);
+                    if (!entry || !entry.isPrefab) return;
+                    visiting.add(uuid);
+                    for (const depUuid of entry.depends) {
+                        if (staleAssets.has(depUuid) && staleAssets.get(depUuid)!.isPrefab) {
+                            visitPrefab(depUuid);
+                        }
+                    }
+                    visiting.delete(uuid);
+                    visited.add(uuid);
+                    orderedUuids.push(uuid);
+                };
+                const sortedEntries = [...staleAssets.values()].sort((a, b) => (a.url < b.url ? -1 : a.url > b.url ? 1 : 0));
+                for (const entry of sortedEntries) {
+                    if (entry.isPrefab) visitPrefab(entry.uuid);
+                }
+                for (const entry of sortedEntries) {
+                    if (!entry.isPrefab) orderedUuids.push(entry.uuid);
+                }
+                for (const uuid of orderedUuids) {
+                    try {
+                        await assetsDb.reimport(uuid);
+                    } catch (error) {
+                        console.warn(`[tscene] Failed to reconcile stale asset ${uuid}:`, error);
+                    }
+                }
+            } while (reconcileDirty);
+        } finally {
+            if (inflightReconcile === pending) {
+                inflightReconcile = undefined;
+            }
+        }
+    })();
+    inflightReconcile = pending;
+    return pending;
 }

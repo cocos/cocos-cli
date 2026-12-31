@@ -7,7 +7,7 @@ const { emitHook, nodeToolCommand } = require('../hooks/hook-io.cjs');
 const { playtestProject } = require('../scripts/agent-release.cjs');
 const { ROLE_RECEIPTS, commandTurn, requiresPlaytest, submissionBaseline, verdict } = require('../hooks/pink-command-preview.cjs');
 const { play, matchesCompilerCache } = require('../hooks/pink-project-preview.cjs');
-const { plan, assertUnlinked, fileInfo, openState, sha, sourceFingerprint } = require('./web-source.cjs');
+const { plan, assertUnlinked, fileInfo, openState, playtestGuide, sha, sourceFingerprint } = require('./web-source.cjs');
 const { inputFingerprint } = require('../scripts/playtest-inputs.cjs');
 const { playtestBinding, splitEngineSelection, statIfPresent } = require('../scripts/engine-selection.cjs');
 const { fileHash } = require('../scripts/project-files.cjs');
@@ -47,7 +47,7 @@ function bind(db, root, id, steps) {
     db.exec('BEGIN IMMEDIATE');
     const prior = db.prepare('SELECT session,prompt FROM web_turns WHERE id=?').get(id);
     if (!prior) throw new Error('该请求已结束或编号错误。请使用本会话最近的开工回执。');
-    const { digest, data } = plan(root);
+    const { digest, data } = plan(root, { bindingOnly: true });
     const requirements = new Set([
         ...data.steps.flatMap(step => [step.requirement, ...(step.alsoCovers ?? [])]),
         ...(data.profilerHud?.targets ?? []).map(target => target.name),
@@ -69,7 +69,7 @@ function bindHint(root, request) {
     return '有可玩内容后，由你按原需求生成或复用 settings/game-agent-playtest.json。' +
         `自行运行 cocos tools playtest bind ${request} "本轮原文中的步骤"（可列多项），再实际试玩。` +
         `若当前终端找不到 cocos，从游戏根使用安装时登记的 Node 入口：\n${fallback}\n` +
-        '方案格式见 .cocos-agent/web-playtest.md。';
+        '方案' + playtestGuide(root).note;
 }
 
 function transcriptTime(value) {
@@ -152,7 +152,7 @@ function replaceTurn(db, session, request, prompt, baseline, checkUnedited) {
 function carryOver(root, active, old) {
     if (!old?.selected || old.goal !== active.goal || old.plan !== active.plan_sha256) return {};
     let digest;
-    try { ({ digest } = plan(root)); }
+    try { ({ digest } = plan(root, { bindingOnly: true })); }
     catch { return { diagnostic: '无法读取或解析 settings/game-agent-playtest.json，请恢复锁定的方案。' }; }
     if (digest !== old.plan) return { diagnostic: 'settings/game-agent-playtest.json 已变化，请核对锁定的方案。' };
     return { selected: old.selected };
@@ -223,7 +223,7 @@ function event(db, root, document, { compact = false } = {}) {
     const unchanged = !row.plan && row.baseline === fingerprint();
     if (!row.check_unedited && !row.plan && unchanged) return {};
     let digest;
-    try { ({ digest } = plan(root)); } catch { /* A missing or invalid plan is unverified. */ }
+    try { ({ digest } = plan(root, { bindingOnly: true })); } catch { /* A missing or invalid plan is unverified. */ }
     if (!row.plan || row.plan !== digest) {
         const prompted = db.prepare('UPDATE web_turns SET prompted=1 WHERE id=? AND prompted=0').run(request).changes;
         if (!prompted) return stopped('本轮仍缺实际试玩证据。交付状态待验。');

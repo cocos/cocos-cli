@@ -12,6 +12,7 @@ const { DatabaseSync } = require('node:sqlite');
 const tools = '../static/game-tools/cocos-game-development';
 const { assetGuidance } = require(`${tools}/hooks/claude-asset-review.cjs`);
 const { handle: progress } = require(`${tools}/hooks/pink-progress-guard.cjs`);
+const { failureObservation } = require(`${tools}/hooks/project-role.cjs`);
 const { commandTurn, requiresPlaytest } = require(`${tools}/hooks/pink-command-preview.cjs`);
 const { handle: delivery } = require(`${tools}/hooks/pink-delivery-stop.cjs`);
 const { feedback, observedPass } = require(`${tools}/hooks/pink-preview-feedback.cjs`);
@@ -128,6 +129,55 @@ test('Claude asset review deduplicates scoped hints and ignores files outside th
         tool_response: { bashEditDiff: { changedFiles: [join(root, 'assets/A.scene'), join(root, 'assets/B.scene'), join(root, 'Fake.meta')] } } };
     assert.match(assetGuidance(input, root), /^重新打开场景[^。]+。$/);
     assert.equal(assetGuidance({ ...input, tool_name: 'Write', tool_input: { file_path: join(root, 'outside.prefab') } }, root), '');
+    for (const ext of ['.tscene', '.tprefab']) {
+        const edit = { ...input, tool_name: 'Edit', tool_input: { file_path: join(root, 'assets/Stage' + ext) } };
+        const hint = assetGuidance(edit, root);
+        assert.equal(hint, '本工程使用 JSON 格式，请改写对应的 .scene/.prefab，不要新增文本场景或预制体。');
+        assert.doesNotMatch(hint, /tscene-validate|重新打开|重新加载/);
+    }
+});
+
+test('Claude review redirects JSON edits and provides an offline validator in text games', t => {
+    const root = fixture(t);
+    fs.mkdirSync(join(root, 'settings'));
+    fs.writeFileSync(join(root, 'settings/cocos.config.json'), '{"sceneFormat":"text"}');
+    const hint = ext => assetGuidance({ hook_event_name: 'PostToolUse', tool_name: 'Edit',
+        tool_input: { file_path: join(root, 'assets/Main' + ext) } }, root);
+    for (const ext of ['.scene', '.prefab']) {
+        assert.equal(hint(ext), '本工程使用文本格式，请改写对应的 .tscene/.tprefab，不要新增 JSON 场景或预制体。');
+    }
+    for (const ext of ['.tscene', '.tprefab']) {
+        assert.match(hint(ext), /tscene-validate.*cocos validate --project \. --fix --json <file>/);
+    }
+});
+
+test('repeat read guard tracks text scenes and prefabs independently', t => {
+    const root = fixture(t);
+    const event = { cwd: root, session_id: 'text-reads' };
+    progress({ ...event, hook_event_name: 'UserPromptSubmit' }, root);
+    for (const ext of ['.tscene', '.tprefab']) {
+        const filePath = join(root, 'assets/Stage' + ext);
+        fs.writeFileSync(filePath, 'Stage: {}\n');
+        for (let i = 1; i <= 3; i++) {
+            const read = { ...event, tool_name: 'read_file', tool_use_id: ext + i, tool_input: { filePath } };
+            const pre = progress({ ...read, hook_event_name: 'PreToolUse' }, root);
+            assert.equal(pre.hookSpecificOutput?.permissionDecision, i === 3 ? 'deny' : undefined);
+            if (i < 3) progress({ ...read, hook_event_name: 'PostToolUse', tool_response: '' }, root);
+        }
+    }
+});
+
+test('role guidance normalizes scene and prefab locations without merging distinct files', () => {
+    const signature = diagnostic => failureObservation({
+        status: 'FAIL', reused: false, engine_topic: 'render-engine', stage: 'build', execution: 'FAILED',
+        build_exit_code: 1, source: 'a'.repeat(64), plan_sha256: 'b'.repeat(64), diagnostic,
+        sdk_initialization: { cli: { path: '/cli', version: '1' }, engine: { path: '/engine', version: '2' } },
+    })[1];
+    for (const ext of ['.scene', '.prefab', '.tscene', '.tprefab']) {
+        const first = signature('assets/A' + ext + ':5:3 missing reference');
+        assert.equal(first, signature('assets/A' + ext + '(10, 1) missing reference'));
+        assert.notEqual(first, signature('assets/B' + ext + ':5:3 missing reference'));
+    }
 });
 
 test('staged asset checks cover CLI importers and Spine atlas companions without an installed SDK', t => {
@@ -1500,4 +1550,52 @@ test('loopback preview serves the player page and rejects paths outside its buil
     assert.equal(await (await fetch(url)).text(), 'game');
     assert.equal((await fetch(`${url}/favicon.ico`)).status, 204);
     assert.equal((await fetch(`${url}/%2e%2e%2fprivate.txt`)).status, 404);
+});
+
+test('playtest failure guidance resolves variants/text references in text mode across mismatch, conflict and missing local docs', t => {
+    const { guidance } = require(join(__dirname, '../static/game-tools/cocos-game-development/hooks/pink-project-preview.cjs'));
+    const root = fixture(t);
+    fs.mkdirSync(join(root, 'settings'), { recursive: true });
+    fs.writeFileSync(join(root, 'settings/cocos.config.json'), '{"sceneFormat":"text"}');
+    const localCli = join(root, 'docs/game-agent/cocos-game-development/references/cli.md');
+    fs.mkdirSync(join(root, 'docs/game-agent/cocos-game-development/references'), { recursive: true });
+    fs.writeFileSync(localCli, '# JSON cli\n\n## 把游戏脚本绑定到真实场景对象\nUse scene-query-node\n');
+    fs.mkdirSync(join(root, '.cocos-agent'), { recursive: true });
+    // (a) Un-upgraded JSON receipt in text project -> must resolve distribution variants/text/references/cli.md.
+    fs.writeFileSync(join(root, '.cocos-agent/agent-release.json'), JSON.stringify({
+        format: 1, version: '0.2.0', digest: 'a'.repeat(64), pinkDocs: true, web: true, sceneFormat: 'json',
+    }));
+    const mismatch = guidance(root, 'missing script on Canvas');
+    assert.match(mismatch.knowledge, /variants[\\/]text[\\/]references[\\/]cli\.md/);
+    // (b) Upgraded text receipt with cli.md in formatConflicts -> must still skip stale local JSON cli.md.
+    fs.writeFileSync(join(root, '.cocos-agent/agent-release.json'), JSON.stringify({
+        format: 1, version: '0.2.0', digest: 'a'.repeat(64), pinkDocs: true, web: true, sceneFormat: 'text',
+        formatConflicts: [{ file: 'docs/game-agent/cocos-game-development/references/cli.md', hash: 'b'.repeat(64), format: 'json' }],
+    }));
+    const conflict = guidance(root, 'missing script on Canvas');
+    assert.match(conflict.knowledge, /variants[\\/]text[\\/]references[\\/]cli\.md/);
+    // (c) Deleted local cli.md -> must fall back to variants/text/references/cli.md.
+    fs.unlinkSync(localCli);
+    fs.writeFileSync(join(root, '.cocos-agent/agent-release.json'), JSON.stringify({
+        format: 1, version: '0.2.0', digest: 'a'.repeat(64), pinkDocs: true, web: true, sceneFormat: 'text',
+    }));
+    const missing = guidance(root, 'missing script on Canvas');
+    assert.match(missing.knowledge, /variants[\\/]text[\\/]references[\\/]cli\.md/);
+});
+
+test('leftover managed bench-preview does not hijack custom --use-project-preview and text mode rejects .scene-only launcher', t => {
+    const { assertManagedProtocol, projectClient, MANAGED_CLIENT } = require(join(__dirname, '../static/game-tools/cocos-game-development/hooks/pink-project-preview.cjs'));
+    const root = fixture(t);
+    const managed = join(root, MANAGED_CLIENT);
+    fs.mkdirSync(join(root, 'tools/cocos-game-development/web-playtest'), { recursive: true });
+    fs.writeFileSync(managed, '// cocos-engine-host-v2\n// assets/*.scene only\n');
+    const custom = join(root, 'bench-preview.cjs');
+    fs.writeFileSync(custom, '// custom preview\n');
+    // Leftover managed file without web-install.json or web-request.cjs must not shadow custom bench-preview.cjs.
+    assert.equal(projectClient(root), custom);
+    // In JSON mode, cocos-engine-host-v2 passes assertManagedProtocol; in text mode without .tscene it must throw.
+    assert.doesNotThrow(() => assertManagedProtocol(root, managed));
+    fs.mkdirSync(join(root, 'settings'), { recursive: true });
+    fs.writeFileSync(join(root, 'settings/cocos.config.json'), '{"sceneFormat":"text"}');
+    assert.throws(() => assertManagedProtocol(root, managed), /不支持 text 场景格式.*缺少安装清单/);
 });

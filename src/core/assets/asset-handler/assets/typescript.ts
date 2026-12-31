@@ -10,6 +10,7 @@ import { AssetHandler, ICreateMenuInfo } from '../../@types/protected';
 import { userTemplateMenu } from '../../create-menu';
 import assetConfig from '../../asset-config';
 import i18n from '../../../base/i18n';
+import { writePath } from '../../manager/filesystem';
 import { url2path } from '../../utils';
 import { Engine } from '../../../engine';
 // import { getCompilerOptions } from './utils/ts-utils';
@@ -77,7 +78,8 @@ export const TypeScriptHandler: AssetHandler = {
         async create(options) {
             const path = url2path(options.template || 'db://internal/default_file_content/typescript/default');
             if (options.content && typeof options.content !== 'string') {
-                outputFileSync(options.target, options.content, 'utf-8');
+                await writePath(options.target, Buffer.isBuffer(options.content) ? options.content : JSON.stringify(options.content),
+                    { create: true, overwrite: !!options.overwrite });
                 return options.target;
             }
             let content = options.content || await readFile(path, 'utf-8');
@@ -138,7 +140,7 @@ export const TypeScriptHandler: AssetHandler = {
             Object.keys(replaceContents).forEach((key) => {
                 content = content.replace(new RegExp(`<%${key}%>`, 'g'), replaceContents[key]);
             });
-            outputFileSync(options.target, content, 'utf-8');
+            await writePath(options.target, content, { create: true, overwrite: !!options.overwrite });
             return options.target;
         },
         preventDefaultTemplateMenu: true,

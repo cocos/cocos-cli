@@ -18,6 +18,8 @@ cocos tools headless verify --scene DB_URL [--node PATH] [--component TYPE_OR_PA
   --asset DB_URL      Check an imported asset in the same backend
 
 Reads live editor state only. It never starts a backend, switches scenes or writes.
+Missing live queries return UNVERIFIED. In text projects, use tscene-validate for
+saved files and playtest for runtime behavior.
 OBSERVED or PASS exits 0, FAIL exits 1, UNVERIFIED exits 2. A read does not prove
 that a scene was saved or the game runs. Save and reopen separately for persistence.`;
 
@@ -75,8 +77,23 @@ function readProperty(target, key, isComponent) {
     return isComponent ? properties[key]?.value : properties[key];
 }
 
-async function observe({ call }, options) {
+async function observe({ call, list }, options) {
     const { mode, scene, node, component, property, expected, asset } = options;
+    // The connected backend knows its project format and whether a host editor
+    // is attached. This also covers explicit --url connections with no local project.
+    const tools = await list();
+    const required = ['scene-query-current'];
+    if (node) required.push('scene-query-node');
+    if (component && property) required.push('scene-query-component');
+    if (asset) required.push('assets-query-asset-info');
+    const missing = required.find(name => !tools.has(name));
+    if (missing) {
+        const hint = tools.has('tscene-validate')
+            ? 'Use tscene-validate for saved files and playtest for runtime behavior.'
+            : 'Inspect tools/list on the connected MCP backend.';
+        throw new CliError(`Live query ${missing} is unavailable. ${hint}`);
+    }
+
     async function read(name, args) {
         const response = await call(name, args);
         requireEvidence(response?.code === 200 && response.data && typeof response.data === 'object',

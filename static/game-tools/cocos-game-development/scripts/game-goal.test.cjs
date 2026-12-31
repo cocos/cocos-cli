@@ -61,6 +61,51 @@ test('project version ignores app releases, isolates older Creator and never gue
     assert.equal(identify(root).major, 4);
 });
 
+test('profile only interprets scene formats for 4.x projects', t => {
+    const { root, write } = fixture(t);
+    assert.equal(inspect(root).sceneFormat, 'json');
+    write('settings/cocos.config.json', { sceneFormat: 'text' });
+    assert.equal(inspect(root).sceneFormat, 'text');
+    write('settings/cocos.config.json', '{');
+    const invalid = inspect(root);
+    assert.equal(invalid.mode, 'inspect');
+    assert.match(invalid.diagnostic, /cocos.config.json/);
+    for (const version of ['2.4.15', '3.8.8', undefined]) {
+        write('package.json', { creator: { version } });
+        const profile = inspect(root);
+        assert.equal(profile.sceneFormat, undefined);
+        assert.doesNotMatch(profile.diagnostic || '', /cocos.config.json/);
+    }
+});
+
+test('Goal rechecks the project format before freezing, resuming or running a plan', t => {
+    const { root, write } = fixture(t);
+    const config = 'settings/cocos.config.json';
+    const file = 'settings/game-agent-playtest.json';
+    const text = { ...plan, scene: 'assets/Demo.tscene', extraScenes: ['assets/Next.tscene'] };
+    const play = t.mock.method(preview, 'play', () => assert.fail('invalid scene must never launch'));
+    write(config, { sceneFormat: 'text' });
+    assert.throws(() => command(root, 'set'), /sceneFormat=text/);
+    write(file, { ...text, extraScenes: ['assets/Next.scene'] });
+    assert.throws(() => command(root, 'set'), /sceneFormat=text/);
+    assert.equal(command(root, 'status').status, 'EMPTY');
+    write(file, text);
+    const { goal } = command(root, 'set');
+    assert.equal(command(root, 'pause').status, 'PAUSED');
+    write(config, { sceneFormat: 'json' });
+    assert.throws(() => command(root, 'resume'), /sceneFormat=json/);
+    assert.equal(command(root, 'status').status, 'PAUSED');
+    write(config, { project: { sceneFormat: 'text' } });
+    assert.equal(command(root, 'resume').status, 'ACTIVE');
+    write('cocos.config.json', { sceneFormat: 'json' });
+    assert.equal(command(root, 'status').status, 'UNVERIFIED');
+    assert.match(command(root, 'verify').diagnostic, /未迁移/);
+    assert.equal(play.mock.callCount(), 0);
+    write('cocos.config.json', {});
+    assert.equal(command(root, 'status').goal, goal);
+    assert.equal(command(root, 'status').status, 'ACTIVE');
+});
+
 test('goal management is opt-in, preserves frozen criteria, pauses, and rejects late results', t => {
     const { root, write } = fixture(t);
     assert.deepEqual(command(root, 'status'), { status: 'EMPTY' });
@@ -324,6 +369,25 @@ test('independent QA compares every launch against the project scene, including 
     assert.throws(() => audit(root, plan, receipt), /Demo\.scene\.meta/);
     write(plan.scene + '.meta', { uuid: other.uuid });
     assert.throws(() => audit(root, multi, receipt), /重复/);
+});
+
+test('Text scene QA checks both browser pages against the actual launch asset and current format', t => {
+    const { root, write } = fixture(t);
+    const receipt = evidence(root, write);
+    const text = { ...plan, scene: 'assets/Demo.Tscene' };
+    const actual = { ...report, scene: text.scene };
+    write('settings/cocos.config.json', { sceneFormat: 'text' });
+    write(text.scene, '---');
+    write(text.scene + '.meta', { uuid: launch.uuid });
+    write(receipt.evidence, actual);
+    audit(root, text, receipt);
+    for (const change of [{ name: 'Other' }, { uuid: '1c51db54-12f0-40cd-86a6-209ba8f0d7b4' }]) {
+        write(receipt.evidence, { ...actual, launchScenes: [launch, { ...launch, ...change }] });
+        assert.throws(() => audit(root, text, receipt), /UUID/);
+    }
+    write(receipt.evidence, actual);
+    write('settings/cocos.config.json', { sceneFormat: 'json' });
+    assert.throws(() => audit(root, text, receipt), /sceneFormat=json/);
 });
 
 test('QA reads linked scene assets like the project snapshot', { skip: process.platform === 'win32' }, t => {

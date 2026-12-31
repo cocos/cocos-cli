@@ -51,8 +51,9 @@ async function doRegisterMcp(): Promise<string> {
 
 	// 2. Create MCP middleware and register routes on the running server
 	const { McpMiddleware } = await import('../../mcp/mcp.middleware');
+	const { default: Project } = await import('../../core/project');
 	const { register, getUrl } = await import('../server/server');
-	const middleware = new McpMiddleware();
+	const middleware = new McpMiddleware(() => Project.path || undefined);
 	await register('mcp', middleware.getMiddlewareContribution());
 
 	const serverUrl = getUrl();

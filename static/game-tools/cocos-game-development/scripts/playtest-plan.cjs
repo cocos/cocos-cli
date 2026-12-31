@@ -1,6 +1,7 @@
 'use strict';
 
-const { holdTime } = require('./playtest-control.cjs');
+const path = require('node:path');
+const { holdTime } = require('./playtest-budget.cjs');
 const { validate } = require('./playtest-quality.cjs');
 const check = (v, message) => { if (!v) throw new Error(message); };
 const text = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 2048;
@@ -34,10 +35,28 @@ function actionIdentity(step) {
     return JSON.stringify([target, step.inputs.map(a => a.key ? [a.key, holdTime(a)] : a.click)]);
 }
 
+function sceneName(file) {
+    return path.basename(file, path.extname(file));
+}
+
+// The isolated browser runner has no project settings. The client and Goal
+// additionally restrict every scene to the project's selected format.
+function validateScenePaths(raw, format) {
+    const expected = format === 'text' ? '.tscene' : '.scene';
+    const assetScene = name => {
+        if (!text(name) || !name.startsWith('assets/') || name.includes('\\')
+            || name.split('/').some(part => !part || part === '..' || part === '.')) return false;
+        const extension = path.extname(name).toLowerCase();
+        return format ? extension === expected : extension === '.scene' || extension === '.tscene';
+    };
+    const mismatch = format && `sceneFormat=${format}，scene 和 extraScenes 必须使用 ${expected} 场景路径。`;
+    check(assetScene(raw?.scene), mismatch || 'scene must be an assets/*.scene or assets/*.tscene path');
+    check(raw.extraScenes === undefined || (Array.isArray(raw.extraScenes) && raw.extraScenes.length <= 128 &&
+        raw.extraScenes.every(assetScene)), mismatch || 'Invalid extraScenes');
+}
+
 function planOf(raw) {
-    const assetScene = name => text(name) && /^assets\/.+\.scene$/.test(name) && !name.includes('\\') && name.split('/').every(part => part && part !== '..' && part !== '.');
-    check(assetScene(raw.scene), 'scene must be an assets/*.scene path');
-    check(raw.extraScenes === undefined || (Array.isArray(raw.extraScenes) && raw.extraScenes.length <= 128 && raw.extraScenes.every(assetScene)), 'Invalid extraScenes');
+    validateScenePaths(raw);
     check(text(raw.intent) && Array.isArray(raw.steps) && raw.steps.length > 0 && raw.steps.length <= 32, 'Set original intent and 1–32 player steps');
     const proven = new Set();
     for (const step of raw.steps) {
@@ -91,4 +110,4 @@ function planOf(raw) {
     return {...raw, viewport: {width:size[0], height:size[1]}};
 }
 
-module.exports = { planOf };
+module.exports = { planOf, sceneName, validateScenePaths };

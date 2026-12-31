@@ -27,4 +27,7 @@ const previewBootGuards: IGetPostConfig[] = [
 export const sceneRuntimeResources = {
     get: [...previewBootGuards, ...sceneResourceRoutes, ...scriptingRoutes],
 } as IMiddlewareContribution;
-export { invalidatePreviewSettings, getCachedSceneEditorSettings, PreviewNotReadyError } from './settings';
+export {
+    invalidatePreviewSettings, getCachedSceneEditorSettings, PreviewNotReadyError, PreviewStartSceneError,
+    type PreviewStartSceneErrorCode, type PreviewSettingsOptions,
+} from './settings';

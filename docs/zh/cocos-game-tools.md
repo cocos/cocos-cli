@@ -12,7 +12,11 @@
 
 ### 何时锁定 Game Goal
 
-简单修改沿用现有试玩。需要独立复核、跨轮修复或有明确帧预算时，由需求负责人先核对 `settings/game-agent-playtest.json` 中的原始目标、操作与对照步骤。验收方锁定方案，开发方只改实现。以下命令在托管 Web 工程根运行。
+简单修改沿用现有试玩。需要独立复核、跨轮修复或有明确帧预算时，由需求负责人先核对 `settings/game-agent-playtest.json` 中的原始目标、操作与对照步骤。验收方锁定方案，开发方只改实现。
+
+Cocos 4.x 的 profile 会返回 `sceneFormat`。按[JSON 场景方案](../../static/game-agent/cocos-game-development/references/web-playtest.md)或[文本场景方案](../../static/game-agent/cocos-game-development/variants/text/references/web-playtest.md)填写 `scene` 和 `extraScenes`。回放在输入前核对每个页面的启动场景 UUID 与主场景 `.meta` 是否一致。遇到同名场景误载时，查看 `browser.json` 的 `launchScenes`。
+
+以下命令在托管 Web 工程根运行。
 
 ```sh
 cocos agent goal set
@@ -39,7 +43,9 @@ cocos agent goal status
 
 浏览器在最后一步后统计 Cocos 帧计数前进时的帧间隔，每次请求性能验收重新采样。游戏截图隐藏统计面板后，按左上角为原点的归一化矩形核对目标颜色占比。该结果不代表真机 GPU 耗时或主观美术质量。详细观测、无输入对照、截图和逐帧数据留在 evidence 对应目录。
 
-`cocos tools headless snapshot --node Canvas/Score` 复用已就绪的 MCP 工程后端。需要核对预期时运行 `cocos tools headless verify --scene db://assets/Goal.scene --node Canvas/Score --component cc.Label --property string --equals '"Cocos QA"' --asset db://assets/Goal.scene`。命令只读当前打开的场景。缺少后端返回 UNVERIFIED。持久化要另行保存、重开，运行时行为仍要试玩。
+在 JSON 场景中，`cocos tools headless snapshot --node Canvas/Score` 复用已就绪的 MCP 工程后端。需要核对预期时运行 `cocos tools headless verify --scene db://assets/Goal.scene --node Canvas/Score --component cc.Label --property string --equals '"Cocos QA"' --asset db://assets/Goal.scene`。命令只读当前打开的场景。缺少后端或所需查询时返回 UNVERIFIED。持久化要另行保存、重开。
+
+文本场景连接编辑器且提供当前场景查询时，可用 `cocos tools headless snapshot` 核对场景身份。当前 MCP 不提供文本场景的实时节点和组件查询。读取已保存的 YAML，用 `tscene-validate` 校验文件，运行时行为另行试玩。
 
 ## CLI 如何找到工具
 

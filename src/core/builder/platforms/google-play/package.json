@@ -22,6 +22,8 @@
         ]
     },
     "scripts": {
+        "build:nls": "node ../../../../../workflow/build-platform-nls.js google-play",
+        "prepack": "npm run build:nls",
         "build-view": "node scripts/build-view.js",
         "watch-view": "node scripts/build-view.js --watch"
     },

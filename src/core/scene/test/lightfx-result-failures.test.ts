@@ -36,11 +36,15 @@ jest.mock('../scene-process/service/baking/lightfx/host', () => ({ lightFXBakeHo
 } }));
 jest.mock('../scene-process/service/baking/lightfx/settings', () => ({ createDefaultLightFXSettings: () => ({}) }));
 jest.mock('../scene-process/service/utils/asset-reload', () => ({ loadPreviewAsset: jest.fn() }));
-jest.mock('../scene-process/rpc', () => ({ Rpc: { getInstance: jest.fn() } }));
+const mockRequest = jest.fn();
+jest.mock('../scene-process/rpc', () => ({ Rpc: { getInstance: () => ({ request: mockRequest }) } }));
+
+import { canvasRevision } from '../scene-process/service/core/canvas-revision';
 
 import { LightmapBakeService } from '../scene-process/service/lightmap-bake';
 import { LightProbeBakeService } from '../scene-process/service/light-probe-bake';
 import { SceneUndoManager } from '../scene-process/service/undo/scene-undo-manager';
+import { ServiceEvents } from '../scene-process/service/core/global-events';
 import { deletedLightmapAssets } from '../scene-process/service/baking/lightfx/deleted-lightmap-assets';
 
 function fixture(target: 'probe' | 'lightmap') {
@@ -73,7 +77,7 @@ function fixture(target: 'probe' | 'lightmap') {
         assets = assets.filter(uuid => !uuids.includes(uuid));
         return { deletedTextureUuids: uuids, retainedTextureUuids: [], failures: [] };
     });
-    const manager = new SceneUndoManager({ snapshotAdapter: {
+    const manager = new SceneUndoManager({ onChange: () => canvasRevision.bump(), snapshotAdapter: {
         capture: () => new Map([['scene', deletedLightmapAssets.capture(scene, capture())]]),
         equals: (a, b) => JSON.stringify(a.get('scene')) === JSON.stringify(b.get('scene')),
         apply: data => {
@@ -88,7 +92,7 @@ function fixture(target: 'probe' | 'lightmap') {
             return { success: true };
         },
     } });
-    mockUndo.beginRecording.mockImplementation(uuids => manager.beginRecording(uuids));
+    mockUndo.beginRecording.mockImplementation((uuids, options) => manager.beginRecording(uuids, options));
     mockUndo.endRecording.mockImplementation(async id => { events.push('record'); await manager.endRecording(id); });
     mockUndo.cancelRecording.mockImplementation(id => manager.cancelRecording(id));
     mockUndo.createCheckpoint.mockImplementation(() => manager.createCheckpoint());
@@ -156,6 +160,23 @@ describe.each(['probe', 'lightmap'] as const)('%s result failure consistency', t
             expect(mockSave).toHaveBeenCalledTimes(1);
         });
     }
+    it('forwards only the text-tool authorization to the session save for bake and clear', async () => {
+        const f = fixture(target);
+        const start = canvasRevision.value;
+        const textToolWrite = { token: 'active', uuid: 'scene', generation: 0, runtimeId: 'worker', editRevision: start };
+        const options = { textToolWrite, saveScene: true, giScale: 2 };
+        await f.service.bake(options);
+        const baked = canvasRevision.value;
+        await f.service.clearBake(options);
+        expect(mockRequest.mock.calls).toEqual([
+            ['textAssetHost', 'recordTextToolEdit', [textToolWrite, baked, start]],
+            ['textAssetHost', 'recordTextToolEdit', [textToolWrite, canvasRevision.value, baked]],
+        ]);
+        expect(mockSave.mock.calls).toEqual([
+            [{ textToolWrite, checkConflict: true }], [{ textToolWrite, checkConflict: true }],
+        ]);
+    });
+
     it('confirms asset retention before recording or saving', async () => {
         const f = fixture(target);
         await f.bake();
@@ -295,5 +316,17 @@ describe('Lightmap first bake history', () => {
         expect(f.read().texture).toBeNull();
         await f.manager.undo();
         expect(f.read()).toEqual(latest);
+    });
+});
+
+describe('Lightmap bindings inside a prefab instance', () => {
+    it.each([[{}, 2], [null, 0]])('announces the changed fields of a node with prefab info %j', (prefab, count) => {
+        const emit = jest.spyOn(ServiceEvents, 'emit').mockImplementation(() => undefined as any);
+        const model: any = { bakeSettings: {}, _updateLightmap: jest.fn() };
+        model.node = { _prefab: prefab, components: [{}, model] };
+        (new LightmapBakeService() as any).clearBindings([{ target: model, texture: null, uv: { x: 0, y: 0, z: 0, w: 0 } }]);
+        expect(emit.mock.calls.map(([, , options]: any[]) => options.propPath))
+            .toEqual(['texture', 'uvParam'].slice(0, count).map(field => `_components.1.bakeSettings.${field}`));
+        emit.mockRestore();
     });
 });

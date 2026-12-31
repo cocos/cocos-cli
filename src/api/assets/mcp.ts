@@ -22,7 +22,7 @@ export default class AssetsMcpContribution implements McpContribution {
             async (uri: URL, variables) => {
                 const ccType = variables.ccType as string;
                 console.error('registerAssetResources',ccType);
-                const assetInfos = assetManager.queryAssetInfos({ ccType });
+                const assetInfos = assetManager.queryAssetInfos({ ccType, compatibleFormat: true });
                 const simplified = assetInfos
                     .filter((info) => !info.url?.startsWith('db://internal'))
                     .map((info) => ({

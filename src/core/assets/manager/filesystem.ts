@@ -2,6 +2,8 @@
 
 import type { IAssetFileSystemProvider, IAssetRenameOptions, IAssetWriteFileOptions } from '@cocos/asset-db';
 import { copy as fsCopy, ensureDir, existsSync, move, outputFile, readFile as fsReadFile, remove } from 'fs-extra';
+import { constants } from 'node:fs';
+import { copyFile, cp, lstat, mkdir, readlink, symlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'path';
 import type { IMoveOptions } from '../@types/private';
 import type { DeleteAssetOptions } from '../@types/public';
@@ -9,7 +11,11 @@ import assetConfig from '../asset-config';
 import Utils from '../../base/utils';
 import { moveAssetSourceWithRecovery } from './asset-move/source';
 
-const localFileSystemProvider: IAssetFileSystemProvider = {
+interface CLIFileSystemProvider extends IAssetFileSystemProvider {
+    createDirectory?(path: string, options?: IAssetWriteFileOptions): Promise<void> | void;
+}
+
+const localFileSystemProvider: CLIFileSystemProvider = {
     async readFile(path: string, encoding?: BufferEncoding): Promise<Buffer | string> {
         if (encoding) {
             return await fsReadFile(path, encoding);
@@ -17,11 +23,20 @@ const localFileSystemProvider: IAssetFileSystemProvider = {
 
         return await fsReadFile(path);
     },
-    async writeFile(path: string, content: Buffer | string | Uint8Array, _options?: IAssetWriteFileOptions): Promise<void> {
+    async writeFile(path: string, content: Buffer | string | Uint8Array, options?: IAssetWriteFileOptions): Promise<void> {
         await ensureDir(dirname(path));
+        if (options?.overwrite === false) {
+            await writeFile(path, content, { flag: 'wx' });
+            return;
+        }
         await outputFile(path, content as any);
     },
-    async createDirectory(path: string): Promise<void> {
+    async createDirectory(path: string, options?: IAssetWriteFileOptions): Promise<void> {
+        if (options?.overwrite === false) {
+            await ensureDir(dirname(path));
+            await mkdir(path);
+            return;
+        }
         await ensureDir(path);
     },
     async delete(path: string, options: DeleteAssetOptions = {}): Promise<void> {
@@ -36,6 +51,24 @@ const localFileSystemProvider: IAssetFileSystemProvider = {
         await move(oldPath, newPath, { overwrite: !!options?.overwrite });
     },
     async copy(sourcePath: string, destinationPath: string, options?: IAssetRenameOptions): Promise<void> {
+        if (options?.overwrite === false) {
+            const source = await lstat(sourcePath);
+            await ensureDir(dirname(destinationPath));
+            if (source.isDirectory()) {
+                if (Utils.Path.contains(sourcePath, destinationPath)) throw new Error('Cannot copy a directory into itself');
+                await mkdir(destinationPath);
+                // mkdir owns the root. cp must accept that existing directory,
+                // while file creation inside the tree still uses COPYFILE_EXCL.
+                await cp(sourcePath, destinationPath, {
+                    recursive: true, force: false, mode: constants.COPYFILE_EXCL, verbatimSymlinks: true,
+                });
+            } else if (source.isSymbolicLink()) {
+                await symlink(await readlink(sourcePath), destinationPath);
+            } else {
+                await copyFile(sourcePath, destinationPath, constants.COPYFILE_EXCL);
+            }
+            return;
+        }
         if (options?.overwrite === undefined) {
             await fsCopy(sourcePath, destinationPath);
             return;
@@ -45,7 +78,7 @@ const localFileSystemProvider: IAssetFileSystemProvider = {
     },
 };
 
-let provider: IAssetFileSystemProvider = localFileSystemProvider;
+let provider: CLIFileSystemProvider = localFileSystemProvider;
 
 function assignProviderMethod<K extends keyof IAssetFileSystemProvider>(
     targetProvider: IAssetFileSystemProvider,
@@ -94,8 +127,8 @@ export async function writePath(path: string, content: Buffer | string | Uint8Ar
     await Promise.resolve(provider.writeFile!(path, content, options));
 }
 
-export async function createDirectoryPath(path: string): Promise<void> {
-    await Promise.resolve(provider.createDirectory!(path));
+export async function createDirectoryPath(path: string, options?: IAssetWriteFileOptions): Promise<void> {
+    await provider.createDirectory!(path, options);
 }
 
 export async function deletePath(path: string, options: DeleteAssetOptions = {}): Promise<void> {

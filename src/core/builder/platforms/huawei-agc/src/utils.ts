@@ -1,7 +1,7 @@
 'use strict';
 
 import { copy, ensureDir, pathExists, readJSON } from 'fs-extra';
-import { fileURLToPath } from 'node:url';
+import { resolveAndroidFilePath } from '../../native-common/file-path';
 import { join, resolve } from 'path';
 
 export const AGCONNECT_SERVICES_FILE = 'agconnect-services.json';
@@ -17,19 +17,12 @@ export interface AgconnectConfigInfo {
     packageName: string;
 }
 
-function normalizeFilePath(filePath: string): string {
-    if (filePath.startsWith('file:')) {
-        return fileURLToPath(filePath);
-    }
-    return filePath;
-}
-
 export function getAgconnectConfigPath(projectPath: string): string {
     return join(projectPath, 'settings', AGCONNECT_SERVICES_FILE);
 }
 
 export async function readAgconnectConfig(configPath: string): Promise<AgconnectConfigInfo> {
-    const path = normalizeFilePath(configPath);
+    const path = resolveAndroidFilePath(configPath);
     if (!path || !await pathExists(path)) {
         return { path: '', packageName: '' };
     }
@@ -42,7 +35,7 @@ export async function readAgconnectConfig(configPath: string): Promise<Agconnect
 }
 
 export async function importAgconnectConfig(configPath: string, projectPath: string): Promise<AgconnectConfigInfo> {
-    const source = normalizeFilePath(configPath);
+    const source = resolveAndroidFilePath(configPath, projectPath);
     const info = await readAgconnectConfig(source);
     if (!info.path) {
         throw new Error('agconnect-services.json file does not exist.');

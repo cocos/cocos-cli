@@ -30,20 +30,31 @@ function identify(project) {
 
 function inspect(project, options = {}) {
     const detected = identify(project);
-    const saved = engines.readToolProfile(project);
-    const [sdk] = engines.selectCliSdk(project, { sdk: options.sdk, fallback: options['default-sdk'], profile: saved });
     const legacy = [2, 3].includes(detected.major);
     const result = { ...detected, mode: 'inspect', knowledge: ['common'] };
     let engine = options.engine;
     // Do not infer Creator's engine from a nearby 4.x CLI or provision any SDK.
-    if (!legacy && sdk && (!detected.major || detected.major === 4)) {
+    if (detected.major === 4) {
+        result.knowledge.push('cocos-4');
         try {
-            const binding = engines.sameSdk(saved, sdk) && saved.engine;
-            const override = engines.engineOverrideFor(sdk, engine, binding);
-            const selection = engines.selectedEngine(project, sdk, engines.selectToolPaths(saved).node, override.value);
-            engine = selection.path;
-            result.selected = selection.version;
-            result.cli = sdk;
+            result.sceneFormat = engines.projectSceneFormat(project, { strict: true });
+        } catch (error) {
+            result.diagnostic = error.message.slice(0, 320);
+            return result;
+        }
+    }
+    if (!detected.major || detected.major === 4) {
+        try {
+            const saved = engines.readToolProfile(project);
+            const [sdk] = engines.selectCliSdk(project, { sdk: options.sdk, fallback: options['default-sdk'], profile: saved });
+            if (sdk) {
+                const binding = engines.sameSdk(saved, sdk) && saved.engine;
+                const override = engines.engineOverrideFor(sdk, engine, binding);
+                const selection = engines.selectedEngine(project, sdk, engines.selectToolPaths(saved).node, override.value);
+                engine = selection.path;
+                result.selected = selection.version;
+                result.cli = sdk;
+            }
         } catch (error) {
             result.diagnostic = error.message.slice(0, 320);
         }
@@ -63,7 +74,6 @@ function inspect(project, options = {}) {
         result.knowledge.push('creator-' + detected.major);
         if (!result.diagnostic) result.mode = 'creator';
     } else if (detected.major === 4) {
-        result.knowledge.push('cocos-4');
         if (result.cli && majorOf(result.selected) === 4 && !result.diagnostic) result.mode = 'cli';
     }
     if (!detected.major) result.diagnostic = '缺少工程版本，先核对项目元数据。';

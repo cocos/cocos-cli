@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const path = require('node:path');
+const { sceneName } = require('./playtest-plan.cjs');
 const { batches } = require('./playtest-budget.cjs');
 const sha = value => createHash('sha256').update(value).digest('hex');
 
@@ -44,7 +45,7 @@ function matchesLaunchScenes(plan, report, uuid) {
     if (!uuid || report.scene !== plan.scene || !Array.isArray(launches)) return false;
     let count = 0;
     for (const { pageCount } of batches(plan)) count += pageCount;
-    const name = path.basename(plan.scene, '.scene');
+    const name = sceneName(plan.scene);
     return count > 0 && launches.length === count && launches.every(scene => scene?.uuid === uuid && scene.name === name);
 }
 

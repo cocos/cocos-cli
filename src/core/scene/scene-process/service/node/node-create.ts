@@ -46,13 +46,8 @@ import { Service } from '../core/decorator';
 import { Rpc } from '../../rpc';
 
 
-/**
- * 根据资源 uuid 加载资源
- * @param uuid
- */
-export async function loadAny<TAsset extends Asset>(uuid: string): Promise<TAsset> {
+function readAsset<TAsset extends Asset>(uuid: string): Promise<TAsset> {
     return new Promise<TAsset>((resolve, reject) => {
-        assetManager.assets.remove(uuid);
         assetManager.loadAny<TAsset>(uuid, (error, asset) => {
             if (error) {
                 reject(error);
@@ -63,21 +58,27 @@ export async function loadAny<TAsset extends Asset>(uuid: string): Promise<TAsse
     });
 }
 
+// The engine reports an interrupted loopback XHR as status 0(error). Only retry
+// the read, before instantiation, so a retry cannot duplicate a scene mutation.
+const interruptedLocalDownload = /^download failed: https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/\S+, status: 0\(error\)$/;
+
+async function readNodeAsset<TAsset extends Asset>(uuid: string): Promise<TAsset> {
+    try {
+        return await readAsset<TAsset>(uuid);
+    } catch (error) {
+        if (!(error instanceof Error && interruptedLocalDownload.test(error.message))) throw error;
+        return readAsset<TAsset>(uuid);
+    }
+}
+
+export async function loadAny<TAsset extends Asset>(uuid: string): Promise<TAsset> {
+    assetManager.assets.remove(uuid);
+    return readNodeAsset<TAsset>(uuid);
+}
+
 async function loadCachedOrAny<TAsset extends Asset>(uuid: string): Promise<TAsset> {
     const cached = assetManager.assets.get(uuid) as TAsset | undefined;
-    if (cached) {
-        return cached;
-    }
-
-    return new Promise<TAsset>((resolve, reject) => {
-        assetManager.loadAny<TAsset>(uuid, (error, asset) => {
-            if (error) {
-                reject(error);
-            } else {
-                resolve(asset);
-            }
-        });
-    });
+    return cached ?? readNodeAsset<TAsset>(uuid);
 }
 
 export async function createNodeByAsset(info: {
@@ -166,6 +167,7 @@ export async function createNodeByAsset(info: {
             break;
         case 'cc.Prefab':
             {
+                await Rpc.getInstance().request('textAssetHost', 'assertAssetFormatAllowed', [uuid]);
                 asset = await loadAny<Prefab>(uuid);
                 node = instantiate(asset);
                 newCanvasRequired = newCanvasRequired || Boolean(node && getPrefabCanvasRequired(node));
@@ -335,6 +337,7 @@ export async function queryCanvasRequiredByAsset(info: {
     workMode?: string,
 }): Promise<boolean> {
     if (info.type === 'cc.Prefab') {
+        await Rpc.getInstance().request('textAssetHost', 'assertAssetFormatAllowed', [info.uuid]);
         const prefab = await loadCachedOrAny<Prefab>(info.uuid);
         const node = instantiate(prefab) as Node;
         try {

@@ -4,7 +4,11 @@
 [![Cocos Engine](https://img.shields.io/badge/Cocos-Engine-orange.svg)](https://github.com/cocos/cocos4)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-![cli logo](./static/image.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./static/logo/cocos-cli-lockup-dark.png">
+  <img src="./static/logo/cocos-cli-lockup.png" alt="COCOS CLI" width="652">
+</picture>
+
 > 🚀 A powerful command-line interface tool for Cocos Engine development
 
 ## ✨ Features

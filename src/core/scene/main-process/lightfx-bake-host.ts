@@ -168,6 +168,10 @@ export class LightFXBakeHost implements ILightFXBakeHostService {
         if (this.releasedSceneOperations.has(id)) return;
         if (this.sceneOperation?.transactionId !== id) throw new Error('Unknown LightFX scene transaction.');
         if (this.operation || this.sceneOperation.removingAssets) throw new Error('LightFX host cleanup has not finished; scene transaction remains reserved.');
+        this.finishSceneOperation(id);
+    }
+
+    private finishSceneOperation(id: string): void {
         this.sceneOperation = null;
         this.releasedSceneOperations.add(id);
         if (this.releasedSceneOperations.size > MAX_REMEMBERED_OPERATIONS) {
@@ -645,22 +649,32 @@ export class LightFXBakeHost implements ILightFXBakeHostService {
         }
     }
 
+    private releaseAbandonedSceneOperation(): void {
+        if (!this.operation && this.sceneOperation && !this.sceneOperation.removingAssets) {
+            this.finishSceneOperation(this.sceneOperation.transactionId);
+        }
+    }
+
     /** Releases an abandoned operation when its owning Scene host shuts down. */
     public async dispose(): Promise<void> {
         const operation = this.operation;
-        if (!operation) {
-            return;
+        const owner = this.sceneOperation;
+        try {
+            if (!operation) return;
+            if (operation.terminalState === 'committed') {
+                await operation.cleanupPromise;
+                return;
+            }
+            if (!operation.terminalState) {
+                this.decideTerminalState(operation, 'cancelled');
+            }
+            operation.controller.abort();
+            await operation.runner.cancel();
+            await this.cleanup(operation, true);
+        } finally {
+            // A concurrent disposal may have finished and admitted a new owner while cleanup was pending.
+            if (this.sceneOperation === owner) this.releaseAbandonedSceneOperation();
         }
-        if (operation.terminalState === 'committed') {
-            await operation.cleanupPromise;
-            return;
-        }
-        if (!operation.terminalState) {
-            this.decideTerminalState(operation, 'cancelled');
-        }
-        operation.controller.abort();
-        await operation.runner.cancel();
-        await this.cleanup(operation, true);
     }
 
     private validateBeginOptions(options: IBeginLightFXBakeOptions): void {

@@ -15,7 +15,7 @@ const { STATE_FILE, ensureStateIgnore, get, put, learningBindings } = require('.
 const {
     AREAS, PLATFORM_ARTIFACTS, PLATFORM_FINGERPRINT, area, capture, gameBoundary, git, selectLearningBindings,
 } = require('./engine-sources.cjs');
-const { TASKS, showTask } = require('./engine-tasks.cjs');
+const { taskFor, showTask } = require('./engine-tasks.cjs');
 const { inspectUpstream } = require('./engine-upstream.cjs');
 
 const LEGACY_PLATFORM_PATHS = PLATFORM_ARTIFACTS.map(name => `engine/${name}/`);
@@ -460,7 +460,7 @@ function parse(argv) {
     if (args.limit < 1 || args.limit > 200 || args.offset < 0) throw new Error('limit 须为 1–200；offset 须为非负数');
     if (args.area !== undefined && !AREAS.includes(args.area)) throw new Error('无效的 --area');
     if (args.source !== undefined && !['engine', 'cli'].includes(args.source)) throw new Error('无效的 --source');
-    if (args.task !== undefined && !Object.hasOwn(TASKS, args.task)) throw new Error('未知任务');
+    if (args.task !== undefined) taskFor(args.project, args.task);
     return args;
 }
 

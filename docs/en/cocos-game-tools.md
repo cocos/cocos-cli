@@ -14,7 +14,9 @@ Choose only the host you use. Add `--with-browser` to prepare missing browser to
 
 ## Freeze the acceptance criteria
 
-For a small change, keep using `cocos tools playtest`. For an agreed milestone, the reviewer writes and checks the intent, inputs, expected state and no-input controls in `settings/game-agent-playtest.json`. See [the plan reference](../../static/game-agent/cocos-game-development/references/web-playtest.md). The implementer fixes the game without changing these expectations.
+For a small change, keep using `cocos tools playtest`. For an agreed milestone, the reviewer writes and checks the intent, inputs, expected state and no-input controls in `settings/game-agent-playtest.json`. The implementer fixes the game without changing these expectations.
+
+On Cocos 4.x, the profile reports `sceneFormat`. Use the matching paths for both `scene` and `extraScenes` in the [JSON scene plan](../../static/game-agent/cocos-game-development/references/web-playtest.md) or [text scene plan](../../static/game-agent/cocos-game-development/variants/text/references/web-playtest.md). Before input, replay checks each page's launch UUID against the starting scene's `.meta`. See `launchScenes` in `browser.json` if a different scene with the same name loads.
 
 ```sh
 cocos agent goal set
@@ -48,4 +50,6 @@ cocos tools headless snapshot --node Canvas/Score
 cocos tools headless verify --scene db://assets/Goal.scene --node Canvas/Score --component cc.Label --property string --equals '"Cocos QA"' --asset db://assets/Goal.scene
 ```
 
-These read-only commands reuse one existing project MCP backend. A missing backend yields UNVERIFIED. Check persistence by saving and reopening through the editor API. Check player behavior separately in the Web replay.
+These JSON scene examples use one read-only session on an existing MCP backend. A missing backend or required query yields UNVERIFIED. Check persistence by saving and reopening through the editor API.
+
+For text scenes, an attached editor can expose the current scene identity through `cocos tools headless snapshot`. Live node and component queries are unavailable. Read the saved YAML and use `tscene-validate` to check the file. Verify player behavior separately in the Web replay.
