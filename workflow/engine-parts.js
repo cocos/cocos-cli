@@ -142,7 +142,7 @@ function engineStoreRoot(env = process.env) {
     if (env.COCOS_ENGINE_STORE) return path.resolve(env.COCOS_ENGINE_STORE);
     switch (os.platform()) {
         case 'darwin':
-            return path.join(os.homedir(), 'Library', 'Application Support', 'engines');
+            return path.join(os.homedir(), 'Library', 'Application Support', 'cocos-default', 'engines');
         case 'win32': {
             const roaming = env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
             return path.resolve(roaming, 'cocos-default', 'engines');

@@ -4,6 +4,7 @@ export type EngineBinding =
     | { type: 'custom'; version: string; dirName: string };
 export interface SelectionOptions {
     projectRoot?: string;
+    /** Use this directory for this call, independent of the project's pinned version. */
     explicitPath?: string;
     /** Defaults to the SDK containing this module. */
     cliRoot?: string;
@@ -29,7 +30,6 @@ export interface GlobalSettings {
 }
 export interface ProjectSettings {
     selection?: EngineBinding;
-    fallbackCli?: { version: string };
 }
 export interface CustomEngineOptions {
     cliRoot?: string;
@@ -70,7 +70,6 @@ export function globalEngineConfigPath(): string;
 export function readProjectEngineConfig(projectRoot: string): ProjectSettings;
 export function writeProjectEngineConfig(projectRoot: string, changes: {
     selection?: EngineBinding | null;
-    fallbackCli?: { version: string } | null;
 }): void;
 export function readGlobalEngineConfig(): GlobalSettings;
 export function writeGlobalEngineConfig(changes: {

@@ -308,33 +308,19 @@ function engineOverrideFor(sdk, explicit, saved) {
     return { source: 'project' };
 }
 
-// A pre-package.json SDK can only honor a project pin via a verified explicit directory.
+// A one-off override must not inherit the project's version, even on older SDKs.
 function legacyEngineConfig(project, explicit) {
-    const pin = projectEngineConfig(project);
-    if (pin === undefined) {
-        const legacy = projectConfigSection(project, 'engineSdk').value;
-        if (explicit || legacy?.path !== undefined || legacy?.version !== undefined) return legacy;
-        const file = globalEngineConfigPath();
-        if (configuredEngine(file) !== undefined) {
-            throw new Error(`当前 CLI 不支持全局 engineSdk.selection（${file}），请升级 CLI 或用 --engine-path 指定引擎。`);
-        }
-        return legacy;
+    if (explicit) return {};
+    if (projectEngineConfig(project) !== undefined) {
+        throw new Error('当前 CLI 不支持 package.json 的 engineSdk.selection，请升级 CLI 或用 --engine-path 指定引擎。');
     }
-    if (!explicit) throw new Error('当前 CLI 不支持 package.json 的 engineSdk.selection，请升级 CLI 或用 --engine-path 指定匹配版本的引擎。');
-    // Old SDKs cannot validate a package binding. Check its shape before
-    // translating it to the version-only request those SDKs understand.
-    if (pin?.type !== 'official' && pin?.type !== 'custom') throw new Error('engineSdk.selection.type must be official or custom');
-    if ('path' in pin) throw new Error('engineSdk.selection.path is not supported');
-    if (pin.type === 'official' && 'dirName' in pin) throw new Error('engineSdk.selection.dirName is only valid for custom engines');
-    if (pin.type === 'custom' && (typeof pin.dirName !== 'string' || !pin.dirName.trim()
-        || pin.dirName === '.' || pin.dirName === '..' || /[\\/:\0]/.test(pin.dirName))) {
-        throw new Error('engineSdk.selection.dirName must be a single directory name');
+    const legacy = projectConfigSection(project, 'engineSdk').value;
+    if (legacy?.path !== undefined || legacy?.version !== undefined) return legacy;
+    const file = globalEngineConfigPath();
+    if (configuredEngine(file) !== undefined) {
+        throw new Error('当前 CLI 不支持全局 engineSdk.selection（' + file + '），请升级 CLI 或用 --engine-path 指定引擎。');
     }
-    const { version } = readJson(path.join(explicit, 'package.json'));
-    if (typeof pin.version !== 'string' || !pin.version || pin.version !== version) {
-        throw new Error(`engineSdk.selection.version requires ${pin?.version}; actual ${version}`);
-    }
-    return { version };
+    return legacy;
 }
 
 function selectedEngine(project, sdk, node, explicit, { prepare = false } = {}) {

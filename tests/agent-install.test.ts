@@ -740,17 +740,22 @@ describe('cocos agent install', () => {
         expectSamePath(capabilities(), pinned);
     }, 30_000);
 
-    it('checks the project version before using --engine-path in inspection tools', () => {
+    it('uses a different --engine-path version in inspection tools without changing the project pin', () => {
         const { invoke } = unpackedCli();
-        const temporary = join(dir, 'wrong version');
+        const temporary = join(dir, 'temporary version');
         writeEngine(temporary);
         bindEngine(join(dir, 'pinned'), '4.0.0-beta.4');
         const inspect = (...args: string[]) => invoke('--engine-path', temporary, 'tools', ...args, '--project', game);
-        const results = [inspect('engine-update', 'sources'), inspect('capabilities', '--json', '--kind', 'feature')];
-        for (const result of results) {
-            expect(result.status).not.toBe(0);
-            expect(result.stderr).toContain('engineSdk.selection.version requires 4.0.0-beta.4');
+        const pkg = join(game, 'package.json');
+        const before = readFileSync(pkg, 'utf8');
+        const sources = inspect('engine-update', 'sources');
+        const capabilities = inspect('capabilities', '--json', '--kind', 'feature');
+        for (const result of [sources, capabilities]) {
+            if (result.status !== 0) throw new Error(result.stderr + result.stdout);
         }
+        expectSamePath(JSON.parse(sources.stdout).observed.sources.engine.root, temporary);
+        expectSamePath(JSON.parse(capabilities.stdout).roots.engine, temporary);
+        expect(readFileSync(pkg, 'utf8')).toBe(before);
     }, 30_000);
 
     it('honors engineSdk.selection.version over stale generated declarations during install, inspection and playtest', () => {

@@ -14454,7 +14454,7 @@ export declare type ProjectFormatSource = 'settings/cocos.config.json' | 'settin
 export declare interface ProjectInfo {
     engineSdk?: {
         selection?: EngineSdkConfiguration;
-        fallbackCli?: { version: string };
+        [key: string]: unknown;
     };
     name: string;
     type: ProjectType;
@@ -15129,7 +15129,7 @@ export declare interface ProjectCreatorInfo {
 export declare interface ProjectInfo {
     engineSdk?: {
         selection?: EngineSdkConfiguration;
-        fallbackCli?: { version: string };
+        [key: string]: unknown;
     };
     name: string;
     type: ProjectType;

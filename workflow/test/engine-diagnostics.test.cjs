@@ -44,7 +44,7 @@ test('diagnostics report exact identity and are read-only', t => {
     assert.deepEqual(fs.readFileSync(file), before);
     assert.equal(fs.existsSync(path.join(project, 'temp')), false);
 });
-test('diagnostics use the project path and check the version on explicit overrides', t => {
+test('diagnostics report the actual override version and enforce the project version without an override', t => {
     const { root, engine, project } = fixture(t);
     assert.equal(diagnose(root).engine.path, engine);
     write(root, 'config.json', { engineSdk: { customEngines: [engine] } });
@@ -58,11 +58,13 @@ test('diagnostics use the project path and check the version on explicit overrid
     assert.equal(selected.engine.path, engine);
     assert.equal(selected.engine.revision, 'custom-42');
     write(project, 'package.json', { engineSdk: { selection: { type: 'custom', dirName: path.basename(engine), version: '4.0.1' } } });
-    for (const explicitPath of [undefined, engine]) {
-        const result = diagnose(root, { projectRoot: project, explicitPath });
-        assert.equal(result.ok, false);
-        assert.match(result.errors[0], /engineSdk.selection.version requires 4.0.1; actual 4.0.0/);
-    }
+    const result = diagnose(root, { projectRoot: project });
+    assert.equal(result.ok, false);
+    assert.match(result.errors[0], /engineSdk.selection.version requires 4.0.1; actual 4.0.0/);
+    const override = diagnose(root, { projectRoot: project, explicitPath: engine });
+    assert.equal(override.ok, true);
+    assert.equal(override.engine.source, 'explicit');
+    assert.equal(override.engine.version, '4.0.0');
 });
 test('doctor reports unmigrated engine settings without modifying them', t => {
     const { root, project } = fixture(t);

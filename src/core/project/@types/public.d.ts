@@ -44,7 +44,7 @@ export type EngineSdkConfiguration =
 export interface ProjectInfo {
     engineSdk?: {
         selection?: EngineSdkConfiguration;
-        fallbackCli?: { version: string };
+        [key: string]: unknown;
     };
 
     /**

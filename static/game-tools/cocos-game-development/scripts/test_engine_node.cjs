@@ -73,21 +73,16 @@ test('older SDKs cannot silently ignore the engine pinned in package.json', t =>
     put(project, 'package.json', JSON.stringify({ engineSdk: { selection: { type: 'custom', version: '4.0.0', dirName: path.basename(engine) } } }));
     const select = explicit => selectedEngine(project, cli, process.execPath, explicit, { prepare: true });
     assert.throws(() => select(), /package.json.*engineSdk.selection/);
-    assert.throws(() => select(bundled), /4.0.0.*4.0.3/);
+    assert.equal(select(bundled).path, bundled);
     put(cli, 'workflow/engine-path.js', 'exports.resolveEngineSelection = (_, request) => ({ path: request.explicitPath || request.projectConfig.path });');
     put(cli, 'dist/core/engine/parts/index.js', 'exports.prepareEngine = request => { if (!request.explicitPath) throw Error("unexpected install"); };');
     assert.throws(() => select(), /package.json.*engineSdk.selection/);
-    assert.throws(() => select(bundled), /4.0.0.*4.0.3/);
+    assert.equal(select(bundled).path, bundled);
     assert.equal(select(engine).path, engine);
-    for (const [pin, field] of [
-        [{ version: '4.0.0' }, /engineSdk.selection.type/],
-        [{ type: 'custom', version: '4.0.0' }, /engineSdk.selection.dirName/],
-        [{ type: 'custom', version: '4.0.0', path: '../team' }, /engineSdk.selection.path/],
-        [{ type: 'official', version: '4.0.0', path: engine }, /engineSdk.selection.path/],
-    ]) {
-        put(project, 'package.json', JSON.stringify({ engineSdk: { selection: pin } }));
-        assert.throws(() => select(engine), field);
-    }
+    // A project binding that the older SDK cannot parse must not constrain a one-off override.
+    put(project, 'package.json', JSON.stringify({ engineSdk: { selection: { version: '4.0.0' } } }));
+    assert.equal(select(engine).path, engine);
+    assert.throws(() => select(), /package.json.*engineSdk.selection/);
     put(project, 'package.json', '{}');
     put(project, 'settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engine } }));
     assert.equal(selectedEngine(project, cli, process.execPath).path, engine);

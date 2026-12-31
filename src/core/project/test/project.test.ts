@@ -5,7 +5,6 @@ import { existsSync, readJSON } from 'fs-extra';
 import { join } from 'path';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { writeProjectEngineConfig } from '../../../../workflow/engine-selection';
 import { v4 } from 'node-uuid';
 
 // Mock dependencies
@@ -206,7 +205,7 @@ describe('Project', () => {
             const snapshot = structuredClone(project.getInfo());
             const selection = { type: 'custom', version: '4.0.1', dirName: 'team' } as const;
             const fallbackCli = { version: '0.2.0' };
-            writeProjectEngineConfig(root, { selection, fallbackCli });
+            writeFileSync(file, JSON.stringify({ ...mockProjectInfo, engineSdk: { selection, fallbackCli } }));
 
             expect(await project.updateInfo({ ...snapshot, name: 'renamed' })).toBe(true);
             expect(project.getInfo()).toEqual({ ...mockProjectInfo, name: 'renamed', engineSdk: { selection, fallbackCli } });
@@ -214,7 +213,7 @@ describe('Project', () => {
 
             // Changing the engine explicitly must still preserve a newer CLI fallback.
             const nextCli = { version: '0.2.1' };
-            writeProjectEngineConfig(root, { fallbackCli: nextCli });
+            writeFileSync(file, JSON.stringify({ ...project.getInfo(), engineSdk: { selection, fallbackCli: nextCli } }));
             expect(await project.updateInfo({
                 ...project.getInfo(), engineSdk: { selection: initial, fallbackCli },
             })).toBe(true);

@@ -19,14 +19,14 @@
 
 CLI 和 PinK 共用 `cocos-cli/engine-selection`。按以下顺序选择，命中后如有错误会报告具体原因，不会自动换用低优先级引擎。
 
-1. 本次调用的 `explicitPath`（CLI 命令行 `--engine-path` 或启动参数 `enginePath`）。相对路径从当前工作目录解析，版本仍须符合项目要求。
+1. 本次调用的 `explicitPath`（CLI 命令行 `--engine-path` 或启动参数 `enginePath`）。相对路径从当前工作目录解析。显式路径只对本次调用生效，可以使用与项目指定版本不同的引擎。CLI 仍检查实际引擎的完整性和兼容性，不改写项目绑定。
 2. 项目根目录 `package.json` 中的 `engineSdk.selection`。
 3. 本机 `~/.cocos/engines/config.json` 中的 `engineSdk.selection`。
 4. CLI 根目录 `config.local.json` 的 `enginePath`，然后是内置 `packages/engine`，最后是已下载且兼容的最新完整基础分包。首次安装时 CLI 使用下载源的默认版本。
 
 ### 项目配置
 
-`package.json` 的 `engineSdk.selection` 指定项目引擎。省略 `selection` 即可跟随全局默认。`engineSdk.fallbackCli.version` 仅记录 PinK 最近成功使用的备用 CLI，不参与引擎选择。
+`package.json` 的 `engineSdk.selection` 指定项目引擎。省略 `selection` 即可跟随全局默认。`engineSdk.fallbackCli` 由 PinK 定义和维护。共享选版模块只读写 `selection`，更新时保留 `fallbackCli` 和其他无关字段。
 
 ```json
 {
@@ -67,7 +67,7 @@ CLI 和 PinK 按路径末级目录名和引擎 `package.json.version` 匹配自�
 
 | 系统 | 默认官方引擎目录 |
 | --- | --- |
-| macOS | `~/Library/Application Support/engines` |
+| macOS | `~/Library/Application Support/cocos-default/engines` |
 | Windows | `%APPDATA%\cocos-default\engines` |
 | Linux 等其他系统 | `~/.cocos/engines` |
 
@@ -142,7 +142,7 @@ if (item.status === 'ready') {
 - `inspectCustomEngine(directory)` 只检查目录。列表还带有 `selected`。目录失效时状态为 `missing`，构建产物缺失、元数据错误、版本不匹配或 CLI 不兼容时为 `incompatible`，两者都提供 `reason`。仅 `ready` 可启用。重复添加同一目录会抛出 `EEXIST`。不同路径的同名同版本引擎会触发 `ENGINE_SELECTION_AMBIGUOUS`。
 - 当项目绑定的版本已移除，同名的其他版本不会被标记为选中。用户确认切换后，调用 `activateCustomEngine` 时传入列表项的 `version`，模块会在写入前重新校验该版本。
 - `await engines.removeCustomEngine(directory)` 只移除本机记录并清除匹配的全局默认值，保留磁盘文件和项目绑定。依赖该记录的项目需要重新登记引擎后才能选版。用户确认同时移除文件后，宿主可传入第二个参数 `{ trashItem: dir => shell.trashItem(dir) }`。回收失败时保留记录。
-- `readProjectEngineConfig(projectRoot)` 返回已设置的 `selection` 和 `fallbackCli`，`readGlobalEngineConfig()` 返回本机的 `engineSdk` 对象。`writeProjectEngineConfig(projectRoot, changes)` 和 `writeGlobalEngineConfig(changes)` 只更新传入字段。传入 `{ selection: null }` 可清除绑定。
+- `readProjectEngineConfig(projectRoot)` 仅返回已设置的 `selection`，`readGlobalEngineConfig()` 返回本机的 `engineSdk` 对象。`writeProjectEngineConfig(projectRoot, changes)` 和 `writeGlobalEngineConfig(changes)` 只更新传入字段。传入 `{ selection: null }` 可清除绑定。
 
 ### 迁移
 
@@ -240,11 +240,11 @@ npm run init
 node dist/cli.js doctor
 # 检查项目所选引擎，并与上次初始化记录比较
 node dist/cli.js doctor --project D:/projects/game --json
-# 显式检查独立 SDK，同样校验项目要求的版本
+# 显式检查独立 SDK 的实际版本和兼容性，忽略项目绑定
 node dist/cli.js doctor --project D:/projects/game --engine-path D:/engines/custom --json
 ```
 
-安装 CLI 命令后可用 `cocos doctor`。带 `--project` 时会读取项目的引擎类型和版本要求。不指定项目时，使用命令行引擎路径或本机默认值。退出码 0 表示版本、SDK 清单（如存在）和 Web 所需文件通过检查。检查失败返回 1，原因记录在 `errors`。
+安装 CLI 命令后可用 `cocos doctor`。指定 `--engine-path` 时直接检查该目录。未指定路径时，按项目引擎配置或本机默认值选版。退出码 0 表示版本、SDK 清单（如存在）和 Web 所需文件通过检查。检查失败返回 1，原因记录在 `errors`。
 
 JSON 包含 schemaVersion、ok、cli、environment（Node / 平台 / 架构 / ABI）、engine（实际路径 / version / revision / source）、compatibility、runtimeInterfaces、lastInitialization、warnings 和 errors。CLI 的 --version 与报告均从 package.json 读取。source 为 explicit、project、global 或 default，分别表示显式路径、项目指定、全局指定和 CLI 默认选择。
 

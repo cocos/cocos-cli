@@ -163,11 +163,12 @@ test('independent PinK selectors bind different projects and CLI policies and re
 
 test('project and machine writers persist the unified engineSdk shape without leaking local paths', t => {
     const root = fixture(t);
-    const file = write(root, 'package.json', { name: 'game' });
+    const metadata = { fallbackCli: { version: 'host-defined', other: [42] }, editor: { keep: true } };
+    const file = write(root, 'package.json', { name: 'game', engineSdk: metadata });
     const selection = { type: 'official', version: '4.0.0-beta.3' };
-    const fallbackCli = { version: '0.2.0-beta.2' };
-    writeProjectEngineConfig(root, { selection, fallbackCli });
-    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'game', engineSdk: { selection, fallbackCli } });
+    writeProjectEngineConfig(root, { selection, fallbackCli: null });
+    assert.deepEqual(readProjectEngineConfig(root), { selection });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'game', engineSdk: { ...metadata, selection } });
     const custom = { type: 'custom', dirName: 'engine-01', version: selection.version };
     const customEngines = [engine(root, 'machine/engine-01', custom.version)];
     const officialLocation = path.join(root, 'cocos-default');
@@ -176,11 +177,10 @@ test('project and machine writers persist the unified engineSdk shape without le
         engineSdk: { selection: custom, customEngines, officialLocation },
     });
     writeProjectEngineConfig(root, { selection: null });
-    assert.deepEqual(readProjectEngineConfig(root), { fallbackCli });
+    assert.deepEqual(readProjectEngineConfig(root), {});
     assert.equal(resolveEngineSelection(root, { projectRoot: root }).path, customEngines[0]);
     assert.throws(() => writeProjectEngineConfig(root, { selection: { ...custom, path: customEngines[0] } }), /selection.path/);
-    writeProjectEngineConfig(root, { fallbackCli: null });
-    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'game' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'game', engineSdk: metadata });
 });
 
 test('PinK registration, global activation and project activation are independent', async t => {
@@ -363,11 +363,11 @@ test('explicit > project > global > CLI local > built-in, with independent insta
     assert.equal(fs.realpathSync(resolveEnginePath(root)), local);
     const sdk = { type: 'custom', dirName: path.basename(custom), version: '4.0.0' };
     writeProjectEngineConfig(projectRoot, { selection: { ...sdk, unused: 'not portable' } });
-    assert.deepEqual(readProjectEngineConfig(projectRoot), { selection: sdk, fallbackCli: { version: '0.2.0-beta.2' } });
+    assert.deepEqual(readProjectEngineConfig(projectRoot), { selection: sdk });
     assert.equal(resolveEngineSelection(root, { projectRoot }).path, custom);
     assert.equal(resolveEngineSelection(root, { projectRoot, explicitPath: path.relative(process.cwd(), explicit) }).path, explicit);
-    writeProjectEngineConfig(projectRoot, { selection: null, fallbackCli: { version: '0.2.0-beta.4' } });
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'))), { name: 'game', engineSdk: { fallbackCli: { version: '0.2.0-beta.4' } } });
+    writeProjectEngineConfig(projectRoot, { selection: null });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'))), { name: 'game', engineSdk: { fallbackCli: { version: '0.2.0-beta.2' } } });
     assert.equal(resolveEngineSelection(root, { projectRoot }).path, official);
     writeGlobalEngineConfig({ selection: sdk });
     assert.equal(resolveEngineSelection(root).path, custom);
@@ -408,10 +408,10 @@ test('only bindings present in package.json are returned for read-modify-write',
     bindings.selection = { type: 'official', version: '4.0.0' };
     writeProjectEngineConfig(project, bindings);
     assert.deepEqual(readProjectEngineConfig(project), bindings);
-    const fallbackCli = { version: '0.2.1' };
-    writeProjectEngineConfig(project, { selection: null, fallbackCli });
+    writeProjectEngineConfig(project, { selection: null });
     writeProjectEngineConfig(project, readProjectEngineConfig(project));
-    assert.deepEqual(readProjectEngineConfig(project), { fallbackCli });
+    assert.deepEqual(readProjectEngineConfig(project), {});
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(project, 'package.json'))), { name: 'game' });
 });
 
 test('Windows installation roots must identify a drive or UNC share', { skip: process.platform !== 'win32' }, t => {
@@ -427,6 +427,25 @@ test('Windows installation roots must identify a drive or UNC share', { skip: pr
             assert.equal(key === 'path' ? config.customEngines[0] : config.officialLocation, key === 'path' ? path.normalize(value) : value);
         }
     }
+});
+
+test('an explicit path bypasses the project pin only for this call and still checks the actual engine', t => {
+    const api = require('cocos-cli/engine-selection');
+    const projectRoot = fixture(t);
+    const selector = api.createEngineSelector({ projectRoot });
+    const selection = { type: 'official', version: '4.0.0-beta.3' };
+    const file = write(projectRoot, 'package.json', { engineSdk: { selection } });
+    const original = fs.readFileSync(file);
+    const pinned = engine(projectRoot, 'store/' + selection.version, selection.version);
+    const temporary = engine(projectRoot, 'local', '4.0.0-beta.5');
+    const override = { explicitPath: temporary };
+    assert.equal(selector.selectEngine(override).version, '4.0.0-beta.5');
+    assert.equal(selector.selectEngine().path, pinned);
+    const unsupported = engine(projectRoot, 'future', '9.0.0');
+    assert.throws(() => selector.selectEngine({ explicitPath: unsupported }), { code: 'ENGINE_INCOMPATIBLE' });
+    fs.unlinkSync(path.join(temporary, 'cc.config.json'));
+    assert.throws(() => selector.selectEngine(override), { code: 'ENGINE_BUILD_INCOMPLETE' });
+    assert.deepEqual(fs.readFileSync(file), original);
 });
 
 test('legacy game tools cannot shadow package.json with a settings snapshot', t => {
@@ -445,7 +464,7 @@ test('legacy game tools cannot shadow package.json with a settings snapshot', t 
     assert.equal(resolveEngineSelection(root, request).path, custom);
     const snapshot = { projectRoot, projectConfig: { type: 'official', version: '4.0.1' } };
     assert.equal(resolveEngineSelection(root, snapshot).path, custom);
-    assert.throws(() => resolveEngineSelection(root, { ...snapshot, explicitPath: global }), /requires 4.0.0/);
+    assert.equal(resolveEngineSelection(root, { ...snapshot, explicitPath: global }).path, global);
     writeProjectEngineConfig(projectRoot, { selection: null });
     assert.throws(() => resolveEngineSelection(root, snapshot), /Migrate engineSdk/);
 });
@@ -454,7 +473,7 @@ test('project lifecycle never overwrites bindings changed by PinK', t => {
     const root = fixture(t);
     const project = path.join(root, 'game');
     const file = write(project, 'package.json', { name: 'game', version: '1.0.0', engineSdk: { selection: { type: 'official', version: '4.0.0-beta.2' } } });
-    const bindings = { selection: { type: 'custom', dirName: 'team', version: '4.0.0-beta.3' }, fallbackCli: { version: '0.2.0-beta.2' } };
+    const bindings = { selection: { type: 'custom', dirName: 'team', version: '4.0.0-beta.3' } };
     sourceProcess(`
         const { Project } = require('./src/core/project/script');
         const { readProjectEngineConfig, writeProjectEngineConfig } = require('./workflow/engine-path');
@@ -465,11 +484,11 @@ test('project lifecycle never overwrites bindings changed by PinK', t => {
             const results = await Promise.all([project.updateInfo('name', 'renamed'), project.updateInfo('version', '1.1.0')]);
             require('node:assert/strict').deepEqual(results, [true, true]);
             require('node:assert/strict').deepEqual(readProjectEngineConfig(process.argv[1]), JSON.parse(process.argv[2]));
-            writeProjectEngineConfig(process.argv[1], { fallbackCli: null });
+            writeProjectEngineConfig(process.argv[1], { selection: null });
             await project.close();
         })().catch(error => { console.error(error); process.exitCode = 1; });
     `, [project, JSON.stringify(bindings)]);
-    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'renamed', version: '1.1.0', engineSdk: { selection: bindings.selection } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'renamed', version: '1.1.0' });
 });
 
 test('CLI project edits and external engine binding writes preserve both sets of changes', t => {
@@ -479,7 +498,7 @@ test('CLI project edits and external engine binding writes preserve both sets of
         const { writeProjectEngineConfig } = require(process.cwd() + '/workflow/engine-path');
         process.once('message', () => {
             for (let i = 0; i < 30; i++) {
-                writeProjectEngineConfig(__dirname, { fallbackCli: { version: '0.2.' + i } });
+                writeProjectEngineConfig(__dirname, { selection: { type: 'official', version: '4.0.' + i } });
             }
             process.disconnect();
         });
@@ -501,7 +520,7 @@ test('CLI project edits and external engine binding writes preserve both sets of
         })().catch(error => { console.error(error); process.exitCode = 1; });
     `, [root, writer]);
     const pkg = JSON.parse(fs.readFileSync(file));
-    assert.equal(pkg.engineSdk.fallbackCli.version, '0.2.29');
+    assert.equal(pkg.engineSdk.selection.version, '4.0.29');
     assert.equal(Object.keys(pkg.fields).length, 30);
     assert.deepEqual(fs.readdirSync(root).sort(), ['package.json', 'writer.cjs']);
 });
@@ -516,12 +535,12 @@ test('a suspended writer keeps its lock until it exits, even past the old stale 
         execFileSync(process.execPath, ['-e', `
             const { writeProjectEngineConfig } = require('./workflow/engine-path');
             require('node:assert/strict').throws(() => writeProjectEngineConfig(process.argv[1],
-                { fallbackCli: { version: '0.2.0' } }), { code: 'ELOCKED' });
+                { selection: { type: 'official', version: '4.0.0' } }), { code: 'ELOCKED' });
         `, root], { cwd: cli, stdio: 'pipe' });
         pkg.name = 'edited';
     });
-    writeProjectEngineConfig(root, { fallbackCli: { version: '0.2.1' } });
-    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'edited', engineSdk: { fallbackCli: { version: '0.2.1' } } });
+    writeProjectEngineConfig(root, { selection: { type: 'official', version: '4.0.1' } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'edited', engineSdk: { selection: { type: 'official', version: '4.0.1' } } });
     assert.deepEqual(fs.readdirSync(root), ['package.json']);
 });
 
@@ -535,8 +554,8 @@ test('an interrupted write leaves the previous package intact and the next write
         });
     `, root], { cwd: cli });
     assert.equal(fs.readdirSync(file + '.cocos-lock').length, 1);
-    writeProjectEngineConfig(root, { fallbackCli: { version: '0.2.1' } });
-    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'game', engineSdk: { fallbackCli: { version: '0.2.1' } } });
+    writeProjectEngineConfig(root, { selection: { type: 'official', version: '4.0.1' } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'game', engineSdk: { selection: { type: 'official', version: '4.0.1' } } });
     assert.deepEqual(fs.readdirSync(root), ['package.json']);
 });
 
@@ -547,8 +566,8 @@ test('project writes reclaim an abandoned lock and retain file permissions', t =
     fs.mkdirSync(lock);
     fs.utimesSync(lock, 1, 1);
     if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
-    writeProjectEngineConfig(root, { fallbackCli: { version: '0.2.0' } });
-    assert.equal(readProjectEngineConfig(root).fallbackCli.version, '0.2.0');
+    writeProjectEngineConfig(root, { selection: { type: 'official', version: '4.0.0' } });
+    assert.equal(readProjectEngineConfig(root).selection.version, '4.0.0');
     assert.equal(fs.existsSync(lock), false);
     if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
@@ -623,7 +642,7 @@ test('legacy relocation keeps the old pin until package.json contains a valid re
 });
 
 for (const [platform, relativeStore] of [
-    ['darwin', 'Library/Application Support/engines'],
+    ['darwin', 'Library/Application Support/cocos-default/engines'],
     ['win32', 'redirected-roaming/cocos-default/engines'],
     ['linux', '.cocos/engines'],
 ]) {
@@ -684,7 +703,7 @@ test('configuration errors do not replace existing files or silently select anot
     const root = fixture(t);
     const selected = engine(root, 'packages/engine');
     const file = write(root, 'package.json', { name: 'test' });
-    assert.throws(() => writeProjectEngineConfig(root, { fallbackCli: { version: 'latest' } }), /fallbackCli.version/);
+    assert.throws(() => writeProjectEngineConfig(root, { selection: { type: 'official', version: 'latest' } }), /selection.version/);
     assert.deepEqual(JSON.parse(fs.readFileSync(file)), { name: 'test' });
     write(root, 'store/config.json', '{broken');
     assert.throws(() => resolveEngineSelection(root), /config.json/);
@@ -719,7 +738,7 @@ test('invalid selected paths and identity mismatches fail without falling back',
     const selected = engine(root, 'packages/engine');
     assert.throws(() => resolveEngineSelection(root, { explicitPath: path.join(root, 'missing') }), /no fallback/);
     assert.throws(() => resolveEngineSelection(root, { explicitPath: '' }), /non-empty/);
-    assert.throws(() => resolveEngineSelection(root, { explicitPath: selected, projectConfig: { type: 'official', version: '4.0.1' } }), /engineSdk.selection.version requires 4.0.1; actual 4.0.0/);
+    assert.equal(resolveEngineSelection(root, { explicitPath: selected, projectConfig: { type: 'official', version: '4.0.1' } }).version, '4.0.0');
     assert.throws(() => resolveEngineSelection(root, { projectConfig: { type: 'official', version: '' } }), /engineSdk.selection.version.*exact/);
     assert.equal(resolveEngineSelection(root, { explicitPath: selected, projectConfig: { type: 'official', version: '4.0.0', revision: 'stale' } }).revision, 'custom-1');
     write(selected, 'engine-sdk.json', { schemaVersion: 1, engineVersion: '4.0.1', revision: 'wrong' });

@@ -89,14 +89,11 @@ function engineSettings(config, file) {
     return value;
 }
 
-/** A fallback CLI never constrains engine selection. */
+/** Only the selection belongs to the CLI. Other engineSdk fields are host metadata. */
 function readProjectEngineConfig(projectRoot) {
     const file = projectFile(projectRoot);
-    const { selection, fallbackCli } = engineSettings(readObject(file, true), file);
-    const bindings = {};
-    if (selection !== undefined) bindings.selection = validateEngineSdk(selection, file);
-    if (fallbackCli !== undefined) bindings.fallbackCli = fallbackCli;
-    return bindings;
+    const { selection } = engineSettings(readObject(file, true), file);
+    return selection === undefined ? {} : { selection: validateEngineSdk(selection, file) };
 }
 
 function readGlobalEngineConfig() {
@@ -149,18 +146,12 @@ function setSelection(target, engine, file) {
     if (engine.type === 'custom') target.selection.dirName = engine.dirName;
 }
 
-/** Patch the project bindings independently. An explicit null clears that binding. */
+/** Patch the selection only, preserving every other field in the latest package. */
 function writeProjectEngineConfig(projectRoot, changes) {
+    if (!Object.hasOwn(changes, 'selection')) return;
     updateProjectPackage(projectRoot, (pkg, file) => {
         const settings = engineSettings(pkg, file);
-        if (Object.hasOwn(changes, 'selection')) setSelection(settings, changes.selection, file);
-        if (Object.hasOwn(changes, 'fallbackCli')) {
-            if (changes.fallbackCli === null) delete settings.fallbackCli;
-            else {
-                validateVersion(changes.fallbackCli?.version, 'engineSdk.fallbackCli.version');
-                settings.fallbackCli = { version: changes.fallbackCli.version };
-            }
-        }
+        setSelection(settings, changes.selection, file);
         if (Object.keys(settings).length) pkg.engineSdk = settings;
         else delete pkg.engineSdk;
     });
@@ -286,7 +277,7 @@ function isCustomPath(selected, config = readGlobalEngineConfig()) {
     return customPaths(config).some(entry => sameInstallation(selected, entry));
 }
 
-/** Select a directory without loading the engine. An explicit path still has to match the project's version. */
+/** Select a directory without loading the engine. An explicit path is a one-off override of the project and global selections. */
 function locateEngine(root, options) {
     try {
         return locateConfiguredEngine(root, options);
@@ -297,17 +288,17 @@ function locateEngine(root, options) {
 }
 
 function locateConfiguredEngine(root, { explicitPath, projectRoot, projectConfig } = {}) {
-    // Older game tools pass a settings snapshot, sometimes with a type field.
-    // A project on disk always takes its binding from package.json.
-    const project = projectRoot ? readProjectEngineConfig(projectRoot).selection
-        : projectConfig === undefined ? undefined : validateEngineSdk(projectConfig, 'project configuration');
     if (explicitPath !== undefined) {
         const selected = resolveEnginePath(root, explicitPath);
         let config = {};
         try { config = readGlobalEngineConfig(); } catch { /* An explicit path can bypass broken global settings. */ }
         const type = isCustomPath(selected, config) ? 'custom' : undefined;
-        return { path: selected, source: 'explicit', configured: true, version: project?.version, type };
+        return { path: selected, source: 'explicit', configured: true, type };
     }
+    // Older game tools pass a settings snapshot, sometimes with a type field.
+    // A project on disk always takes its binding from package.json.
+    const project = projectRoot ? readProjectEngineConfig(projectRoot).selection
+        : projectConfig === undefined ? undefined : validateEngineSdk(projectConfig, 'project configuration');
     if (projectRoot && !project) checkLegacyEngineSettings(projectRoot);
     const machine = readGlobalEngineConfig();
     const sdk = project ?? (machine.selection === undefined ? undefined : validateEngineSdk(machine.selection, globalEngineConfigPath()));
