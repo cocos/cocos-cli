@@ -107,7 +107,7 @@ test('a CDN npm platform package must carry the matching server-managed key iden
         await fs.writeFile(file, content);
     }
     async function unpack(archiveIdentity, receiptIdentity, npmComponents = true, release = {}) {
-        await fs.writeFile(join(root, 'package.json'), JSON.stringify({ ...manifest, cocosPlatformKey: archiveIdentity }));
+        await fs.writeFile(join(root, 'package.json'), JSON.stringify({ ...manifest, cocosPlatformKey: archiveIdentity, cocosPlatformAuth: 'pink' }));
         await tar.c({ file: archive, cwd: root, prefix: 'package/', gzip: true }, ['package.json', ...Object.keys(payload)]);
         const zip = await fs.readFile(archive);
         const record = { platform, commit, filename, artifactName: filename, targets,
@@ -129,11 +129,14 @@ test('a CDN npm platform package must carry the matching server-managed key iden
         });
     }
     const { files } = await unpack(keyIdentity, keyIdentity);
+    const pinkIdentity = { ...keyIdentity, channelCode: 'pink' };
+    const npmPink = await unpack(pinkIdentity, pinkIdentity, true, { partner: 'pink' });
+    assert.equal(JSON.parse(npmPink.files.find(file => file.path === 'packages/platforms/sudv2/package.json').content).cocosPlatformAuth, undefined);
     assert.ok(files.some(file => file.path === 'packages/platforms/sudv2/loader/win32-x64/platform-loader.node'));
     assert.ok(files.every(file => file.path.startsWith('packages/platforms/sudv2/')));
     await assert.rejects(unpack(undefined, keyIdentity), /archive is missing its server-managed key identity/);
-    await assert.rejects(unpack(keyIdentity, keyIdentity, false), /server-managed platform package in the SDK/);
-    await assert.rejects(unpack(keyIdentity, undefined, false), /server-managed platform package in the SDK/);
+    await assert.rejects(unpack(keyIdentity, keyIdentity, false), /Unexpected server-managed platform package/);
+    await assert.rejects(unpack(keyIdentity, undefined, false), /Unexpected server-managed platform package/);
     await assert.rejects(unpack(keyIdentity, { ...keyIdentity, environment: 'dev' }), /record is missing its server-managed key identity/);
     await assert.rejects(unpack(keyIdentity, { ...keyIdentity, environment: 'fat' }), /record is missing its server-managed key identity/);
     await assert.rejects(unpack(keyIdentity, { ...keyIdentity, channelCode: 'pink' }), /record is missing its server-managed key identity/);
@@ -412,6 +415,7 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
             await fs.writeFile(file, 'prepared');
         }
         const config = { COCOS_NPM_URL: env.COCOS_NPM_URL, COCOS_PLATFORM_RELEASE_LOCK_SHA256: '',
+            COCOS_SDK_PLATFORM_PARTNER: 'pink', COCOS_NPM_COMPONENTS_ENVIRONMENT: 'fat',
             COCOS_RELEASE_EXTENSION_REPO: 'https://example.invalid/protection', DOWNLOAD_BASE_URL: 'https://sdk.example.test/',
             COCOS_SOURCE_READ_TOKEN: request.sourceToken, npm_config_offline: 'true' };
         const previous = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
@@ -425,10 +429,31 @@ test('the SDK consumes the verified npm archive and keeps only its target loader
         t.mock.method(globalThis, 'fetch', (url, options) => new URL(url).hostname === 'api.github.com'
             ? mockSourceFetch(url, options) : versionedFetch(url, options));
         const output = join(root, 'cli-sdk');
+        await assert.rejects(packSdk({ kind: 'cli', source: sdkSource, output }), /missing its server-managed key identity/);
+        const keyIdentity = { releaseId, channelCode: 'pink', environment: 'fat', platformCode: 'sud' };
+        const originalArchive = await fs.readFile(archive);
+        const remote = JSON.parse(payload['package.json']);
+        remote.cocosPlatformKey = keyIdentity;
+        remote.contributes.builder.platform = 'sud';
+        await fs.writeFile(join(unpacked, 'package.json'), JSON.stringify(remote));
+        await tar.c({ file: archive, cwd: unpacked, prefix: 'package/', gzip: true }, Object.keys(payload));
+        const remoteRecord = { ...record, keyIdentity, sha256: await sha256File(archive), bytes: (await fs.stat(archive)).size };
+        const remoteLock = JSON.stringify({ releaseId, platforms: { sud: { commit, sha256: remoteRecord.sha256 } } });
+        const remoteSha = digest(remoteLock);
+        process.env.COCOS_PLATFORM_RELEASE_LOCK_SHA256 = remoteSha;
+        t.mock.method(globalThis, 'fetch', async (url, options) => {
+            if (new URL(url).hostname === 'api.github.com') return mockSourceFetch(url, options);
+            if (url.href === platformReleaseLockUrl(env.COCOS_NPM_URL, remoteSha).href) return new Response(remoteLock);
+            return versionedFetch(url, options, remoteRecord);
+        });
         await packSdk({ kind: 'cli', source: sdkSource, output });
         const manifest = JSON.parse(await fs.readFile(join(output, 'cli-sdk.json'), 'utf8'));
         assert.deepEqual(manifest.releaseExtension.protectedPlatforms, [{ name: 'sud', commit, target: host }]);
-        assert.equal(manifest.releaseExtension.platformReleaseLockSha256, versionedSha);
+        assert.equal(manifest.releaseExtension.platformReleaseLockSha256, remoteSha);
+        await fs.writeFile(archive, originalArchive);
+        const packaged = JSON.parse(await fs.readFile(join(output, prefix, 'package.json'), 'utf8'));
+        assert.deepEqual(packaged.cocosPlatformKey, keyIdentity);
+        assert.equal(packaged.cocosPlatformAuth, 'pink');
         const entry = prefix + 'node_modules/example/index.js';
         assert.match(await fs.readFile(join(output, entry), 'utf8'), /runtime dependency/);
         assert.ok(manifest.files.some(file => file.path === entry));

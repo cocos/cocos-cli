@@ -32,7 +32,6 @@ const context = {
     publishDir: '.publish',
     version: '',
     ignorePatterns: [],
-    allFiles: [],
     toolManifest: undefined,
     configs: [],
     args: {}
@@ -263,15 +262,18 @@ async function scanProjectFiles(upload) {
         requireTools: true,
         includePlatforms: !usesPlatformReleaseLock(),
     });
-    const prepared = await prepareReleaseFiles({
-        root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release', publishPlatformNpm: upload,
-    });
-    context.allFiles = prepared.files;
-    context.platformManifests = prepared.platformManifests;
-    context.installPlatformDependencies = usesPlatformReleaseLock()
-        ? prepared.metadata.installPlatformDependencies : [];
     context.toolManifest = toolManifest;
-    console.log(`Found ${context.allFiles.length} files to copy`);
+    const preparedByType = new Map();
+    // The two targets may need different archives and publisher checkouts share a lock.
+    for (const config of context.configs) {
+        const prepared = await prepareReleaseFiles({
+            root: context.rootDir, files: files.map(file => ({ path: file })), target: 'release',
+            releaseType: config.type, publishPlatformNpm: upload && config.upload,
+        });
+        preparedByType.set(config.type, prepared);
+        console.log(`Found ${prepared.files.length} files for ${config.type}`);
+    }
+    return preparedByType;
 }
 
 /**
@@ -509,7 +511,7 @@ async function timeReleaseStep(target, label, run) {
     }
 }
 
-async function buildRelease(config, outputs) {
+async function buildRelease(config, outputs, { files, platformManifests, metadata }) {
     const releaseDirName = () => generateReleaseDirectoryName(config.type, context.version);
     const extensionDir = () => releaseDirectory(config.type);
     let zipFilePath = null;
@@ -532,7 +534,7 @@ async function buildRelease(config, outputs) {
     const copyFiles = async () => {
         console.log('Copying files into release directory...');
         const dir = extensionDir();
-        await mapReleaseItems(context.allFiles, 8, async ({ path: file, content, mode }) => {
+        await mapReleaseItems(files, 8, async ({ path: file, content, mode }) => {
             const srcPath = path.join(context.rootDir, file);
             const destPath = path.join(dir, file);
             await fs.ensureDir(path.dirname(destPath));
@@ -545,7 +547,7 @@ async function buildRelease(config, outputs) {
             }
         });
         await fs.writeFile(path.join(dir, 'packages/cc-module/cc.d.ts'), portableCcDeclarations);
-        console.log(`Successfully copied ${context.allFiles.length} files`);
+        console.log(`Successfully copied ${files.length} files`);
     };
 
     const installProd = async () => {
@@ -553,7 +555,7 @@ async function buildRelease(config, outputs) {
         await runCommand('npm', ['install', '--production'], {
             cwd: dir, env: { ...process.env, COCOS_SKIP_POSTINSTALL_PREPARE: 'true' },
         });
-        await installPlatformDependencies(dir, context.installPlatformDependencies);
+        await installPlatformDependencies(dir, usesPlatformReleaseLock() ? metadata.installPlatformDependencies : []);
     };
 
     const materializeWorkspaces = async () => {
@@ -625,7 +627,7 @@ async function buildRelease(config, outputs) {
     const pack = async () => {
         await removePrivateReleaseFiles(extensionDir());
         // Installation, rebuilds and signing can change the files after the initial scan.
-        for (const directory of context.platformManifests.keys()) {
+        for (const directory of platformManifests.keys()) {
             const root = path.join(extensionDir(), directory);
             const manifest = await fs.readJson(path.join(root, 'package.json'));
             if (requiredQuickGameTool(manifest, path.basename(directory))) {
@@ -683,9 +685,9 @@ async function buildRelease(config, outputs) {
     return { type: config.type, releaseDir: extensionDir(), zipFile: zipFilePath, zipSha256, zipUrl: null };
 }
 
-async function buildReleaseTargets(outputs) {
+async function buildReleaseTargets(outputs, preparedByType) {
     // All targets share the same Engine snapshot, including while another target fails.
-    const builds = await Promise.allSettled(context.configs.map(config => buildRelease(config, outputs)));
+    const builds = await Promise.allSettled(context.configs.map(config => buildRelease(config, outputs, preparedByType.get(config.type))));
     const errors = builds.filter(result => result.status === 'rejected').map(result => result.reason);
     if (errors.length === 1) throw errors[0];
     if (errors.length) throw new AggregateError(errors, errors.map(error => error.message).join('\n'));
@@ -788,8 +790,8 @@ async function releaseTask() {
         }
         await readIgnorePatterns();
         await timeReleaseStep('shared', 'prepareEngineArchive', prepareEngineArchive);
-        await timeReleaseStep('shared', 'scanProjectFiles', () => scanProjectFiles(upload));
-        context.results = await buildReleaseTargets(outputs);
+        const preparedByType = await timeReleaseStep('shared', 'scanProjectFiles', () => scanProjectFiles(upload));
+        context.results = await buildReleaseTargets(outputs, preparedByType);
         const hasParts = Boolean(context.sdkParts || context.partsSource);
         if (hasParts || platformSource) {
             const layout = await fs.promises.mkdtemp(path.join(releaseDir, '.npm-layout-'));

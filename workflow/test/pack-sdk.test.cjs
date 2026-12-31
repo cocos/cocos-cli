@@ -20,7 +20,7 @@ function fixture(t, kind = 'cli', version = '4.0.0') {
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     // Local snapshots must not use a release runner's CDN or protection checkout.
     if (kind === 'cli') {
-        const keys = ['COCOS_NPM_URL', 'COCOS_RELEASE_EXTENSION_DIR', 'COCOS_RELEASE_EXTENSION_REQUIRED',
+        const keys = ['COCOS_SDK_PLATFORM_PARTNER', 'COCOS_NPM_COMPONENTS_ENVIRONMENT', 'COCOS_NPM_URL', 'COCOS_RELEASE_EXTENSION_DIR', 'COCOS_RELEASE_EXTENSION_REQUIRED',
             'COCOS_RELEASE_EXTENSION_REPO', 'COCOS_RELEASE_EXTENSION_REVISION'];
         const saved = keys.map(key => process.env[key]);
         t.after(() => keys.forEach((key, index) => {
@@ -129,7 +129,12 @@ test('CLI snapshot upgrades full CMake and drops stale Python directories and re
 test('SDK preserves a custom plugin tool with the same name as a quick-game cache', async t => {
     const options = fixture(t);
     const plugin = 'packages/platforms/custom/';
-    write(options.source, plugin + 'package.json', { name: 'custom', contributes: {
+    write(options.source, plugin + 'loader/loader.cjs', 'loader');
+    write(options.source, plugin + 'loader/' + process.platform + '-' + process.arch + '/platform-loader.node', 'native');
+    write(options.source, plugin + 'loader/modules.json', ['dist/config.js']);
+    write(options.source, plugin + 'dist/config.ccc', 'encrypted');
+    write(options.source, plugin + 'package.json', { name: 'custom',
+        cocosPlatformKey: { releaseId: 'r1', environment: 'prod', channelCode: 'pink', platformCode: 'custom-quick-game' }, contributes: {
         builder: { register: true, platform: 'custom-quick-game', hooks: './dist/hooks.js' },
     } });
     write(options.source, plugin + 'tools/huawei-rpk-tools/index.js', 'module.exports = "custom";');
@@ -305,16 +310,20 @@ test('local SDK plugins keep their runtime dependency tree without duplicating h
     assert.equal(manifest.files.filter(file => file.path === 'node_modules/shared/index.js').length, 1);
 });
 
-test('local SDK resolves dotted PinK entry names when the .js suffix is omitted', async t => {
+test('PinK-only plugins require a server-managed key even when their dotted entry resolves', async t => {
     const options = fixture(t);
     const prefix = 'packages/platforms/example/';
     const config = './dist/pink.config';
-    write(options.source, prefix + 'package.json', {
-        name: 'example', contributes: { pinkBuildPlatforms: [{ config }] },
-    });
     write(options.source, prefix + 'dist/pink.config.js', 'module.exports = { ready: true };');
-    await packSdk(options);
-    assert.deepEqual(require(path.join(options.output, prefix, config)), { ready: true });
+    for (const contributes of [
+        { pinkBuildPlatforms: [{ config }] },
+        { pinkBuildPlugins: [{ editorHooks: config }] },
+        { pinkBuilder: { customExtensionHost: config + '.js' } },
+    ]) {
+        write(options.source, prefix + 'package.json', { name: 'example', contributes });
+        await assert.rejects(packSdk(options), /SDK platform requires a server-managed key: example/);
+        assert.ok(!fs.existsSync(options.output));
+    }
 });
 
 test('explicit PinK script suffixes must match the packaged file', async t => {
@@ -336,7 +345,9 @@ test('local SDK packaging walks the loader directory and keeps only the target O
     const host = process.platform + '-' + process.arch;
     const otherArch = process.arch === 'x64' ? 'arm64' : 'x64';
     const targets = [host, process.platform + '-' + otherArch, (process.platform === 'darwin' ? 'win32' : 'darwin') + '-' + process.arch];
-    write(options.source, 'packages/platforms/example/package.json', { name: 'example', cocosPlatformTargets: targets });
+    write(options.source, 'packages/platforms/example/package.json', { name: 'example', cocosPlatformTargets: targets,
+        contributes: { builder: { platform: 'example', config: './loader/config.cjs' } },
+        cocosPlatformKey: { releaseId: 'r1', environment: 'prod', channelCode: 'pink', platformCode: 'example' } });
     for (const target of targets) write(options.source, prefix + target + '/platform-loader.node', target);
     for (const name of ['config.cjs', 'loader.cjs', 'private.js']) write(options.source, prefix + name, 'data');
     write(options.source, prefix + 'modules.json', ['dist/config.js']);
@@ -408,8 +419,25 @@ test('both SDK entry points reject local plugins without a usable host loader', 
     for (const name of ['package.nls.json', 'package.nls.zh.json', 'package.nls.zh-CN.json', 'package.nls-private.json']) {
         write(options.source, prefix + name, { 'example.title': name });
     }
+    await check([host], /requires a server-managed key/);
+    plugin.contributes.builder.platform = 'example';
+    plugin.cocosPlatformKey = { releaseId: 'r1', environment: 'prod', channelCode: 'pink', platformCode: 'example' };
+    write(options.source, prefix + 'package.json', plugin);
     const release = await collectReleaseFiles(options.source, []);
     await packSdk(options);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(options.output, prefix, 'package.json'))).cocosPlatformAuth, 'pink');
+    async function packagedFor(releaseType) {
+        const prepared = await prepareReleaseFiles({
+            root: options.source, target: 'release', releaseType, files: release.files.map(path => ({ path })),
+        });
+        return JSON.parse(prepared.files.find(file => file.path === prefix + 'package.json').content);
+    }
+    assert.equal((await packagedFor('electron')).cocosPlatformAuth, 'pink');
+    await assert.rejects(packagedFor('nodejs'), /Invalid server-managed platform key/);
+    plugin.cocosPlatformKey.channelCode = 'cocos-cli';
+    plugin.cocosPlatformAuth = 'pink';
+    write(options.source, prefix + 'package.json', plugin);
+    assert.equal((await packagedFor('nodejs')).cocosPlatformAuth, undefined);
     for (const name of ['package.nls.json', 'package.nls.zh.json', 'package.nls.zh-CN.json', 'loader/pink-2.cjs', 'loader/pink-3.cjs']) {
         assert.ok(release.files.includes(prefix + name), name);
         assert.ok(fs.existsSync(path.join(options.output, prefix, name)), name);
