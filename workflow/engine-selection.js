@@ -57,20 +57,17 @@ function inspectCustomEngine(directory, options) {
     return validateEngineDirectory(directory, { ...options, type: 'custom' });
 }
 
-function activeBinding(settings, projectRoot) {
-    return (projectRoot && readProjectEngineConfig(projectRoot).selection) || settings.selection;
-}
-
-function selectedPath(settings, active) {
+function selectedPath(settings, active, options) {
     if (active?.type !== 'custom') return undefined;
-    const candidates = customCandidates(settings, active);
+    const candidates = customCandidates(settings, active, options);
     return candidates.length === 1 ? candidates[0] : undefined;
 }
 
 function listCustomEngines({ projectRoot, cliRoot } = {}) {
     const settings = readGlobalEngineConfig();
-    const active = activeBinding(settings, projectRoot);
-    const current = selectedPath(settings, active);
+    const project = projectRoot && readProjectEngineConfig(projectRoot).selection;
+    const active = project || settings.selection;
+    const current = selectedPath(settings, active, { exact: !!project });
     const entries = customPaths(settings).map(directory => {
         const selected = directory === current;
         return { ...inspectCustomEngine(directory, { cliRoot, version: selected ? active.version : undefined }), selected };
@@ -99,8 +96,6 @@ function addCustomEngine(directory, options) {
                 { code: 'ENGINE_TYPE_MISMATCH', path: directory });
         }
         settings.customEngines = uniqueCustomPaths([...customPaths(settings), directory]);
-        // Registering a second indistinguishable engine would break an existing binding.
-        if (result.version) sdkDirectory(settings, { type: 'custom', dirName: path.basename(directory), version: result.version });
     });
     return { ...result, path: path.resolve(directory) };
 }
@@ -108,13 +103,11 @@ function addCustomEngine(directory, options) {
 function activateCustomEngine(directory, { projectRoot, cliRoot, version } = {}) {
     const settings = readGlobalEngineConfig();
     const target = registeredPath(settings, directory);
-    const active = activeBinding(settings, projectRoot);
-    const expected = selectedPath(settings, active) === target ? active.version : version;
+    const active = (projectRoot && readProjectEngineConfig(projectRoot).selection) || settings.selection;
+    // An explicit panel choice can replace a stale pin. Otherwise guard against unnoticed version changes.
+    const expected = version ?? (selectedPath(settings, active) === target ? active.version : undefined);
     const result = inspectCustomEngine(target, { cliRoot, version: expected });
     if (result.status !== 'ready') throw Object.assign(new Error(result.reason), result);
-    if (version !== undefined && version !== result.version) {
-        throw Object.assign(new Error(`Engine version changed: expected ${version}, actual ${result.version}`), { code: 'ENGINE_VERSION_MISMATCH', path: target });
-    }
     const selection = { type: 'custom', dirName: path.basename(target), version: result.version };
     if (projectRoot) {
         sdkDirectory(settings, selection);
@@ -145,9 +138,13 @@ async function removeCustomEngine(directory, { trashItem } = {}) {
     }
     updateMachine(settings => {
         const paths = customPaths(settings);
+        if (!paths.includes(entry)) return;
+        // A replacement may have been activated while the host was moving the directory.
+        const current = selectedPath(settings, settings.selection);
+        const removedActive = !current && active && settings.selection?.type === 'custom'
+            && settings.selection.dirName === active.dirName && settings.selection.version === active.version;
         settings.customEngines = paths.filter(value => value !== entry);
-        if (active && settings.selection?.type === 'custom' && settings.selection.dirName === active.dirName
-            && settings.selection.version === active.version) delete settings.selection;
+        if (current === entry || removedActive) delete settings.selection;
     });
 }
 

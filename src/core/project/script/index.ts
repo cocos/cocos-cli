@@ -13,7 +13,7 @@ const { updateProjectPackage } = require('../../../../workflow/engine-path') as 
     updateProjectPackage: (root: string, change: (info: ProjectInfo) => void) => ProjectInfo;
 };
 
-// Apply direct edits made via getInfo() to the latest package under the same lock as PinK.
+// Merge only local edits relative to the last snapshot into the locked package on disk.
 function applyEdits(target: Record<string, any>, saved: Record<string, any>, current: Record<string, any>) {
     for (const key of new Set([...Object.keys(saved), ...Object.keys(current)])) {
         if (JSON.stringify(saved[key]) === JSON.stringify(current[key])) continue;
@@ -245,36 +245,35 @@ export class Project implements IProject {
     }
 
     public async updateInfo<T>(keyOrValue: string | ProjectInfo, value?: T): Promise<boolean> {
-        return this.saveInfo(info => {
-            if (typeof keyOrValue === 'string') {
-                const keys = keyOrValue.split('.');
-                if (keys.some(key => key === '__proto__' || key === 'constructor' || key === 'prototype')) {
-                    throw new Error('Invalid project property path');
-                }
-                let current = info;
-
-                for (let i = 0; i < keys.length - 1; i++) {
-                    const k = keys[i];
-                    if (current[k] === undefined || current[k] === null) {
-                        current[k] = {};
-                    } else if (typeof current[k] !== 'object' || current[k] === null) {
-                        throw new Error(`Cannot set property on non-object at path: ${keys.slice(0, i + 1).join('.')}`);
-                    }
-                    current = current[k];
-                }
-
-                const finalKey = keys[keys.length - 1];
-                current[finalKey] = value;
-            } else {
-                Object.defineProperties(info, Object.getOwnPropertyDescriptors(keyOrValue));
+        if (typeof keyOrValue !== 'string') {
+            return this.saveInfo({ ...this._info, ...keyOrValue });
+        }
+        return this.saveInfo(this._info, info => {
+            const keys = keyOrValue.split('.');
+            if (keys.some(key => key === '__proto__' || key === 'constructor' || key === 'prototype')) {
+                throw new Error('Invalid project property path');
             }
+            let current = info;
+
+            for (let i = 0; i < keys.length - 1; i++) {
+                const k = keys[i];
+                if (current[k] === undefined || current[k] === null) {
+                    current[k] = {};
+                } else if (typeof current[k] !== 'object' || current[k] === null) {
+                    throw new Error(`Cannot set property on non-object at path: ${keys.slice(0, i + 1).join('.')}`);
+                }
+                current = current[k];
+            }
+
+            const finalKey = keys[keys.length - 1];
+            current[finalKey] = value;
         });
     }
 
-    private saveInfo(change?: (info: ProjectInfo) => void): boolean {
+    private saveInfo(snapshot: ProjectInfo, change?: (info: ProjectInfo) => void): boolean {
         try {
             this._info = updateProjectPackage(this.path, info => {
-                if (this._savedInfoJson) applyEdits(info, JSON.parse(this._savedInfoJson), this._info);
+                if (this._savedInfoJson) applyEdits(info, JSON.parse(this._savedInfoJson), snapshot);
                 change?.(info);
             });
             this._savedInfoJson = JSON.stringify(this._info);
@@ -304,7 +303,7 @@ export class Project implements IProject {
         if (!this._savedInfoJson || this._savedInfoJson === JSON.stringify(this._info)) {
             return true;
         }
-        return this.saveInfo();
+        return this.saveInfo(this._info);
     }
 
     /**

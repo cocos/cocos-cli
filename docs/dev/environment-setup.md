@@ -112,7 +112,7 @@ if (check.status === 'ready') {
 
 直接调用 `selectEngine()`、`Launcher.startup()` 或 `startProjectBackend()` 时，捕获异常后读取 `error.code` 和 `error.message`。后端进程通过 IPC 传递错误，保留可用的 `path` 和 `file`。选版配置错误使用 `ENGINE_CONFIG_INVALID`。项目配置、导入、服务启动阶段没有更具体的错误码时分别使用 `PROJECT_CONFIG_INVALID`、`PROJECT_IMPORT_FAILED`、`SERVER_START_FAILED`。已有的系统错误码（如 `EADDRINUSE`）会保留。
 
-通过命令行启动 `cocos start-mcp-server` 时，可给子进程设置环境变量 `COCOS_CLI_ERROR_FORMAT=json`。从标准错误流逐行读取 `type` 为 `startup-error` 的 JSON，忽略其他日志。默认保留原有终端提示。
+通过命令行启动 `cocos start-mcp-server` 时，可给子进程设置环境变量 `COCOS_CLI_ERROR_FORMAT=json`。从标准错误流逐行读取 `type` 为 `startup-error` 的 JSON，忽略其他日志。默认保留原有终端提示。端口参数无效时返回 `INVALID_PORT`，场景进程参数 `--scene-worker` 或 `--scene-idle-ms` 无效时返回 `INVALID_SCENE_WORKER_POLICY`。
 
 ```json
 {"type":"startup-error","code":"ENGINE_PATH_MISSING","message":"Engine directory not found","path":"D:/Projects/GameA/engine"}
@@ -132,6 +132,7 @@ if (item.status === 'ready') {
 ```
 
 - `inspectCustomEngine(directory)` 只检查目录。列表还带有 `selected`。目录失效时状态为 `missing`，构建产物缺失、元数据错误、版本不匹配或 CLI 不兼容时为 `incompatible`，两者都提供 `reason`。仅 `ready` 可启用。重复添加同一目录会抛出 `EEXIST`。不同路径的同名同版本引擎会触发 `ENGINE_SELECTION_AMBIGUOUS`。
+- 当项目绑定的版本已移除，同名的其他版本不会被标记为选中。用户确认切换后，调用 `activateCustomEngine` 时传入列表项的 `version`，模块会在写入前重新校验该版本。
 - `await engines.removeCustomEngine(directory)` 只移除本机记录并清除匹配的全局默认值，保留磁盘文件和项目绑定。依赖该记录的项目需要重新登记引擎后才能选版。用户确认同时移除文件后，宿主可传入第二个参数 `{ trashItem: dir => shell.trashItem(dir) }`。回收失败时保留记录。
 - `readProjectEngineConfig(projectRoot)` 返回已设置的 `selection` 和 `fallbackCli`，`readGlobalEngineConfig()` 返回本机的 `engineSdk` 对象。`writeProjectEngineConfig(projectRoot, changes)` 和 `writeGlobalEngineConfig(changes)` 只更新传入字段。传入 `{ selection: null }` 可清除绑定。
 

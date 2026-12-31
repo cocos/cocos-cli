@@ -20,7 +20,10 @@ jest.mock('../src/core/engine/selection', () => ({
     selectProjectEngine: jest.fn(async (_project: string, path: string) => ({ path })),
 }));
 jest.mock('../src/core/engine/parts', () => ({ ensureEngineParts: jest.fn(), describeEngineParts: () => ({ managed: false }) }));
-jest.mock('../workflow/engine-compatibility', () => ({ checkEngineCompatibility: jest.fn() }));
+// The TScene facade also calls the selector and consumes its compatibility result.
+jest.mock('../workflow/engine-compatibility', () => ({
+    checkEngineCompatibility: jest.fn(() => ({ experimental: false })),
+}));
 
 const enginePath = resolve(__dirname, '../packages/engine');
 const source = JSON.stringify([

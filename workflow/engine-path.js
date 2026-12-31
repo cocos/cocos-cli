@@ -223,14 +223,17 @@ function sameInstallation(left, right) {
     return !path.relative(left, right) || !path.relative(installationPath(left), installationPath(right));
 }
 
-// The binding is portable. Only the local registry contains absolute paths.
-function customCandidates(machine, sdk) {
+function customPackageVersion(directory) {
+    try { return readObject(path.join(directory, 'package.json')).version; }
+    catch { return undefined; } // Broken registrations remain visible in the panel.
+}
+
+// A unique name is enough for startup to report the actual missing path or version mismatch.
+// Project panels need exact matches: the same name may belong to a different installed version.
+function customCandidates(machine, sdk, { exact = false } = {}) {
     const named = customPaths(machine).filter(dir => path.basename(dir) === sdk.dirName);
-    if (named.length <= 1) return named; // Preserve missing/invalid directory diagnostics for a unique name.
-    return named.filter(dir => {
-        try { return readObject(path.join(dir, 'package.json')).version === sdk.version; }
-        catch { return false; } // Broken registrations remain visible in the panel.
-    });
+    if (!exact && named.length <= 1) return named;
+    return named.filter(dir => customPackageVersion(dir) === sdk.version);
 }
 
 function sdkDirectory(machine, sdk) {
@@ -259,7 +262,15 @@ function uniqueCustomPaths(paths) {
         if (result.some(entry => sameInstallation(entry, directory))) {
             throw Object.assign(new Error(`Custom engine already exists: ${directory}`), { code: 'EEXIST' });
         }
-        result.push(path.resolve(directory));
+        const normalized = path.resolve(directory);
+        const dirName = path.basename(normalized);
+        const repeatedName = result.some(entry => path.basename(entry) === dirName);
+        result.push(normalized);
+        // Resolution uses package.json even when other build metadata is broken.
+        if (repeatedName) {
+            const version = customPackageVersion(normalized);
+            if (typeof version === 'string') sdkDirectory({ customEngines: result }, { type: 'custom', dirName, version });
+        }
     }
     return result;
 }

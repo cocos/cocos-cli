@@ -45,11 +45,15 @@ function fixture(t) {
 }
 
 function runTool(project, tool, ...args) {
+    return runToolWithEnv(project, {}, tool, ...args);
+}
+
+function runToolWithEnv(project, overrides, tool, ...args) {
     const home = path.dirname(project);
     const ignored = ['PATH', 'COCOS_AGENT_NODE', 'COCOS_AGENT_SDK', 'COCOS_CLI_ROOT', 'COCOS_ENGINE_ROOT'];
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !ignored.includes(name.toUpperCase())));
     return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, tool + '.cjs'),
-        '--project', project, ...args], { encoding: 'utf8', env: { ...env, PATH: '', HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, COCOS_ENGINE_STORE: home, NODE_PATH: path.resolve(__dirname, '../../../../node_modules') } });
+        '--project', project, ...args], { encoding: 'utf8', env: { ...env, PATH: '', HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, COCOS_ENGINE_STORE: home, NODE_PATH: path.resolve(__dirname, '../../../../node_modules'), ...overrides } });
 }
 
 function runEngine({ engine, project, cli }, ...args) {
@@ -174,6 +178,38 @@ test('a learning-only engine leaves CLI discovery alone, unlike a runtime overri
     assert.equal(inspect('--engine', engine), local);
     assert.equal(inspect('--engine-path', engine), cli);
     assert.equal(inspect(), local);
+});
+
+test('an environment-selected legacy SDK cannot mask a project or global selection during inspection', t => {
+    const { cli, root, project, put } = fixture(t);
+    put(cli, 'dist/cli.js', '');
+    put(cli, 'packages/engine/package.json', '{"version":"3.8.0"}');
+    put(cli, 'packages/engine/cc.config.json', '{}');
+    const env = { COCOS_AGENT_SDK: cli };
+    const inspect = (...args) => runToolWithEnv(project, env, ...args);
+    const selection = { type: 'official', version: '4.0.0' };
+    for (const [directory, file] of [[root, 'config.json'], [project, 'package.json']]) {
+        put(directory, file, JSON.stringify({ engineSdk: { selection } }));
+        for (const result of [inspect('engine-update', 'sources'), inspect('capabilities', '--kind', 'feature', '--json')]) {
+            assert.notEqual(result.status, 0);
+            assert.match(result.stderr, /不支持.*engineSdk.selection/);
+        }
+        put(directory, file, '{}');
+    }
+    assert.equal(inspect('engine-update', 'sources').status, 0);
+});
+
+test('a temporary engine path retains the selected CLI command index', t => {
+    const { cli, engine, project, put, copyEngineResolver } = fixture(t);
+    copyEngineResolver(cli);
+    put(cli, 'dist/cli.js', '');
+    put(cli, 'dist/commands/example.js', "program.command('example');\n");
+    const result = runTool(project, 'capabilities', '--default-sdk', cli, '--engine-path', engine, '--kind', 'command', '--json');
+    assert.equal(result.status, 0, result.stderr);
+    const { roots, results } = JSON.parse(result.stdout);
+    assert.equal(roots.engine, engine);
+    assert.equal(roots.cli, cli);
+    assert.deepEqual(results.map(row => row.name), ['example']);
 });
 
 test('an installed legacy SDK cannot mask a project or global selection during inspection', t => {

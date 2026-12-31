@@ -102,7 +102,11 @@ function discover(project, engine, cli, info, profile = readToolProfile(project)
     if (cli) {
         cli = realPath(cli);
         if (!isFile(path.join(cli, 'package.json'))) throw new Error(`找不到 CLI package.json: ${cli}`);
-        if (!engine && (splitEngineSelection(cli) || (!manualCli && sameSdk(profile, cli)))) {
+        const bundled = path.join(cli, 'packages/engine');
+        // An implicitly discovered legacy SDK must honor the same pins as a saved SDK.
+        // A manual --cli remains available for comparing another CLI's bundled sources.
+        const implicitSdk = !manualCli && (sameSdk(profile, cli) || isFile(path.join(bundled, 'package.json')));
+        if (!engine && (splitEngineSelection(cli) || implicitSdk)) {
             const override = engineOverrideFor(cli, undefined, sameSdk(profile, cli) && profile.engine);
             const { node } = selectToolPaths(profile);
             try {
@@ -112,7 +116,6 @@ function discover(project, engine, cli, info, profile = readToolProfile(project)
                 throw error;
             }
         }
-        const bundled = path.join(cli, 'packages/engine');
         if (!engine && profile.sdk && isFile(path.join(bundled, 'package.json'))) engine = bundled;
     }
     engine ||= process.env.COCOS_ENGINE_ROOT;

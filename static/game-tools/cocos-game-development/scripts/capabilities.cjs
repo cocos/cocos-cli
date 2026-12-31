@@ -500,8 +500,9 @@ function main(argv = process.argv.slice(2)) {
         return resolved;
     }
     project = root('project', project);
-    engine = root('engine', inspectionEngineOverride(project || process.cwd(), values)?.engine ?? engine);
-    cli = root('cli', cli);
+    const override = inspectionEngineOverride(project || process.cwd(), values);
+    engine = root('engine', override?.engine ?? engine);
+    cli = root('cli', override?.cli ?? cli);
     const query = (positionals[0] ?? '').trim();
     if (!query && kind === 'source') throw new Error('--kind source 需要查询字词');
     if (values.exact && (!query || kind === 'source')) throw new Error('--exact 需要查询索引名称；源码字面量检索用 --kind source');

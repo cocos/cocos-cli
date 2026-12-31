@@ -5,6 +5,7 @@ import { existsSync, readJSON } from 'fs-extra';
 import { join } from 'path';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { writeProjectEngineConfig } from '../../../../workflow/engine-selection';
 import { v4 } from 'node-uuid';
 
 // Mock dependencies
@@ -197,6 +198,27 @@ describe('Project', () => {
             const saved = JSON.parse(readFileSync(file, 'utf8'));
             expect(saved.creator.version).toBe('edited');
             expect(saved.engineSdk).toEqual({ selection, fallbackCli: { version: '0.2.0' } });
+        });
+
+        test('merges a full project snapshot with newer PinK bindings under the package lock', async () => {
+            const initial = { type: 'official', version: '4.0.0' } as const;
+            expect(await project.updateInfo('engineSdk.selection', initial)).toBe(true);
+            const snapshot = structuredClone(project.getInfo());
+            const selection = { type: 'custom', version: '4.0.1', dirName: 'team' } as const;
+            const fallbackCli = { version: '0.2.0' };
+            writeProjectEngineConfig(root, { selection, fallbackCli });
+
+            expect(await project.updateInfo({ ...snapshot, name: 'renamed' })).toBe(true);
+            expect(project.getInfo()).toEqual({ ...mockProjectInfo, name: 'renamed', engineSdk: { selection, fallbackCli } });
+            expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(project.getInfo());
+
+            // Changing the engine explicitly must still preserve a newer CLI fallback.
+            const nextCli = { version: '0.2.1' };
+            writeProjectEngineConfig(root, { fallbackCli: nextCli });
+            expect(await project.updateInfo({
+                ...project.getInfo(), engineSdk: { selection: initial, fallbackCli },
+            })).toBe(true);
+            expect(JSON.parse(readFileSync(file, 'utf8')).engineSdk).toEqual({ selection: initial, fallbackCli: nextCli });
         });
 
         test('updates the engineSdk selection as a nested project binding', async () => {

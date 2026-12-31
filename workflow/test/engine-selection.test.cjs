@@ -68,6 +68,36 @@ test('CLI startup error JSON is opt-in and only carries public failure fields', 
     });
 });
 
+test('MCP rejects malformed ports and scene worker settings with JSON before importing the project', t => {
+    const project = fixture(t);
+    write(project, 'package.json', { name: 'game' });
+    const script = `
+        const { Command } = require('commander');
+        const { McpServerCommand } = require('./src/commands/mcp-server');
+        require('./src/mcp/start-server').startServer = () => { throw new Error('Unexpected server startup'); };
+        const program = new Command();
+        new McpServerCommand(program).register();
+        program.parseAsync(process.argv.slice(1), { from: 'user' });
+    `;
+    for (const [option, value, code] of [
+        ['--port', '123abc', 'INVALID_PORT'],
+        ['--port', '1.1', 'INVALID_PORT'],
+        ['--scene-worker', 'invalid', 'INVALID_SCENE_WORKER_POLICY'],
+        ['--scene-idle-ms', 'invalid', 'INVALID_SCENE_WORKER_POLICY'],
+    ]) {
+        const result = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e', script,
+            '--', 'start-mcp-server', '--project', project, option, value], {
+            cwd: cli, encoding: 'utf8', timeout: 45000,
+            env: { ...process.env, TS_NODE_PROJECT: path.join(cli, 'tsconfig.json'), COCOS_CLI_ERROR_FORMAT: 'json' },
+        });
+        assert.equal(result.status, 1, result.stderr);
+        const failure = JSON.parse(result.stderr);
+        assert.equal(failure.type, 'startup-error');
+        assert.equal(failure.code, code);
+        assert.ok(failure.message);
+    }
+});
+
 test('standalone directory validation returns stable reasons without touching project or global configuration', t => {
     const { validateEngineDirectory: check } = require('cocos-cli/engine-selection');
     const root = fixture(t);
@@ -205,6 +235,41 @@ test('indistinguishable custom registrations cannot replace an active engine or 
     assert.equal(api.selectEngine({ explicitPath: second }).path, second);
 });
 
+test('an incomplete duplicate cannot invalidate an existing portable binding', t => {
+    const api = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const first = engine(root, 'a/engine');
+    const second = engine(root, 'b/engine');
+    api.addCustomEngine(first);
+    api.activateCustomEngine(first);
+    const previous = api.readGlobalEngineConfig();
+    write(second, 'engine-sdk.json', { schemaVersion: 1, revision: 'bad', engineVersion: '4.0.1' });
+    assert.equal(api.inspectCustomEngine(second).code, 'ENGINE_VERSION_MISMATCH');
+    assert.throws(() => api.addCustomEngine(second), { code: 'ENGINE_SELECTION_AMBIGUOUS' });
+    assert.throws(() => api.writeGlobalEngineConfig({ customEngines: [first, second] }), { code: 'ENGINE_SELECTION_AMBIGUOUS' });
+    assert.deepEqual(api.readGlobalEngineConfig(), previous);
+    assert.equal(api.selectEngine().path, first);
+});
+
+test('a removed project engine does not prevent selecting another version with the same directory name', async t => {
+    const api = require('cocos-cli/engine-selection');
+    const projectRoot = fixture(t);
+    write(projectRoot, 'package.json', {});
+    const first = engine(projectRoot, 'a/engine');
+    const second = engine(projectRoot, 'b/engine', '4.0.1');
+    const selector = api.createEngineSelector({ projectRoot });
+    selector.addCustomEngine(first);
+    selector.addCustomEngine(second);
+    const original = selector.activateCustomEngine(first);
+    await selector.removeCustomEngine(first);
+    assert.deepEqual(api.readProjectEngineConfig(projectRoot).selection, original);
+    assert.throws(() => selector.selectEngine(), { code: 'ENGINE_VERSION_MISMATCH' });
+    assert.deepEqual(selector.listCustomEngines(), [{ path: second, selected: false, status: 'ready', version: '4.0.1' }]);
+    assert.throws(() => selector.activateCustomEngine(second, { version: '4.0.0' }), { code: 'ENGINE_VERSION_MISMATCH' });
+    selector.activateCustomEngine(second, { version: '4.0.1' });
+    assert.equal(selector.selectEngine().path, second);
+});
+
 test('adding a custom directory cannot disable an existing official installation', t => {
     const api = require('cocos-cli/engine-selection');
     const root = fixture(t);
@@ -260,6 +325,21 @@ test('PinK keeps the registration if the host cannot trash the directory', async
     assert.ok(fs.existsSync(trash));
     assert.deepEqual(api.listCustomEngines(), []);
     assert.equal(api.readGlobalEngineConfig().selection, undefined);
+});
+
+test('removing a directory preserves a replacement activated while waiting for trash', async t => {
+    const api = require('cocos-cli/engine-selection');
+    const root = fixture(t);
+    const first = engine(root, 'a/engine');
+    const replacement = engine(root, 'b/engine');
+    api.addCustomEngine(first);
+    api.activateCustomEngine(first);
+    await api.removeCustomEngine(first, { trashItem: async target => {
+        fs.renameSync(target, path.join(root, 'trash'));
+        api.writeGlobalEngineConfig({ customEngines: [replacement] });
+        api.activateCustomEngine(replacement);
+    } });
+    assert.equal(api.selectEngine().path, replacement);
 });
 
 test('explicit > project > global > CLI local > built-in, with independent install roots', t => {
