@@ -87,6 +87,14 @@ function receiptSceneFormat({ sceneFormat = 'json' }) {
     return sceneFormat;
 }
 
+function receiptHosts({ hosts }) {
+    if (hosts !== undefined && (!Array.isArray(hosts) || !hosts.length || new Set(hosts).size !== hosts.length
+        || hosts.some(host => !['pink', 'codex', 'claude'].includes(host)))) {
+        throw new Error('保留无法识别的 Agent 安装记录：hosts');
+    }
+    return hosts;
+}
+
 // A CLI check can onboard a project from the preceding Node installer, even
 // though that project's own startup script predates the version check.
 function unversioned(project) {
@@ -108,7 +116,10 @@ function unversioned(project) {
     const pinkDocs = docs.layout === 'docs/game-agent/' + PACKAGE;
     if (!pinkDocs && docs.layout !== '.agents/skills/' + PACKAGE) return;
     const web = Boolean(receipt('web'));
-    return { pinkDocs, web, sceneFormat: receiptSceneFormat(docs), version: 'legacy', digest: sha(JSON.stringify(hashes)), hash: null };
+    // Keep host opt-in alongside the installed tools, just as the skill receipt
+    // owns the format. Losing the release record must not enable new hooks.
+    return { pinkDocs, web, hosts: receiptHosts(tools), sceneFormat: receiptSceneFormat(docs),
+        version: 'legacy', digest: sha(JSON.stringify(hashes)), hash: null };
 }
 
 function conflictPath(entry) {
@@ -150,6 +161,7 @@ function parseReceiptBytes(bytes) {
         || typeof data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(data.digest)) {
         throw new Error('保留无法识别的 Agent 安装记录');
     }
+    receiptHosts(data);
     const sceneFormat = receiptSceneFormat(data);
     const derived = (data.preservedGuides || [])
         .filter(entry => typeof entry === 'object' && entry.format !== sceneFormat)
@@ -174,6 +186,22 @@ function installed(project, allowLegacy = false) {
     return parseReceiptBytes(fs.readFileSync(file));
 }
 
+// Only infer a parent for an installed game. A nested package, checkout or
+// partial installation owns its own scope, even if it has no turn database.
+function playtestProject(cwd = process.cwd()) {
+    const start = fs.realpathSync.native(cwd);
+    for (let dir = start; ; dir = path.dirname(dir)) {
+        const manifest = lstat(path.join(dir, 'package.json'));
+        const state = lstat(path.join(dir, '.cocos-agent'));
+        if (state) {
+            if (dir !== start && state.isDirectory() && manifest?.isFile() && installed(dir)) return dir;
+            return start;
+        }
+        if (manifest || path.dirname(dir) === dir || ['.git', 'project.json', 'cocos.config.json'].some(
+            name => lstat(path.join(dir, name)))) return start;
+    }
+}
+
 // Keep the compiler location outside the game and any portable launcher.
 function registerDistribution(base, project, write = base.writeFile) {
     const root = base.HERE;
@@ -185,7 +213,9 @@ function registerDistribution(base, project, write = base.writeFile) {
 
 // The accepted distribution is independent of per-file ownership. A retained
 // local edit must neither become a shipped file nor trigger the next prompt.
-function record(base, project, previous, { version, digest }, { pinkDocs, web, sceneFormat, formatConflicts, preservedGuides }, write) {
+function record(base, project, previous, { version, digest }, {
+    pinkDocs, web, hosts = previous?.hosts, sceneFormat, formatConflicts, preservedGuides,
+}, write) {
     registerDistribution(base, project, write);
     const preserved = dedupeConflicts([
         ...(preservedGuides || []),
@@ -197,7 +227,7 @@ function record(base, project, previous, { version, digest }, { pinkDocs, web, s
         ...(formatConflicts || []).filter(entry => typeof entry === 'string' && !preservedFiles.has(entry)),
     ])];
     const payload = {
-        format: 1, version, digest, pinkDocs, web, sceneFormat,
+        format: 1, version, digest, pinkDocs, web, hosts, sceneFormat,
         formatConflicts: conflicts.length ? conflicts : undefined,
         preservedGuides: preserved.length ? preserved : undefined,
     };
@@ -287,4 +317,4 @@ function resolvePlaytestGuideOriginFormat({ filePath, sceneFormat, previousForma
     return matchesPrior ? (priorGuide?.format ?? previousFormat) : previousFormat;
 }
 
-module.exports = { MAX_RECEIPT_BYTES, conflictNames, conflictPath, inspectPlaytestGuideFormat, installed, isPlaytestGuide, markdownFiles, older, parseReceiptBytes, playtestGuideMatchesFormat, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, resolvePlaytestGuideOriginFormat, toolFile };
+module.exports = { MAX_RECEIPT_BYTES, conflictNames, conflictPath, inspectPlaytestGuideFormat, installed, isPlaytestGuide, markdownFiles, older, parseReceiptBytes, playtestGuideMatchesFormat, playtestProject, receiptHosts, receiptSceneFormat, record, registerDistribution, release, releaseFiles, releaseVersion, resolvePlaytestGuideOriginFormat, toolFile };

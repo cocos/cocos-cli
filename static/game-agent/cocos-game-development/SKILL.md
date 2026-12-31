@@ -3,7 +3,9 @@ name: cocos-game-development
 description: 在 Cocos 游戏、cocos-cli 和 cocos4 项目中开发玩法、场景、材质、引擎与小游戏，使用当前版本接口并按需学习能力变化。
 ---
 
-如果 PinK 已返回本轮 Cocos 开工检查状态，直接使用该结果。否则从目标工程根执行一次 `cocos tools engine-update check`。任务匹配下文的 `--task` 时直接追加该参数。已检查过且需要另一项指引时，用 `cocos tools engine-update task <任务名>`。
+版本不明或跨版本时，先运行 `cocos tools profile --guide`，只用对应版本指引。Creator 2.x 和 3.x 沿用原编辑器验证。
+
+如果 PinK 或其他宿主已返回本轮 Cocos 开工检查状态，直接使用该结果。否则从目标工程根执行一次 `cocos tools engine-update check`。任务匹配下文的 `--task` 时直接追加该参数。已检查过且需要另一项指引时，用 `cocos tools engine-update task <任务名>`。
 
 - 仅遇到 `AGENT_UPDATE` 时按[工具包更新](references/updates.md#工具包更新)询问并代办。引擎学习单独授权。
 - `CURRENT` 或 `DEFERRED` 直接开工。同一任务复用这次检查与已读指引。任务指引足以执行时，先在当前启动场景完成一次可操作的玩法，再按实际错误或 `API_UNRESOLVED` 查询单项能力。增量学习说明用于处理待确认或已经获准的更新。
@@ -17,6 +19,8 @@ description: 在 Cocos 游戏、cocos-cli 和 cocos4 项目中开发玩法、场
 
 | 当前需要完成的事 | 主题与入口 |
 | --- | --- |
+| 锁定 Game Goal、独立复核玩法、帧间隔或指定区域画面 | [目标和验收](references/web-playtest.md#可选的项目目标和验收) |
+| 查已打开场景中的节点、组件属性或资源 | `cocos tools headless snapshot --node <路径>`，有确定预期时用 `verify`。编辑态与游戏实测分开。 |
 | 在 PinK 新工程确认规则生效并验收首个可玩回合 | [PinK 接入与试玩验收](references/pink-playtest.md) |
 | 做按钮界面或键盘棋盘 | `--task ui-buttons` 或 `--task keyboard-grid` |
 | 从空白 3D 工程实现第一个可操作的关卡 | `--task first-playable-3d` · [从空 3D 场景到第一次可玩预览](references/first-playable-3d.md) |

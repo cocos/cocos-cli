@@ -29,6 +29,8 @@ export function runGameTool(path: string, args: string[]): void {
 }
 
 const commands = [
+    ['profile', 'game-profile.cjs', 'Identify the game version and the applicable knowledge and build path'],
+    ['headless', 'headless.cjs', 'Inspect and verify a live Cocos editor backend without a GUI'],
     ['engine-update', 'engine-update.cjs', 'Check the project SDK and manage incremental engine knowledge'],
     ['capabilities', 'capabilities.cjs', 'Query the capabilities of the installed engine and CLI'],
     ['check-assets', 'check-assets.cjs', 'Validate staged Cocos assets and their metadata'],
@@ -46,7 +48,7 @@ export class ToolsCommand extends BaseCommand {
             tools.command(name).description(description).helpOption(false).allowUnknownOption()
                 .argument('[args...]')
                 .action((args: string[]) => {
-                    if (name === 'engine-update' || name === 'capabilities') {
+                    if (name === 'profile' || name === 'engine-update' || name === 'capabilities') {
                         args = [...gameSdkArgs(), ...args];
                     }
                     if (name === 'playtest-gate') {

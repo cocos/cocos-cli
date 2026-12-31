@@ -6,7 +6,8 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
 const { sourceFingerprint } = require('../scripts/project-files.cjs');
-const { projectSceneFormat } = require('../scripts/engine-selection.cjs');
+const { validateScenePaths } = require('../scripts/playtest-plan.cjs');
+const { mergeSection, projectSceneFormat } = require('../scripts/engine-selection.cjs');
 const { conflictNames, installed, playtestGuideMatchesFormat, receiptSceneFormat } = require('../scripts/agent-release.cjs');
 
 const WEB_GUIDE = '.cocos-agent/web-playtest.md';
@@ -127,4 +128,104 @@ function openState(file, applicationId, schema) {
     }
 }
 
-module.exports = { assertUnlinked, fileInfo, openState, playtestGuide, sha, sourceFingerprint };
+function unmigratedRootSceneFormat(root, activeFormat) {
+    const rootFile = path.join(root, 'cocos.config.json');
+    const isPlain = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+    let rootConfig;
+    try {
+        rootConfig = JSON.parse(fs.readFileSync(rootFile, 'utf8').replace(/^\uFEFF/, ''));
+    } catch (error) {
+        if (error?.code === 'ENOENT') return null;
+        return 'corrupt';
+    }
+    if (!isPlain(rootConfig)) return 'corrupt';
+    const hasRootFormat = Object.hasOwn(rootConfig, 'sceneFormat')
+        || (isPlain(rootConfig.project) && Object.hasOwn(rootConfig.project, 'sceneFormat'));
+    if (!hasRootFormat) return null;
+    let settingsConfig = {};
+    const settingsFile = path.join(root, 'settings/cocos.config.json');
+    try {
+        const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''));
+        if (!isPlain(parsed)) return 'corrupt';
+        settingsConfig = parsed;
+    } catch (error) {
+        if (error?.code !== 'ENOENT') return 'corrupt';
+    }
+    const merged = mergeSection(rootConfig, settingsConfig);
+    const mergedCandidates = [];
+    if (Object.hasOwn(merged, 'sceneFormat')) mergedCandidates.push(merged.sceneFormat);
+    if (isPlain(merged.project) && Object.hasOwn(merged.project, 'sceneFormat')) {
+        mergedCandidates.push(merged.project.sceneFormat);
+    }
+    if (!mergedCandidates.length) return null;
+    for (const candidate of mergedCandidates) {
+        if (candidate !== 'text' && candidate !== 'json') return 'corrupt';
+    }
+    const effective = mergedCandidates[0];
+    return effective === activeFormat ? null : effective;
+}
+
+function playtestFormat(root) {
+    const format = projectSceneFormat(root, { strict: true });
+    const legacyFormat = unmigratedRootSceneFormat(root, format);
+    if (legacyFormat) {
+        throw new Error(legacyFormat === 'corrupt'
+            ? '检测到根目录 cocos.config.json 含无效或无法解析的 sceneFormat 配置。请先修复或迁移到 settings/cocos.config.json 后再运行试玩。'
+            : `检测到根目录 cocos.config.json 含未迁移的 sceneFormat=${legacyFormat}（与当前 settings 配置 ${format} 不一致）。请先将根目录 cocos.config.json 迁移到 settings/cocos.config.json 后再运行试玩。`);
+    }
+    return format;
+}
+
+function readPlanFile(root, file, { bindingOnly = false } = {}) {
+    // Binding ties requirements to the prompt, even before a scene exists.
+    const format = bindingOnly ? undefined : playtestFormat(root);
+    const relative = path.relative(root, file);
+    assertUnlinked(root, relative);
+    const info = fs.statSync(file, { throwIfNoEntry: false });
+    if (!info?.isFile()) return {};
+    if (info.size > 128000) throw new Error('验收方案超过 128 KB');
+    const planBytes = fs.readFileSync(file);
+    let plan;
+    try { plan = JSON.parse(planBytes.toString('utf8')); }
+    catch { throw new Error(`请核对 ${relative} 的 JSON 格式。`); }
+    if (!bindingOnly) validateScenePaths(plan, format);
+    return { plan, planBytes };
+}
+
+function plan(root, options) {
+    const file = path.join(root, 'settings/game-agent-playtest.json');
+    const { plan: data, planBytes } = readPlanFile(root, file, options);
+    if (!planBytes) throw new Error('请核对 settings/game-agent-playtest.json，' + playtestGuide(root).note);
+    if (!Array.isArray(data?.steps)) throw new Error('验收方案缺少 steps。');
+    return { digest: sha(planBytes), data };
+}
+
+// Resolve the plan against this project for both build and independent QA.
+// The launch path is always first. Never infer a scene asset from its basename.
+function projectScenes(root, data) {
+    validateScenePaths(data, playtestFormat(root));
+    const scenes = [];
+    const ids = new Set();
+    for (const name of new Set([data.scene, ...(data.extraScenes ?? [])])) {
+        // projectSnapshot and the build copy both follow individual asset file links.
+        const scene = path.join(root, name);
+        const meta = scene + '.meta';
+        if (!fs.statSync(scene, { throwIfNoEntry: false })?.isFile() || !fs.statSync(meta, { throwIfNoEntry: false })?.isFile()) {
+            throw new Error(`请核对工程场景及其 .meta：${name}`);
+        }
+        let uuid;
+        try { uuid = JSON.parse(fs.readFileSync(meta, 'utf8'))?.uuid; }
+        catch { throw new Error(`无法读取场景 UUID：${name}.meta`); }
+        if (typeof uuid !== 'string' || !uuid.trim() || uuid !== uuid.trim() || ids.has(uuid)) {
+            throw new Error(`场景 .meta 的 UUID 缺失、无效或重复：${name}`);
+        }
+        ids.add(uuid);
+        scenes.push({ url: `db://${name}`, uuid });
+    }
+    return scenes;
+}
+
+module.exports = {
+    assertUnlinked, fileInfo, openState, plan, playtestGuide, projectScenes, readPlanFile,
+    sha, sourceFingerprint, unmigratedRootSceneFormat,
+};

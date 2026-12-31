@@ -14,7 +14,7 @@ const bundle = `static/game-tools/${skill}`;
 const knowledge = `static/game-agent/${skill}`;
 const read = file => fs.readFileSync(file, 'utf8');
 
-function fixture(t, layout = 'docs/game-agent') {
+function fixture(t, layout = 'docs/game-agent', installOptions = []) {
     const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'cocos-agent-update-')));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const home = join(root, 'user home');
@@ -51,7 +51,7 @@ function fixture(t, layout = 'docs/game-agent') {
     const tools = join(game, 'tools', skill);
     const update = join(cli, bundle, 'scripts/agent-update.cjs');
     const embedded = join(tools, 'scripts/agent-update.cjs');
-    run(join(cli, bundle, 'setup.cjs'), [game]);
+    run(join(cli, bundle, 'setup.cjs'), [game, ...installOptions]);
     assert.ok(JSON.parse(read(release)));
 
     function startup(prompt = 'Explain the scene') {
@@ -76,6 +76,71 @@ function setFormat(game, sceneFormat) {
     fs.mkdirSync(join(game, 'settings'), { recursive: true });
     fs.writeFileSync(join(game, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat }));
 }
+
+test('host-only installs retain registered hosts and local guide ownership across format upgrades', t => {
+    const { cli, game, tools, docs, release, update, embedded, run } = fixture(t, 'docs/game-agent', ['--host', 'codex']);
+    const setup = join(cli, bundle, 'setup.cjs');
+    const config = join(game, '.codex/hooks.json');
+    const original = read(config);
+    const guide = '.cocos-agent/web-playtest.md';
+    const edited = read(join(game, guide)) + '\n<!-- local playtest note -->\n';
+    fs.writeFileSync(join(game, guide), edited);
+    // Pre-merge host receipts have no sceneFormat. They still describe a JSON installation.
+    for (const file of [release, join(game, '.cocos-agent/skill-install.json')]) {
+        const record = JSON.parse(read(file));
+        delete record.sceneFormat;
+        fs.writeFileSync(file, JSON.stringify(record));
+    }
+    const check = (hosts, format) => {
+        const record = JSON.parse(read(release));
+        assert.deepEqual(record.hosts, hosts);
+        assert.equal(record.sceneFormat, format);
+        assert.equal(read(config), original);
+        assert.equal(fs.existsSync(join(game, '.github/hooks')), false);
+        assert.equal(fs.existsSync(join(game, '.vscode/settings.json')), false);
+        assert.equal(Object.keys(JSON.parse(read(join(game, '.cocos-agent/web-install.json'))))
+            .some(name => name.startsWith('.github/')), false);
+        assert.equal(read(join(game, guide)), edited);
+        assert.equal(read(join(docs, 'references/web-playtest.md')).includes('Main.tscene'), format === 'text');
+        assert.equal(record.preservedGuides.find(entry => entry.file === guide)?.format, 'json');
+        assert.deepEqual(record.formatConflicts ?? [], format === 'text' ? [guide] : []);
+        assert.equal(require(join(tools, 'scripts/agent-release.cjs')).playtestProject(join(game, 'assets')), game);
+    };
+    setFormat(game, 'text');
+    assert.match(run(embedded, ['--confirm', notice(run(update))]), /AGENT_UPDATED/);
+    check(['codex'], 'text');
+    run(setup, [game, '--host', 'claude', '--upgrade']);
+    check(['codex', 'claude'], 'text');
+    const claude = read(join(game, '.claude/settings.json'));
+    // Recovering the release from the file manifests must not opt in to PinK.
+    fs.unlinkSync(release);
+    run(setup, [game, '--upgrade']);
+    check(['codex', 'claude'], 'text');
+    setFormat(game, 'json');
+    assert.match(run(embedded, ['--confirm', notice(run(update))]), /AGENT_UPDATED/);
+    check(['codex', 'claude'], 'json');
+    assert.equal(read(join(game, '.claude/settings.json')), claude);
+    assert.match(run(update), /AGENT_CURRENT/);
+});
+
+test('invalid host selections cannot authorize a format or workspace change during recovery', t => {
+    const { cli, game, release, update, run } = fixture(t, 'docs/game-agent', ['--host', 'claude']);
+    const manifest = join(game, '.cocos-agent/tools-install.json');
+    const config = join(game, '.claude/settings.json');
+    const original = read(config);
+    setFormat(game, 'text');
+    for (const [file, hosts] of [[release, ['invalid']], [manifest, []]]) {
+        if (file === manifest) fs.unlinkSync(release);
+        const invalid = JSON.stringify({ ...JSON.parse(read(file)), hosts });
+        fs.writeFileSync(file, invalid);
+        assert.match(run(update, [], { reject: true }), /hosts/);
+        assert.match(run(join(cli, bundle, 'setup.cjs'), [game, '--upgrade'], { reject: true }), /hosts/);
+        assert.equal(read(file), invalid);
+        assert.equal(read(config), original);
+        assert.equal(fs.existsSync(join(game, '.github/hooks')), false);
+        assert.equal(JSON.parse(read(join(game, '.cocos-agent/skill-install.json'))).sceneFormat, 'json');
+    }
+});
 
 test('format-only updates replace both guides and their ownership receipts in either direction', t => {
     const { game, docs, release, run, update, embedded, startup } = fixture(t);

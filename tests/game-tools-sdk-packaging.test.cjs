@@ -12,6 +12,7 @@ const bundle = 'static/game-tools/cocos-game-development';
 const knowledge = 'static/game-agent/cocos-game-development';
 const required = [`${bundle}/setup.cjs`, `${bundle}/scripts/engine-update.cjs`, `${bundle}/scripts/engine-state.cjs`,
     `${bundle}/scripts/project-files.cjs`, `${bundle}/scripts/playtest-build.cjs`, `${bundle}/scripts/playtest-control.cjs`,
+    `${bundle}/scripts/playtest-budget.cjs`, `${bundle}/scripts/playtest-quality.cjs`, `${bundle}/web-playtest/pixels.cjs`,
     `${bundle}/scripts/playtest-inputs.cjs`, `${bundle}/scripts/playtest-modules.cjs`, `${bundle}/scripts/playtest-templates.cjs`,
     `${bundle}/scripts/agent-update.cjs`, `${bundle}/scripts/agent-release.cjs`,
     `${bundle}/web-playtest/client.cjs`, `${bundle}/web-playtest/build-inputs.cjs`, `${knowledge}/SKILL.md`];
@@ -139,6 +140,9 @@ function verifyRuntime(output) {
     for (const [script, usage] of [
         ['setup.cjs', /cocos agent install/],
         ['scripts/agent-update.cjs', /cocos agent update/],
+        ['scripts/game-profile.cjs', /cocos tools profile/],
+        ['scripts/game-goal.cjs', /cocos agent goal/],
+        ['scripts/headless.cjs', /cocos tools headless/],
         ['scripts/engine-update.cjs', /cocos tools engine-update/],
         ['scripts/playtest-gate.cjs', /cocos tools playtest-gate/],
         ['scripts/playtest-web.cjs', /playtest-web\.cjs/],

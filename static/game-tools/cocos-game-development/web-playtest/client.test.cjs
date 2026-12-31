@@ -237,6 +237,27 @@ test('migrates only unmodified legacy preview scripts and reuses the project sta
     assert.equal(fs.readFileSync(path.join(root, pin), 'utf8').trim(), sha(fs.readFileSync(launcher)));
 });
 
+test('a session below a Codex layer can still need the old Web launcher and its pin', t => {
+    const { root, put } = fixture(t);
+    const old = 'tools/cocos-game-development/web-playtest/bench-preview.py';
+    const original = 'old client\n';
+    const pinned = sha(original) + '\n';
+    const launcher = put(old, original);
+    const pin = put(installer.PREVIEW_PIN, pinned);
+    const files = { [old]: sha(original), [installer.PREVIEW_PIN]: sha(pinned) };
+    const receipt = put('.cocos-agent/web-install.json', JSON.stringify(files));
+    const settings = put('tools/.codex/config.toml', 'command = "python3 web-playtest/bench-preview.py"\n');
+    const cleanup = () => installClient(root, null, { upgrade: true, cleanupLegacy: true });
+    assert.throws(cleanup, /自动化仍引用/);
+    assert.equal(fs.readFileSync(launcher, 'utf8'), original);
+    assert.equal(fs.readFileSync(pin, 'utf8'), pinned);
+    assert.deepEqual(installer.readJSON(receipt), files);
+    fs.unlinkSync(settings);
+    cleanup();
+    assert.equal(fs.existsSync(launcher), false);
+    assert.notEqual(fs.readFileSync(pin, 'utf8'), pinned);
+});
+
 test('manual Web upgrades restore the launcher and pin on receipt failure and keep concurrent edits', t => {
     const { root, put } = fixture(t);
     installClient(root);
@@ -405,7 +426,7 @@ test('a managed SDK switch after the Web output invalidates the current attempt'
     put(path.relative(root, profile), JSON.stringify(settings));
     put('assets/Main.scene', '[]');
     put('assets/Main.scene.meta', '{"uuid":"main"}');
-    put('settings/game-agent-playtest.json', '{"scene":"assets/Main.scene"}');
+    put('settings/game-agent-playtest.json', '{"scene":"assets/Main.scene","steps":[{}]}');
     for (const dir of ['first', 'second']) put(dir + '/packages/engine/package.json', '{}');
     put('first/dist/cli.js', `
         const fs = require('node:fs');
@@ -418,8 +439,10 @@ test('a managed SDK switch after the Web output invalidates the current attempt'
     `);
     put('second/dist/cli.js', 'process.exitCode = 1;');
     const browser = `
-        if (process.argv[3]) require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'),
-            JSON.stringify({ status: 'PASS', diagnostic: '', screenshots: [] }));
+        if (!process.argv[3]) process.stdout.write('2560');
+        else require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'),
+            JSON.stringify({ status: 'PASS', diagnostic: '', screenshots: [], scene: 'assets/Main.scene',
+                launchScenes: Array(2).fill({ name: 'Main', uuid: process.argv[8] }) }));
     `;
     const driver = put('driver.cjs', `void require(${JSON.stringify(require.resolve('./client.cjs'))}).main([], {
         root: process.cwd(), clientFile: __filename, browser: ${JSON.stringify(browser)}
@@ -466,6 +489,11 @@ test('browser time covers long controls within the remaining request budget', ()
     assert(replayTimeout(120000, 450000) > 120000);
     assert.equal(replayTimeout(70000, 115000), 85000);
     assert.equal(replayTimeout(120000, 115000), 0);
+    assert.equal(replayTimeout(420000, 450000), 0);
+    assert.equal(replayTimeout(419999, 450000), 420000);
+    // A plan can fit the full request but exceed what remains after a build.
+    assert.equal(replayTimeout(396800, 426800), 0);
+    assert.equal(replayTimeout(396800, 426801), 396801);
 });
 
 test('a verification deadline cannot produce a partial reusable SDK identity', t => {
@@ -498,7 +526,7 @@ function splitFixture(t, { nested = false } = {}) {
     put('games/demo/assets/Main.scene.meta', '{"uuid":"main"}');
     put('games/demo/assets/Rules.js', "module.exports = require('game-rules');");
     const config = put('games/demo/settings/cocos.config.json', JSON.stringify({ engineSdk: { path: engineA } }));
-    put('games/demo/settings/game-agent-playtest.json', '{"scene":"assets/Main.scene"}');
+    put('games/demo/settings/game-agent-playtest.json', '{"scene":"assets/Main.scene","steps":[{}]}');
     const rules = put('node_modules/game-rules/index.js', 'module.exports = true;');
     assert(!fs.existsSync(path.join(root, 'node_modules')));
     sdkFile('package.json', '{"name":"cocos-cli","version":"1"}');
@@ -536,13 +564,24 @@ function splitFixture(t, { nested = false } = {}) {
         fs.writeFileSync(path.join(output, 'index.html'), enabled ? path.basename(engine) : 'disabled');
     `);
     const browser = `
-        if (process.argv[3]) (async () => {
+        if (!process.argv[3]) process.stdout.write(process.env.FIXTURE_BUDGET ?? '2560');
+        else (async () => {
             const body = await (await fetch(process.argv[3])).text();
             if (process.env.FIXTURE_EDIT_DURING_REPLAY) {
                 require('node:fs').appendFileSync(process.env.FIXTURE_EDIT_DURING_REPLAY, 'changed');
             }
             const status = body === 'engine A' ? 'PASS' : 'FAIL';
-            const data = { status, diagnostic: body, localResourcesOnly: true, screenshots: [] };
+            const { scene, quality } = JSON.parse(require('node:fs').readFileSync(process.argv[2]));
+            const data = { status, diagnostic: body, localResourcesOnly: true, screenshots: [], scene,
+                launchScenes: Array(2).fill({ name: 'Main', uuid: process.env.FIXTURE_SCENE || process.argv[8] }) };
+            if (process.env.FIXTURE_QUALITY) {
+                data.quality = { status: 'PASS', screenshot: 'game-only.png',
+                    visual: quality.visual.map(target => ({ ...target, tolerance: 12, status, matched: 1, pixels: 2, ratio: 0.5 })) };
+                if (quality.performance) data.quality.performance = { ...quality.performance, status, p95Ms: 16,
+                    intervalsMs: Array(quality.performance.samples).fill(16) };
+                data.screenshots.push('game-only.png');
+                require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'game-only.png'), 'fixture');
+            }
             require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'), JSON.stringify(data));
             process.exitCode = status === 'PASS' ? 0 : 1;
         })();
@@ -581,6 +620,89 @@ function splitFixture(t, { nested = false } = {}) {
     return { root, workspace, sdkFile, cli, driver, rules, engineA, engineB, explicit, client, run, withHost };
 }
 
+test('invalid replay estimates cannot bypass preflight or start a build', async t => {
+    const { client } = splitFixture(t);
+    for (const value of [' ', 'NaN', '-1', '0', '420000']) {
+        const { exitCode, output, errors } = await collect(client([], { FIXTURE_BUDGET: value }));
+        assert.equal(exitCode, 2, errors + output);
+        const receipt = JSON.parse(output);
+        assert.equal(receipt.stage, 'plan');
+        assert.equal(receipt.execution, 'NOT_STARTED');
+        assert.equal(receipt.build_exit_code, null);
+        assert.match(receipt.diagnostic, value === '420000' ? /时间不足/ : /有效的试玩时间预算/);
+    }
+});
+
+test('a fresh or cached PASS needs launch UUID evidence even without quality checks', async t => {
+    const { root, engineA, client, run } = splitFixture(t);
+    const wrong = await collect(client([], { FIXTURE_SCENE: 'same-name-other-uuid' }));
+    assert.equal(wrong.exitCode, 2, wrong.errors + wrong.output);
+    assert.match(JSON.parse(wrong.output).diagnostic, /UUID/);
+    const first = await run(engineA);
+    assert.equal((await run(engineA)).reused, true);
+    const latest = path.join(root, 'temp/game-agent-web/latest.json');
+    const entry = JSON.parse(fs.readFileSync(latest));
+    const evidence = path.join(root, first.evidence);
+    const report = JSON.parse(fs.readFileSync(evidence));
+    assert.equal(report.launchScenes[0].uuid, 'main');
+    delete report.launchScenes;
+    fs.writeFileSync(evidence, JSON.stringify(report));
+    entry.artifacts['browser.json'] = sha(fs.readFileSync(evidence));
+    fs.writeFileSync(latest, JSON.stringify(entry));
+    const fresh = await run(engineA);
+    assert.equal(fresh.reused, false);
+    assert.notEqual(fresh.evidence, first.evidence);
+    fs.writeFileSync(path.join(root, 'assets/Main.scene.meta'), '{}');
+    const missing = JSON.parse((await collect(client())).output);
+    assert.equal(missing.stage, 'plan');
+    assert.equal(missing.status, 'UNVERIFIED');
+    assert.equal(missing.build_exit_code, null);
+});
+
+test('quality binds visuals to the exact SDK and plan and never reuses a frame sample', async t => {
+    const { root, engineA, engineB, client, run, explicit } = splitFixture(t);
+    const plan = path.join(root, 'settings/game-agent-playtest.json');
+    const save = quality => fs.writeFileSync(plan, JSON.stringify({ scene: 'assets/Main.scene', steps: [{}], quality }));
+    const visual = [{ region: [0, 0, 1, 1], color: [0, 200, 80], minRatio: 0.1 }];
+    save({ visual });
+    const missing = await collect(client());
+    assert.equal(missing.exitCode, 2);
+    assert.equal(JSON.parse(missing.output).status, 'UNVERIFIED');
+    const env = { FIXTURE_QUALITY: '1' };
+    const first = await run(engineA, { env });
+    assert.equal(first.reused, false);
+    assert.equal(first.build_identity, undefined);
+    const latestPath = path.join(root, 'temp/game-agent-web/latest.json');
+    const stale = JSON.parse(fs.readFileSync(latestPath));
+    fs.writeFileSync(path.join(root, '.cocos-agent/game-goal.sqlite3'), '');
+    const reused = await run(engineA, { env });
+    assert.equal(reused.reused, true);
+    assert.equal(reused.build_identity, stale.key);
+    assert.match(reused.build_inputs, /^[a-f0-9]{64}$/);
+    const evidence = path.join(root, first.evidence);
+    const invalid = JSON.parse(fs.readFileSync(evidence));
+    invalid.quality.visual[0].matched = 0;
+    fs.writeFileSync(evidence, JSON.stringify(invalid));
+    stale.artifacts['browser.json'] = sha(fs.readFileSync(evidence));
+    fs.writeFileSync(latestPath, JSON.stringify(stale));
+    assert.equal((await run(engineA, { env })).reused, false);
+    visual[0].minRatio = 0.2;
+    save({ visual });
+    assert.equal((await run(engineA, { env })).reused, false);
+    assert.equal((await run(engineB, { env, args: explicit })).reused, false);
+    save({ visual, performance: { samples: 20, maxP95Ms: 40 } });
+    const timed = await run(engineA, { env });
+    const next = await run(engineA, { env });
+    assert.equal(next.reused, false);
+    assert.notEqual(timed.evidence, next.evidence);
+    assert.match(next.build_inputs, /^[a-f0-9]{64}$/);
+    const latest = JSON.parse(fs.readFileSync(latestPath));
+    assert.match(next.build_identity, /^[a-f0-9]{64}$/);
+    assert.equal(next.build_identity, latest.key);
+    assert.equal(latest.result.evidence, next.evidence);
+    assert.equal(latest.artifacts['browser.json'], sha(fs.readFileSync(path.join(root, next.evidence))));
+});
+
 test('a text plan looks up its original file and checks extra scene metadata before building', async t => {
     const { root, engineA, client } = splitFixture(t);
     fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: engineA }, sceneFormat: 'text' }));
@@ -596,14 +718,17 @@ test('a text plan looks up its original file and checks extra scene metadata bef
 test('direct and hosted Web builds accept text scenes and reject a mismatched extra scene', async t => {
     const { root, engineA, run, client, withHost } = splitFixture(t);
     fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: engineA }, sceneFormat: 'text' }));
-    const plan = { scene: 'assets/Main.tscene', extraScenes: ['assets/Next.tscene'] };
+    const plan = { scene: 'assets/Main.tscene', extraScenes: ['assets/Next.tscene'], steps: [{}] };
     const file = path.join(root, 'settings/game-agent-playtest.json');
     for (const name of [plan.scene, ...plan.extraScenes]) {
         fs.writeFileSync(path.join(root, name), 'format: tscene\n.: {}\n');
         fs.writeFileSync(path.join(root, name + '.meta'), JSON.stringify({ uuid: path.basename(name) }));
     }
     fs.writeFileSync(file, JSON.stringify(plan));
-    await run(engineA);
+    const direct = await run(engineA);
+    const report = JSON.parse(fs.readFileSync(path.join(root, direct.evidence)));
+    assert.equal(report.scene, plan.scene);
+    assert.deepEqual(report.launchScenes, Array(2).fill({ name: 'Main', uuid: 'Main.tscene' }));
     await withHost({}, async () => {
         assert.equal((await run(engineA)).transport, 'project-host');
         fs.writeFileSync(file, JSON.stringify({ ...plan, extraScenes: ['assets/Main.scene'] }));
@@ -952,6 +1077,29 @@ test('hoisted imports invalidate the actual build without a local dependency lin
     assert.equal((await run(engineA)).reused, false);
 });
 
+test('Goal requests negotiate the full build environment without changing ordinary preview routing', async t => {
+    const { root, run, engineA, withHost } = splitFixture(t);
+    const host = { TERM_PROGRAM: 'Apple_Terminal', GAME_VARIANT: 'blue' };
+    const caller = { ...host, TERM_PROGRAM: 'vscode' };
+    const goal = ['--goal'];
+    await withHost({ env: host }, async () => {
+        assert.equal((await run(engineA, { env: caller })).transport, 'project-host');
+        const foreground = await run(engineA, { env: caller, args: ['--prepare-engine', ...goal] });
+        assert.equal(foreground.transport, undefined);
+        assert.equal(foreground.reused, false);
+        const repeated = await run(engineA, { env: caller, args: goal });
+        assert.equal(repeated.reused, true);
+        assert.equal(repeated.evidence, foreground.evidence);
+        assert.equal((await run(engineA, { env: host, args: goal })).transport, 'project-host');
+        const changed = await run(engineA, { env: { ...host, GAME_VARIANT: 'green' }, args: goal });
+        assert.equal(changed.transport, undefined);
+        assert.equal(changed.reused, false);
+        const db = openState(path.join(root, 'temp/game-agent-web/host.sqlite3'), 0x43574831);
+        try { assert.equal(db.prepare('SELECT count(*) AS n FROM requests').get().n, 0); }
+        finally { db.close(); }
+    });
+});
+
 test('clients bypass active leases issued before engine identity negotiation', async t => {
     const { root, run, engineA, engineB, explicit } = splitFixture(t);
     const folder = path.join(root, 'temp/game-agent-web');
@@ -1078,7 +1226,7 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
     linkDependency(path.join(root, dependency));
     put('assets/Main.scene', '[]');
     put('assets/Main.scene.meta', '{"uuid":"fixture-scene"}');
-    put('settings/game-agent-playtest.json', JSON.stringify({ scene: 'assets/Main.scene' }));
+    put('settings/game-agent-playtest.json', JSON.stringify({ scene: 'assets/Main.scene', steps: [{}] }));
     sdkFile('packages/engine/package.json', '{"version":"4.0"}');
     const index = sdkFile('packages/engine/editor/library/.internal-info.json', '{"assetCount":1}');
     const original = 'module.exports = "isolated SDK output";';
@@ -1115,7 +1263,8 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
         }
     `);
     const browser = `
-        if (process.argv[3]) {
+        if (!process.argv[3]) process.stdout.write('2560');
+        else {
             (async () => {
                 const response = await fetch(process.argv[3]);
                 const valid = require(process.argv[5]) && response.ok && await response.text() === 'isolated SDK output valid';
@@ -1124,7 +1273,8 @@ test('builds in a disposable copy and invalidates a receipt when evidence or bui
                 const status = valid ? 'PASS' : 'FAIL';
                 const diagnostic = valid ? 'stub replay' : 'Bad served output';
                 const localResourcesOnly = !process.env.COCOS_TEST_REMOTE_RULES;
-                writeFileSync(join(process.argv[4], 'browser.json'), JSON.stringify({ status, diagnostic, screenshots: [], localResourcesOnly }));
+                writeFileSync(join(process.argv[4], 'browser.json'), JSON.stringify({ status, diagnostic, screenshots: [], localResourcesOnly,
+                    scene: 'assets/Main.scene', launchScenes: Array(2).fill({ name: 'Main', uuid: process.argv[8] }) }));
                 process.exitCode = valid ? 0 : 1;
             })().catch(error => { console.error(error.message); process.exitCode = 2; });
         }

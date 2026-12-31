@@ -7,18 +7,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Worker } = require('node:worker_threads');
-const { matchesPlaytestEngine, mergeSection, projectSceneFormat, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
+const { matchesPlaytestEngine, realPath, resolvePlaytestEngine, sdkComponentManagerPath } = require('../scripts/engine-selection.cjs');
 const { buildPlatform, projectPlan, projectSnapshot } = require('../scripts/project-files.cjs');
+const { buildEnvironment, executionKey, matchesLaunchScenes, receiptKeyFor, toolKey } = require('../scripts/playtest-identity.cjs');
 const { inputFingerprint, sameBuildSources } = require('../scripts/playtest-inputs.cjs');
+const { validateEvidence } = require('../scripts/playtest-quality.cjs');
+const { requestTimeoutMs, replayTimeout } = require('../scripts/playtest-budget.cjs');
 const { serveFiles } = require('../scripts/serve-web.cjs');
 const { buildInputFingerprint } = require('./build-inputs.cjs');
 const { locateBrowser } = require('./portable-tools.cjs');
-const { assertUnlinked, fileInfo, openState, playtestGuide, sha, sourceFingerprint } = require('./web-source.cjs');
+const { assertUnlinked, fileInfo, openState, playtestGuide, projectScenes, readPlanFile, sha, sourceFingerprint, unmigratedRootSceneFormat } = require('./web-source.cjs');
 
 const CODE = { PASS: 0, FAIL: 1, UNVERIFIED: 2 };
-const GUIDE = '.cocos-agent/web-playtest.md';
-const requestTimeoutMs = 450000;
-const splitPlan = '剩余试玩时间不足以完成所有对照观察。请拆分验收方案后重试。';
+const insufficientTime = '剩余试玩时间不足以完成所有对照观察。请保留已锁定的验收条件。若需拆分方案，先与开发者确认。';
 const runMarker = 'cocos-web-playtest-v1';
 const retainedNames = /^(?:\.web-playtest-run|build\.log|browser\.json|start\.png|game-only\.png|step-\d+\.png|hud-(?:player|reference-on|reference-off|reference-restored|node-\d+-hidden)\.png)$/;
 
@@ -199,7 +200,7 @@ function cacheEntry(file) {
     return {};
 }
 
-function reusedReceipt(previous, identity, root, artifacts, source, planDigest, tools) {
+function reusedReceipt(previous, identity, root, artifacts, source, planDigest, tools, plan, startScene) {
     try {
         if (previous?.key !== identity) return undefined;
         const { result } = previous;
@@ -213,6 +214,12 @@ function reusedReceipt(previous, identity, root, artifacts, source, planDigest, 
                 return name === path.basename(name) && retainedNames.test(name) && fileInfo(file)?.isFile() &&
                     sha(fs.readFileSync(file)) === digest;
             })) {
+            if (result.status === 'PASS') {
+                if (!previous.artifacts['browser.json'] || (plan.quality?.visual && !previous.artifacts['game-only.png'])) return;
+                const report = JSON.parse(fs.readFileSync(path.join(folder, 'browser.json'), 'utf8'));
+                if (report.status !== 'PASS' || !matchesLaunchScenes(plan, report, startScene)) return;
+                if (plan.quality) validateEvidence(plan.quality, report.quality);
+            }
             // Only the original call created these files. Reusing the evidence
             // must never explain another change to project dependencies.
             const reused = { ...result, reused: true };
@@ -255,30 +262,16 @@ function saveCache(artifacts, last, value) {
     } finally { fs.rmSync(pending, { force: true }); }
 }
 
-function buildEnvironment(node, sdk) {
-    const env = { ...process.env };
-    // The per-run scratch paths are assigned after the cache lookup.
-    for (const key of Object.keys(env)) {
-        if (['TMPDIR', 'TMP', 'TEMP'].includes(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
-    }
-    const pathVariable = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
-    // Both the CLI and Stop launch this Node. Normalize the environment passed
-    // to the build itself, preserving the first occurrence of every search path.
-    const search = [path.dirname(node), path.join(sdk, 'node_modules/.bin'), ...(env[pathVariable]?.split(path.delimiter) ?? [])];
-    env[pathVariable] = [...new Set(search)].join(path.delimiter);
-    if (process.platform !== 'win32') {
-        // The build starts a Node process directly, independent of the shell
-        // that dispatched the author command or the Stop event.
-        env._ = node;
-        delete env.SHLVL;
-    }
-    return env;
+function attachGoalIdentity(root, result, inputs, identity) {
+    if (!fileInfo(path.join(root, '.cocos-agent/game-goal.sqlite3'))?.isFile()) return;
+    result.build_inputs = inputs.digest;
+    if (identity && result.local_resources_only) result.build_identity = identity;
 }
 
 function activeTools(context, resolved = resolvePlaytestEngine(context.root, context)) {
-    const { playwright, chrome } = context.tools ?? locateBrowser(context.root, resolved);
-    const key = sha(JSON.stringify([resolved.engineKey, resolved.node, playwright, chrome]));
-    return { ...resolved, playwright, chrome, key };
+    const { playwright, chrome } = context.tools?.chrome ? context.tools : locateBrowser(context.root, resolved);
+    const tools = { ...resolved, playwright, chrome };
+    return { ...tools, key: toolKey(tools) };
 }
 
 function sameBinding(context, tools) {
@@ -286,79 +279,13 @@ function sameBinding(context, tools) {
     catch { return false; }
 }
 
-function replayTimeout(minimumMs, remainingMs) {
-    // Reserve time to recheck the SDK, dependencies and project after the browser finishes.
-    const available = Math.floor(remainingMs - 30000);
-    if (available <= minimumMs) return 0;
-    return Math.min(available, Math.max(110000, 45000 + 2 * minimumMs));
-}
-
-function unmigratedRootSceneFormat(root, activeFormat) {
-    const rootFile = path.join(root, 'cocos.config.json');
-    const isPlain = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
-    let rootConfig;
-    try {
-        rootConfig = JSON.parse(fs.readFileSync(rootFile, 'utf8').replace(/^\uFEFF/, ''));
-    } catch (error) {
-        if (error?.code === 'ENOENT') return null;
-        return 'corrupt';
-    }
-    if (!isPlain(rootConfig)) return 'corrupt';
-    const hasRootFormat = Object.hasOwn(rootConfig, 'sceneFormat')
-        || (isPlain(rootConfig.project) && Object.hasOwn(rootConfig.project, 'sceneFormat'));
-    if (!hasRootFormat) return null;
-    let settingsConfig = {};
-    const settingsFile = path.join(root, 'settings/cocos.config.json');
-    try {
-        const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''));
-        if (!isPlain(parsed)) return 'corrupt';
-        settingsConfig = parsed;
-    } catch (error) {
-        if (error?.code !== 'ENOENT') return 'corrupt';
-    }
-    const merged = mergeSection(rootConfig, settingsConfig);
-    const mergedCandidates = [];
-    if (Object.hasOwn(merged, 'sceneFormat')) mergedCandidates.push(merged.sceneFormat);
-    if (isPlain(merged.project) && Object.hasOwn(merged.project, 'sceneFormat')) {
-        mergedCandidates.push(merged.project.sceneFormat);
-    }
-    if (!mergedCandidates.length) return null;
-    for (const candidate of mergedCandidates) {
-        if (candidate !== 'text' && candidate !== 'json') return 'corrupt';
-    }
-    const effective = mergedCandidates[0];
-    return effective === activeFormat ? null : effective;
-}
-
-// Check both sides of the host queue before selecting or preparing an SDK.
+// Validate before either side of the host queue selects or prepares an SDK.
 function readPlan({ root, planPath }) {
-    const invalid = message => ({ error: receipt('UNVERIFIED', 'plan', message) });
-    let format;
     try {
-        format = projectSceneFormat(root, { strict: true });
+        return readPlanFile(root, planPath);
     } catch (error) {
-        return invalid(error.message);
+        return { error: receipt('UNVERIFIED', 'plan', error.message) };
     }
-    const legacyFormat = unmigratedRootSceneFormat(root, format);
-    if (legacyFormat) {
-        return invalid(legacyFormat === 'corrupt'
-            ? '检测到根目录 cocos.config.json 含无效或无法解析的 sceneFormat 配置。请先修复或迁移到 settings/cocos.config.json 后再运行试玩。'
-            : `检测到根目录 cocos.config.json 含未迁移的 sceneFormat=${legacyFormat}（与当前 settings 配置 ${format} 不一致）。请先将根目录 cocos.config.json 迁移到 settings/cocos.config.json 后再运行试玩。`);
-    }
-    const info = fs.statSync(planPath, { throwIfNoEntry: false });
-    if (!info?.isFile()) return {};
-    if (info.size > 128000) return invalid('验收方案超过 128 KB');
-    const planBytes = fs.readFileSync(planPath);
-    let plan;
-    try { plan = JSON.parse(planBytes.toString('utf8')); }
-    catch { return invalid(`请核对 ${path.relative(root, planPath)} 的 JSON 格式。`); }
-    const extension = format === 'text' ? '.tscene' : '.scene';
-    const matches = name => typeof name === 'string' && path.extname(name).toLowerCase() === extension;
-    if (!matches(plan?.scene) || (plan.extraScenes !== undefined &&
-        (!Array.isArray(plan.extraScenes) || !plan.extraScenes.every(matches)))) {
-        return invalid(`sceneFormat=${format}，scene 和 extraScenes 必须使用 ${extension} 场景路径。`);
-    }
-    return { plan, planBytes };
 }
 
 async function run(context, signal) {
@@ -379,7 +306,17 @@ async function run(context, signal) {
     if (context.requestEngineKey !== undefined && context.requestEngineKey !== resolved.engineKey) {
         return { retryInForeground: true };
     }
-    const tools = activeTools(context, resolved);
+    let tools;
+    try { tools = activeTools(context, resolved); }
+    catch (error) {
+        if (context.requestExecutionKey) return { retryInForeground: true };
+        throw error;
+    }
+    // A Goal must be reproducible by the calling terminal at status/Stop.
+    // Fall back before provisioning, copying the game or running a browser.
+    if (context.requestExecutionKey && executionKey(tools) !== context.requestExecutionKey) {
+        return { retryInForeground: true };
+    }
     const { sdk, node } = tools;
     assertUnlinked(root, path.relative(root, artifacts));
     fs.mkdirSync(artifacts, { recursive: true });
@@ -399,35 +336,34 @@ async function run(context, signal) {
                 : `（${guideInfo.note}）`;
             return receipt('UNVERIFIED', 'plan', `请核对 ${path.relative(root, planPath)} ${hint}。${validation.stderr.trim().slice(0, 500)}`);
         }
-        const minimumMs = Number(validation.stdout) || 0;
-        if (!replayTimeout(minimumMs, deadline - performance.now())) return receipt('UNVERIFIED', 'plan', splitPlan);
+        const minimumMs = Number(validation.stdout);
+        if (!Number.isSafeInteger(minimumMs) || minimumMs <= 0) {
+            return receipt('UNVERIFIED', 'plan', '未取得有效的试玩时间预算，请核对试玩客户端。');
+        }
+        if (!replayTimeout(minimumMs, deadline - performance.now())) return receipt('UNVERIFIED', 'plan', insufficientTime);
         const env = buildEnvironment(node, sdk);
         await prepareWebBuild(tools, { deadline, signal, env });
         const { source, files, rewrites } = projectSnapshot(root);
-        const scenes = [];
-        for (const name of new Set([plan.scene, ...(plan.extraScenes ?? [])])) {
-            const scene = path.join(root, name);
-            const meta = `${scene}.meta`;
-            if (!fs.statSync(scene, { throwIfNoEntry: false })?.isFile() || !fs.statSync(meta, { throwIfNoEntry: false })?.isFile()) {
-                return receipt('UNVERIFIED', 'plan', `请核对工程场景及其 .meta：${name}`);
-            }
-            scenes.push({ url: `db://${name}`, uuid: JSON.parse(fs.readFileSync(meta, 'utf8')).uuid });
-        }
+        let scenes;
+        try { scenes = projectScenes(root, plan); }
+        catch (error) { return receipt('UNVERIFIED', 'plan', error.message); }
         const last = path.join(artifacts, 'latest.json');
         const { writable, previous } = cacheEntry(last);
         const snapshot = () => buildInputFingerprint(tools, root, artifacts, deadline);
         const before = snapshot();
         if (before?.diagnostic) return receipt('UNVERIFIED', 'setup', before.diagnostic, { source, plan_sha256: planDigest });
-        // Capture the stable context once, without the per-run scratch paths.
-        // A cold build can change the digest between lookup and publication.
-        const contextKey = writable && before?.reusable && sha(JSON.stringify([
-            source, planDigest, sha(fs.readFileSync(clientFile)), tools.key, Object.keys(env).sort().map(key => [key, env[key]]),
-        ]));
-        const receiptKey = inputs => contextKey && inputs?.reusable && sha(contextKey + inputs.digest);
-        const lookup = receiptKey(before);
-        const reused = lookup && reusedReceipt(previous, lookup, root, artifacts, source, planDigest, tools);
-        if (reused) return sameBinding(context, tools) && sourceFingerprint(root) === source ? reused
-            : receipt('UNVERIFIED', 'setup', '核对回执期间源码、SDK 或工具配置已变化，请重新试玩。');
+        const receiptKey = writable && before?.reusable
+            ? receiptKeyFor({ source, planDigest, pin: sha(fs.readFileSync(clientFile)), tools, env })
+            : () => undefined;
+        // Build identity cannot reproduce the machine load and frame cadence of this request.
+        const lookup = !plan.quality?.performance && receiptKey(before);
+        const reused = lookup && reusedReceipt(previous, lookup, root, artifacts, source, planDigest, tools, plan, scenes[0].uuid);
+        if (reused) {
+            // The original run may predate the Goal. Use the validated cache key.
+            attachGoalIdentity(root, reused, before, lookup);
+            return sameBinding(context, tools) && sourceFingerprint(root) === source ? reused
+                : receipt('UNVERIFIED', 'setup', '核对回执期间源码、SDK 或工具配置已变化，请重新试玩。');
+        }
         pruneRuns(artifacts);
         const shadow = path.join(tmp, 'game');
         const dest = path.join(tmp, 'out/web');
@@ -505,10 +441,10 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     const sourcesMatch = sameBuildSources(before, built);
     const updatedProject = priorProject && sourcesMatch && projectInputs();
     const timeout = replayTimeout(minimumMs, deadline - performance.now());
-    if (!timeout) return receipt('UNVERIFIED', 'plan', splitPlan, details);
+    if (!timeout) return receipt('UNVERIFIED', 'plan', insufficientTime, details);
     let replay;
     try {
-        replay = await capture(node, [runner, localPlan, url, out, playwright, chrome, effectUuid], { timeout, env, signal });
+        replay = await capture(node, [runner, localPlan, url, out, playwright, chrome, effectUuid, scenes[0].uuid], { timeout, env, signal });
     } catch (error) { return receipt('UNVERIFIED', 'browser', error.message.slice(0, 1000), details); }
     details.browser_exit_code = replay.code;
     const evidence = path.join(out, 'browser.json');
@@ -517,6 +453,19 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
     details.evidence = path.relative(root, evidence);
     if (CODE[report.status] !== replay.code) return receipt('UNVERIFIED', 'browser', '浏览器进程退出码和报告不一致', details);
     details.execution = 'COMPLETED';
+    if (report.status === 'PASS' && !matchesLaunchScenes(plan, report, scenes[0].uuid)) {
+        return receipt('UNVERIFIED', 'browser', '无法核对所有试玩页面的启动场景 UUID。', details);
+    }
+    if (plan.quality && report.status === 'PASS') {
+        try {
+            validateEvidence(plan.quality, report.quality);
+            if (plan.quality.visual && (!report.screenshots.includes('game-only.png') || !fileInfo(path.join(out, 'game-only.png'))?.isFile())) {
+                throw new Error('Missing game-only.png');
+            }
+        } catch (error) {
+            return receipt('UNVERIFIED', 'browser', '浏览器质量证据不完整：' + error.message, details);
+        }
+    }
     details.local_resources_only = report.localResourcesOnly === true;
     let result = receipt(report.status, 'browser', report.diagnostic.slice(0, 1500), details);
     if (required || report.status !== 'PASS') {
@@ -540,6 +489,7 @@ async function buildAndReplay({ context, tools, tmp, source, plan, planDigest, s
             return receipt('UNVERIFIED', 'browser', diagnostic, details);
         }
         if (current.reusable) identity = receiptKey(built);
+        attachGoalIdentity(root, result, current, identity);
     }
     if (!sameBinding(context, tools)) {
         return receipt('UNVERIFIED', 'browser', '试玩期间 SDK 或工具配置已变化或无法复核，请重新试玩。', details);
@@ -648,8 +598,8 @@ async function serve(context) {
             }
             const deadline = performance.now() + requestTimeoutMs - (now() - job.created) * 1000;
             // Only compare a digest. Never accept a path or arguments from the project-writable queue.
-            const requestEngineKey = job.id.split(':')[0];
-            let result = sameClient() ? await checkedRun({ ...context, deadline, requestEngineKey }, controller.signal) : undefined;
+            const [requestEngineKey, , requestExecutionKey] = job.id.split(':');
+            let result = sameClient() ? await checkedRun({ ...context, deadline, requestEngineKey, requestExecutionKey }, controller.signal) : undefined;
             if (!result || !sameClient()) result = receipt('UNVERIFIED', 'host', '已登记客户端发生变化，请维护者重启本工程试玩宿主。');
             respond.run(JSON.stringify({ ...result, transport: 'project-host' }), job.id, owner);
             prune.run(now() - 480);
@@ -682,6 +632,8 @@ async function requestOrRun(context) {
         const selected = plan
             ? resolvePlaytestEngine(context.root, context, { prepare: context.prepareEngine }) : undefined;
         request = (selected?.engineKey ?? '') + ':' + randomUUID();
+        // Ordinary preview callers can still delegate to a browser-only host.
+        if (context.goal && selected) request += ':' + executionKey(activeTools(context, selected));
         db.prepare('INSERT INTO requests VALUES (?,?,?,NULL)').run(request, owner.owner, now());
         const response = db.prepare('SELECT result FROM requests WHERE id=?');
         while (performance.now() < deadline) {
@@ -726,6 +678,8 @@ async function main(args, options) {
         }
         // Resolve the new engine before deriving the queue identity. The
         // request never grants the host permission to download a base SDK.
+        context.goal = args.at(-1) === '--goal';
+        if (context.goal) args = args.slice(0, -1);
         context.prepareEngine = args.length === 1 && args[0] === '--prepare-engine';
         result = await requestOrRun(context);
     } catch (error) { result = receipt('UNVERIFIED', 'host', error.message.slice(0, 1000)); }

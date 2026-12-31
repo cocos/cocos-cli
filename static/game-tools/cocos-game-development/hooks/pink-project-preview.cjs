@@ -7,7 +7,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { EXIT, compact, executeReceipt, unverified } = require('./pink-command-preview.cjs');
 const { emitHook } = require('./hook-io.cjs');
 const { projectSceneFormat, readJson, readToolProfile, realPath } = require('../scripts/engine-selection.cjs');
-const { conflictNames, installed, receiptSceneFormat } = require('../scripts/agent-release.cjs');
+const { conflictNames, installed, playtestProject, receiptSceneFormat } = require('../scripts/agent-release.cjs');
 
 const PIN = '.cocos-agent/preview-client.sha256';
 const MANAGED_CLIENT = 'tools/cocos-game-development/web-playtest/bench-preview.cjs';
@@ -205,8 +205,22 @@ function clientPin(project) {
     return undefined;
 }
 
-function assertManagedProtocol(project, path, sceneFormat = projectSceneFormat(project)) {
-    const source = readFileSync(path, 'utf8');
+const GOAL_RECEIPTS = '// cocos-game-goal-receipts:v1';
+
+function supportsGoalReceipts(source) {
+    if (source.startsWith(GOAL_RECEIPTS + '\n')) return true;
+    // Before the header, managed Goal bundles already emitted both pieces of
+    // build evidence. Recognize only that unversioned format, never run it.
+    return source.startsWith("'use strict';\nconst factories = {") &&
+        source.includes('function attachGoalIdentity(') && source.includes('result.build_inputs = inputs.digest;') &&
+        source.includes('result.build_identity = identity;') && source.includes('launchScenes');
+}
+
+function assertManagedProtocol(project, path, sceneFormat = projectSceneFormat(project),
+    { source = readFileSync(path, 'utf8'), goal = false } = {}) {
+    if (goal && !supportsGoalReceipts(source)) {
+        throw new Error('当前工程的试玩客户端不支持 Game Goal 验收回执，请先运行 cocos agent install --upgrade。');
+    }
     // Older managed launchers accepted host-only overrides for normal runs.
     if (!source.includes('cocos-engine-host-v2')) {
         const installed = ['web-install.json', 'web-install.pending.json'].some(file => fileInfo(join(project, '.cocos-agent', file))?.isFile());
@@ -240,14 +254,16 @@ function pinnedCommand(client, args = []) {
         env: { ...process.env, COCOS_PREVIEW_CLIENT_SHA256: client.expected } };
 }
 
-function projectReceipt(project, timeout, engine, trigger) {
+function projectReceipt(project, timeout, engine, trigger, goal) {
     try {
         const client = approvedClient(project, engine);
         if (!client) return unverified('请核对工程已登记的试玩客户端和摘要。');
         // Only a foreground playtest can provision a new base engine. Stop,
         // receipt comparisons and custom clients never request installation.
         const prepare = trigger === 'author' && client.path === join(project, MANAGED_CLIENT);
-        const { argv, env } = pinnedCommand(client, prepare ? ['--prepare-engine'] : []);
+        const args = prepare ? ['--prepare-engine'] : [];
+        if (goal && client.path === join(project, MANAGED_CLIENT)) args.push('--goal');
+        const { argv, env } = pinnedCommand(client, args);
         const receipt = executeReceipt(project, argv, timeout, env);
         if (client.path !== join(project, MANAGED_CLIENT)) delete receipt.compiler_cache;
         if (engine && receipt.status === 'PASS' && (!receipt.engine || realpathSync.native(receipt.engine) !== engine)) {
@@ -275,12 +291,12 @@ function matchesCompilerCache(project, receipt, before, after, key = value => va
         key(change.before) === before && key(change.after) === after);
 }
 
-function play(project, timeout = 480, { trigger = 'author', engine } = {}) {
+function play(project, timeout = 480, { trigger = 'author', engine, goal = false } = {}) {
     let receipt;
     try {
         const { gameFingerprint } = require('../scripts/playtest-gate.cjs');
         const before = trigger === 'stop' ? null : gameFingerprint(project);
-        receipt = projectReceipt(project, timeout, engine, trigger);
+        receipt = projectReceipt(project, timeout, engine, trigger, goal);
         if (before) {
             const after = gameFingerprint(project);
             if (before !== after && !matchesCompilerCache(project, receipt, before, after)) {
@@ -302,7 +318,6 @@ function invokeApproved(project, expected, args, engine) {
 }
 
 function main(args) {
-    const project = realpathSync(process.cwd());
     let result;
     try {
         let engine;
@@ -310,6 +325,8 @@ function main(args) {
             engine = realPath(args[1]);
             args = args.slice(2);
         }
+        // The internal launcher must use exactly the working directory it approved.
+        const project = args[0] === '--approved-client' ? realpathSync(process.cwd()) : playtestProject();
         if (args[0] === '--approved-client' && args.length === 2 || args.length === 1 && args[0] === '--serve') {
             const served = args[0] === '--serve';
             const exit = invokeApproved(project, served ? clientPin(project) : args[1], served ? args : [], engine);
@@ -317,6 +334,9 @@ function main(args) {
             result = unverified('请核对工程已登记的试玩客户端和摘要。');
         } else if (args.length) {
             result = unverified('从工程根运行试玩命令，使用 --serve 可启动已登记的试玩宿主。');
+        } else if (!clientPin(project)) {
+            // No registered project owns a preview history in this directory.
+            result = unverified('请从游戏工程根目录运行试玩，并核对已登记的试玩客户端和摘要。');
         } else result = play(project, undefined, { engine });
     } catch (error) { result = unverified(compact(error.message)); }
     emitHook(result);
@@ -324,5 +344,5 @@ function main(args) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { PIN, CLIENT, MANAGED_CLIENT, assertManagedProtocol, authoredClient, projectClient, clientPin,
+module.exports = { PIN, CLIENT, MANAGED_CLIENT, GOAL_RECEIPTS, assertManagedProtocol, authoredClient, projectClient, clientPin,
     matchesCompilerCache, guidance, record, play, main };
