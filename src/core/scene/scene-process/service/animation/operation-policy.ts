@@ -40,15 +40,21 @@ export function shouldSyncClipDuration(operation: IAnimationOperation): boolean 
 }
 
 /**
- * Imported skeletal clips keep the duration authored by the importer. Their
+ * Embedded and skeletal clips keep the duration authored by the importer. Their
  * editable event/settings operations must not recompute duration from the
  * currently visible event list and accidentally shorten the source clip.
  */
 export function shouldSyncAnimationClipDuration(operation: IAnimationOperation, isSkeleton: boolean): boolean {
-    return !isSkeleton && shouldSyncClipDuration(operation);
+    return !isSkeleton && !isEmbeddedClip(operation.clipUuid) && shouldSyncClipDuration(operation);
 }
 
-export function isAllowedSkeletonAnimationOperation(operation: IAnimationOperation): boolean {
+/** AssetDB identifies a sub-asset by its parent UUID and sub-asset ID. */
+export function isEmbeddedClip(uuid: string): boolean {
+    return uuid.includes('@');
+}
+
+/** The model importer rebuilds property tracks from the source, not from sub-asset metadata. */
+export function isClipMetadataOperation(operation: IAnimationOperation): boolean {
     switch (operation.type) {
         case 'changeSample':
         case 'changeSpeed':
