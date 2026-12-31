@@ -50,7 +50,9 @@ export class ToolsCommand extends BaseCommand {
             tools.command(name).description(description).helpOption(false).allowUnknownOption()
                 .argument('[args...]')
                 .action((args: string[]) => {
-                    if (name === 'engine-update' || name === 'capabilities') {
+                    if (name === 'profile') {
+                        args = [...gameSdkArgs(), ...args];
+                    } else if (name === 'engine-update' || name === 'capabilities') {
                         args = [...gameSdkArgs(undefined, '--engine-path'), ...args];
                     }
                     if (name === 'playtest-gate') {

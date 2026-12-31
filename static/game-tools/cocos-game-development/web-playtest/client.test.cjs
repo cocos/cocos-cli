@@ -547,7 +547,7 @@ function splitFixture(t, { nested = false, official = false } = {}) {
     put('games/demo/assets/Main.scene', '[]');
     put('games/demo/assets/Main.scene.meta', '{"uuid":"main"}');
     put('games/demo/assets/Rules.js', "module.exports = require('game-rules');");
-    put('games/demo/settings/game-agent-playtest.json', '{"scene":"assets/Main.scene"}');
+    put('games/demo/settings/game-agent-playtest.json', '{"scene":"assets/Main.scene","steps":[{}]}');
     const rules = put('node_modules/game-rules/index.js', 'module.exports = true;');
     assert(!fs.existsSync(path.join(root, 'node_modules')));
     sdkFile('package.json', '{"name":"cocos-cli","version":"1"}');
@@ -592,7 +592,17 @@ function splitFixture(t, { nested = false, official = false } = {}) {
                 require('node:fs').appendFileSync(process.env.FIXTURE_EDIT_DURING_REPLAY, 'changed');
             }
             const status = body === ${JSON.stringify(folder)} ? 'PASS' : 'FAIL';
-            const data = { status, diagnostic: body, localResourcesOnly: true, screenshots: [] };
+            const { scene, quality } = JSON.parse(require('node:fs').readFileSync(process.argv[2]));
+            const data = { status, diagnostic: body, localResourcesOnly: true, screenshots: [], scene,
+                launchScenes: Array(2).fill({ name: 'Main', uuid: process.env.FIXTURE_SCENE || process.argv[8] }) };
+            if (process.env.FIXTURE_QUALITY) {
+                data.quality = { status: 'PASS', screenshot: 'game-only.png',
+                    visual: quality.visual.map(target => ({ ...target, tolerance: 12, status, matched: 1, pixels: 2, ratio: 0.5 })) };
+                if (quality.performance) data.quality.performance = { ...quality.performance, status, p95Ms: 16,
+                    intervalsMs: Array(quality.performance.samples).fill(16) };
+                data.screenshots.push('game-only.png');
+                require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'game-only.png'), 'fixture');
+            }
             require('node:fs').writeFileSync(require('node:path').join(process.argv[4], 'browser.json'), JSON.stringify(data));
             process.exitCode = status === 'PASS' ? 0 : 1;
         })();
@@ -716,8 +726,8 @@ test('quality binds visuals to the exact SDK and plan and never reuses a frame s
 });
 
 test('a text plan looks up its original file and checks extra scene metadata before building', async t => {
-    const { root, engineA, client } = splitFixture(t);
-    fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: engineA }, sceneFormat: 'text' }));
+    const { root, client } = splitFixture(t);
+    fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }));
     fs.writeFileSync(path.join(root, 'settings/game-agent-playtest.json'),
         JSON.stringify({ scene: 'assets/Main.tscene', extraScenes: ['assets/Next.tscene'] }));
     fs.writeFileSync(path.join(root, 'assets/Main.tscene'), 'format: tscene\n.: {}\n');
@@ -729,7 +739,7 @@ test('a text plan looks up its original file and checks extra scene metadata bef
 
 test('direct and hosted Web builds accept text scenes and reject a mismatched extra scene', async t => {
     const { root, engineA, run, client, withHost } = splitFixture(t);
-    fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ engineSdk: { path: engineA }, sceneFormat: 'text' }));
+    fs.writeFileSync(path.join(root, 'settings/cocos.config.json'), JSON.stringify({ sceneFormat: 'text' }));
     const plan = { scene: 'assets/Main.tscene', extraScenes: ['assets/Next.tscene'], steps: [{}] };
     const file = path.join(root, 'settings/game-agent-playtest.json');
     for (const name of [plan.scene, ...plan.extraScenes]) {

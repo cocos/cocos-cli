@@ -822,8 +822,6 @@ describe('cocos agent install', () => {
         writeFileSync(join(game, 'cocos.config.json'), JSON.stringify({
             script: { importMap },
         }));
-        bindEngine(engine);
-
         const playwright = join(dir, 'playwright.cjs');
         writeFileSync(playwright, 'throw new Error("unexpected browser launch");');
         writeFileSync(join(sdk, 'dist/cli.js'), `
@@ -875,6 +873,9 @@ process.exitCode = 1;
             return JSON.parse(conflictingEnvironment('tools', 'engine-update', 'sources', ...args)).observed.sources;
         }
         expectSamePath(sources().cli.root, environmentSdk);
+        bindEngine(engine);
+        // The legacy SDK from the environment cannot honor this project's custom binding.
+        expect(() => sources()).toThrow(/不支持.*engineSdk.selection/);
 
         const installed = run(game, '--playwright', playwright);
         if (installed.status !== 0) throw new Error(installed.stderr + installed.stdout);
