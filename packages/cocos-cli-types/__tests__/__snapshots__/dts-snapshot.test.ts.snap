@@ -19992,8 +19992,6 @@ declare class SelectionService extends BaseService<ISelectionEvents> implements 
     replace(paths: readonly string[]): void;
     private _write;
     private _attempt;
-    private _recordSelection;
-    private _publishSnapshots;
     private _replace;
     unselect(path: string): void;
     private _unselect;

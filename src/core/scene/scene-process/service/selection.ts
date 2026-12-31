@@ -56,10 +56,12 @@ function resumeRetainedParticlePreviews(stopped: Set<Node>, retained: Iterable<S
     }
 }
 
+// A changed selection returns its primary-first snapshot. No-ops and reset stay silent.
+type SelectionWrite = () => string[] | undefined;
+
 interface SelectionDispatch {
-    snapshots: string[][];
+    pending: SelectionWrite[];
     errors: unknown[];
-    pending?: Array<() => void>;
 }
 
 @register('Selection')
@@ -94,44 +96,37 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         this._write(() => this._select(path));
     }
 
-    private _select(path: string): void {
+    private _select(path: string): string[] | undefined {
         const entry = this._resolveEntry(path);
         const index = this._findSelection(entry);
         if (index !== -1) return;
         this._selections.unshift(entry);
-        const paths = this._recordSelection(() => {
-            if (entry.uuid) this._callFocusInEditor(entry.uuid);
-        });
-        this.broadcast('selection:select', paths[0], paths.slice());
+        if (entry.uuid) this._callFocusInEditor(entry.uuid);
+        const paths = this._getPaths();
+        this._attempt(() => this.broadcast('selection:select', paths[0], paths.slice()));
+        return paths;
     }
 
-    /** Commit the complete selection, then drain nested writes before reporting any failures. */
     replace(paths: readonly string[]): void {
         const input = this._dispatch ? [...paths] : paths;
-        this._write(() => this._replace(input), true);
+        this._write(() => this._replace(input));
     }
 
-    private _write(apply: () => void, replace = false): void {
-        const outer = this._dispatch;
-        if (outer) {
-            // The first replacement queues itself and all later writes behind this notification.
-            // Standalone writes before that point retain their synchronous behavior.
-            if (replace || outer.pending) {
-                (outer.pending ??= []).push(apply);
-            } else {
-                apply();
-            }
+    private _write(apply: SelectionWrite): void {
+        if (this._dispatch) {
+            this._dispatch.pending.push(apply);
             return;
         }
 
-        const dispatch: SelectionDispatch = { snapshots: [], errors: [], pending: replace ? [] : undefined };
+        const dispatch: SelectionDispatch = { pending: [apply], errors: [] };
         this._dispatch = dispatch;
         try {
-            this._attempt(apply);
-            this._publishSnapshots(dispatch);
-            for (const write of dispatch.pending ?? []) {
-                this._attempt(write);
-                this._publishSnapshots(dispatch);
+            // The iterator also visits writes appended by focus hooks and event listeners.
+            for (const write of dispatch.pending) {
+                this._attempt(() => {
+                    const paths = write();
+                    if (paths) this.broadcast('selection:changed', paths);
+                });
             }
         } finally {
             this._dispatch = undefined;
@@ -149,26 +144,7 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
         }
     }
 
-    private _recordSelection(updateFocus?: () => void): string[] {
-        // Focus hooks may rename nodes or synchronously commit another selection.
-        // Reserve this commit's order and membership, then resolve its current addresses.
-        const entries = updateFocus ? this._selections.slice() : this._selections;
-        const snapshots = this._dispatch!.snapshots;
-        const position = snapshots.length;
-        updateFocus?.();
-        const paths = entries.map(entry => this._getPath(entry));
-        snapshots.splice(position, 0, paths);
-        return paths;
-    }
-
-    private _publishSnapshots(dispatch: SelectionDispatch): void {
-        for (const paths of dispatch.snapshots) {
-            this._attempt(() => this.broadcast('selection:changed', paths));
-        }
-        dispatch.snapshots.length = 0;
-    }
-
-    private _replace(paths: readonly string[]): void {
+    private _replace(paths: readonly string[]): string[] | undefined {
         const previousByUuid = new Map<string, SelectionEntry>();
         const previousByPath = new Map<string, SelectionEntry>();
         for (const selected of this._selections) {
@@ -194,17 +170,12 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
             const previous = entry.uuid
                 ? previousByUuid.get(entry.uuid)
                 : previousByPath.get(entry.path);
-            if (previous) {
-                if (previous.uuid) seenUuids.add(previous.uuid);
-                seenPaths.add(previous.path);
-                retained.add(previous);
-                next.push(previous);
-            } else {
-                if (entry.uuid) seenUuids.add(entry.uuid);
-                seenPaths.add(entry.path);
-                next.push(entry);
-                added.push(entry);
-            }
+            const resolved = previous ?? entry;
+            if (resolved.uuid) seenUuids.add(resolved.uuid);
+            seenPaths.add(resolved.path);
+            next.push(resolved);
+            if (previous) retained.add(previous);
+            else added.push(entry);
         }
 
         // Repeated select() calls put each new entry first.
@@ -220,7 +191,7 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
             if (entry.uuid) this._callFocusInEditor(entry.uuid);
         }
 
-        const selectedPaths = this._recordSelection();
+        const selectedPaths = this._getPaths();
         const selectedPathSet = new Set(selectedPaths);
         for (const entry of removed) {
             const path = this._getPath(entry);
@@ -236,26 +207,29 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
             this._attempt(() => this.broadcast('selection:select', this._getPath(entry), selectedPaths.slice()));
         }
         if (!next.length) this._attempt(() => this.broadcast('selection:clear'));
+        return selectedPaths;
     }
 
     unselect(path: string): void {
         this._write(() => this._unselect(path));
     }
 
-    private _unselect(path: string): void {
+    private _unselect(path: string): string[] | undefined {
         const index = this._findSelection(this._resolveEntry(path));
         if (index === -1) return;
         const entry = this._selections[index];
         this._selections.splice(index, 1);
-        const paths = this._recordSelection(() => this._callLostFocusInEditor([entry], this._selections));
-        this.broadcast('selection:unselect', this._getPath(entry), paths.slice());
+        this._callLostFocusInEditor([entry], this._selections);
+        const paths = this._getPaths();
+        this._attempt(() => this.broadcast('selection:unselect', this._getPath(entry), paths.slice()));
+        return paths;
     }
 
     clear(): void {
         this._write(() => this._clear());
     }
 
-    private _clear(): void {
+    private _clear(): string[] | undefined {
         const changed = this._selections.length > 0;
         while (this._selections.length > 0) {
             const entry = this._selections.shift();
@@ -264,8 +238,8 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
                 this._attempt(() => this.emit('selection:unselect', this._getPath(entry), this._getPaths()));
             }
         }
-        if (changed) this._recordSelection();
-        this.broadcast('selection:clear');
+        this._attempt(() => this.broadcast('selection:clear'));
+        return changed ? [] : undefined;
     }
 
     query(): string[] {
@@ -277,7 +251,10 @@ export class SelectionService extends BaseService<ISelectionEvents> implements I
     }
 
     reset(): void {
-        this._write(() => { this._selections.length = 0; });
+        this._write(() => {
+            this._selections.length = 0;
+            return undefined;
+        });
     }
 
     private _resolveEntry(path: string): SelectionEntry {

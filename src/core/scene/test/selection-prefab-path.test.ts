@@ -587,11 +587,14 @@ describe('SelectionService current addresses', () => {
         expect(deltas).toEqual(['added']);
     });
 
-    it('publishes committed snapshots in order even when a listener writes synchronously', () => {
+    it('finishes a snapshot before applying a write from its first listener', () => {
         const { selection, ServiceEvents } = createSelection();
         const snapshots: string[][] = [];
-        ServiceEvents.once('selection:select', () => selection.select('Other'));
-        ServiceEvents.on('selection:changed', (paths: string[]) => snapshots.push(paths));
+        ServiceEvents.once('selection:changed', () => selection.select('Other'));
+        ServiceEvents.on('selection:changed', (paths: string[]) => {
+            expect(selection.query()).toEqual(paths);
+            snapshots.push(paths);
+        });
 
         selection.select('Parent');
         selection.clear();
@@ -640,18 +643,27 @@ describe('SelectionService current addresses', () => {
         ]);
     });
 
-    it('keeps the original snapshot membership when a focus callback selects another node', () => {
+    it('delivers the renamed selection before writes requested by focus and delta listeners', () => {
         const { selection, component, child, paths, ServiceEvents } = createSelection();
-        const snapshots: string[][] = [];
-        ServiceEvents.on('selection:changed', (paths: string[]) => snapshots.push(paths));
+        const events: [string, string[]][] = [];
         component.onFocusInEditor.mockImplementationOnce(() => {
-            paths.set(child.uuid, 'Parent/Renamed');
             selection.select('Other');
+            paths.set(child.uuid, 'Parent/Renamed');
         });
+        ServiceEvents.once('selection:select', () => selection.select('Parent'));
+        ServiceEvents.on('selection:select', (path: string, selected: string[]) => events.push([path, selected]));
+        ServiceEvents.on('selection:changed', (selected: string[]) => events.push(['changed', selected]));
 
         selection.select('Parent/Child');
 
-        expect(snapshots).toEqual([['Parent/Renamed'], ['Other', 'Parent/Renamed']]);
+        expect(events).toEqual([
+            ['Parent/Renamed', ['Parent/Renamed']],
+            ['changed', ['Parent/Renamed']],
+            ['Other', ['Other', 'Parent/Renamed']],
+            ['changed', ['Other', 'Parent/Renamed']],
+            ['Parent', ['Parent', 'Other', 'Parent/Renamed']],
+            ['changed', ['Parent', 'Other', 'Parent/Renamed']],
+        ]);
     });
 
     it('delivers later standalone snapshots and reports both delta and snapshot errors', () => {
@@ -725,21 +737,40 @@ describe('SelectionService current addresses', () => {
         expect(selection.query()).toEqual(['Other', 'Parent']);
     });
 
-    it('preserves synchronous writes inside standalone select and clear callbacks', () => {
+    it('finishes clearing the old selection before selecting a node from an unselect listener', () => {
         const { selection, ServiceEvents } = createSelection();
-        const snapshots: string[][] = [];
-        ServiceEvents.once('selection:select', () => {
-            selection.select('Other');
-            snapshots.push(selection.query());
-        });
         selection.select('Parent');
+        selection.select('Other');
+        const snapshots: string[][] = [];
+        ServiceEvents.on('selection:changed', (paths: string[]) => snapshots.push(paths));
         ServiceEvents.once('selection:unselect', () => {
             selection.select('Parent/Child');
-            snapshots.push(selection.query());
+            expect(selection.query()).toEqual(['Parent']);
         });
+
         selection.clear();
-        expect(snapshots).toEqual([['Other', 'Parent'], ['Parent/Child', 'Parent']]);
-        expect(selection.query()).toEqual([]);
+
+        expect(snapshots).toEqual([[], ['Parent/Child']]);
+        expect(selection.query()).toEqual(['Parent/Child']);
+    });
+
+    it('drains lost-focus and unselect writes in order across a silent reset', () => {
+        const { selection, ServiceEvents, component } = createSelection();
+        selection.select('Parent');
+        selection.select('Parent/Child');
+        const snapshots: string[][] = [];
+        component.onLostFocusInEditor.mockImplementationOnce(() => selection.select('Other'));
+        ServiceEvents.once('selection:unselect', () => {
+            selection.reset();
+            selection.select('Parent/Child');
+            expect(selection.query()).toEqual(['Parent']);
+        });
+        ServiceEvents.on('selection:changed', (paths: string[]) => snapshots.push(paths));
+
+        selection.unselect('Parent/Child');
+
+        expect(snapshots).toEqual([['Parent'], ['Other', 'Parent'], ['Parent/Child']]);
+        expect(selection.query()).toEqual(['Parent/Child']);
     });
 
     it('finishes replacement notifications and queued writes before rethrowing a listener failure', () => {

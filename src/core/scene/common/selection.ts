@@ -1,8 +1,14 @@
+/**
+ * Writes requested by focus hooks or selection listeners run in FIFO order
+ * after the current notifications. The outermost call drains the queue before
+ * returning or reporting listener errors.
+ */
 export interface ISelectionService {
     select(path: string): void;
     /**
-     * Replace in select-call order. The last distinct input becomes the primary selection.
-     * Nested writes run after notifications, before the outer call returns or reports failures.
+     * Replace in select-call order. The last distinct input becomes primary.
+     * Both query() and selection:changed return primary first, so reverse a
+     * copy of a saved snapshot before passing it to replace().
      */
     replace(paths: readonly string[]): void;
     unselect(path: string): void;
@@ -20,6 +26,6 @@ export interface ISelectionEvents {
     'selection:select': [path: string, paths: string[]];
     'selection:unselect': [path: string, paths: string[]];
     'selection:clear': [];
-    /** Committed membership or order, primary first. One snapshot per changed replacement. */
+    /** One primary-first snapshot per selection change, after the incremental events. */
     'selection:changed': [paths: readonly string[]];
 }
