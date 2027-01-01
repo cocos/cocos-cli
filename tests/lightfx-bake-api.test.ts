@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { zodToJsonSchema } from 'zod-to-json-schema';
 import { COMMON_STATUS } from '../src/api/base/schema-base';
 import {
     SchemaLightmapBakeInfo,
@@ -76,6 +77,17 @@ describe('LightFX bake API', () => {
         expect(() => SchemaLightmapBakeOptions.parse({ resolution: 4096 })).toThrow();
         expect(() => SchemaLightmapBakeOptions.parse({ giPathLength: 5 })).toThrow();
         expect(() => SchemaLightmapBakeOptions.parse({ aoLevel: 3 })).toThrow();
+    });
+    it('accepts an RGB or RGBA AO color and exports it as a uniform number array', () => {
+        for (const aoColor of [[136, 136, 136], [136, 136, 136, 255]]) {
+            expect(SchemaLightmapBakeOptions.parse({ aoColor })).toEqual({ aoColor });
+        }
+        for (const aoColor of [[136, 136], [136, 136, 136, 255, 0], [136, 136, 256], [-1, 136, 136], [136, 136, 136, null], null]) {
+            expect(SchemaLightmapBakeOptions.safeParse({ aoColor }).success).toBe(false);
+        }
+        expect(SchemaLightmapBakeOptions.parse({})).toEqual({});
+        const jsonSchema = zodToJsonSchema(SchemaLightmapBakeOptions, { target: 'jsonSchema7', $refStrategy: 'none' }) as any;
+        expect(jsonSchema.properties.aoColor).toEqual({ type: 'array', items: { type: 'number', minimum: 0, maximum: 255 }, minItems: 3, maxItems: 4 });
     });
     it('rejects overflowing Lightmap GI samples without restricting probe samples', () => {
         expect(SchemaLightmapBakeOptions.parse({ giSamples: 2590 })).toEqual({ giSamples: 2590 });
