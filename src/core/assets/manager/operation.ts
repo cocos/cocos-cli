@@ -365,6 +365,7 @@ class AssetOperation extends EventEmitter {
             throw new Error(`Save meta failed(${uuid}): The meta must be an Object string`);
         }
         asset = asset || assetQuery.queryAsset(uuid)!;
+        this._checkReadonly(asset);
         mergeMeta(asset.meta, meta);
         await asset.save(); // 这里才是将数据保存到 .meta 文件
         await asset._assetDB.reimport(asset.uuid);

@@ -343,6 +343,54 @@ describe('Animation Service 场景进程测试', () => {
         expect(dump.curves).toEqual([]);
     });
 
+    it('普通 Animation 的内嵌片段拒绝属性关键帧，保存并重导入后保留模型轨道和速度', async () => {
+        // Two translation keys at 0s and 1s, with no external buffers.
+        const data = Buffer.from(new Float32Array([0, 1, 0, 0, 0, 1, 2, 3]).buffer);
+        const model = await assetManager.createAsset({
+            target: `${SceneTestEnv.targetDirectoryURL}/Motion.gltf`,
+            content: JSON.stringify({
+                asset: { version: '2.0' },
+                scene: 0, scenes: [{ nodes: [0] }], nodes: [{ name: 'Actor' }],
+                buffers: [{ byteLength: data.length, uri: `data:application/octet-stream;base64,${data.toString('base64')}` }],
+                bufferViews: [{ buffer: 0, byteLength: 8 }, { buffer: 0, byteOffset: 8, byteLength: 24 }],
+                accessors: [
+                    { bufferView: 0, componentType: 5126, count: 2, type: 'SCALAR', min: [0], max: [1] },
+                    { bufferView: 1, componentType: 5126, count: 2, type: 'VEC3' },
+                ],
+                animations: [{
+                    name: 'Walk', samplers: [{ input: 0, output: 1 }],
+                    channels: [{ sampler: 0, target: { node: 0, path: 'translation' } }],
+                }],
+            }),
+        });
+        const embedded = Object.values(model.subAssets!).find(item => item.importer === 'gltf-animation')!;
+        const { nodePath: rootPath } = await createIsolatedAnimationNode('Embedded');
+        await NodeProxy.createByType({ path: rootPath, name: 'Actor', nodeType: NodeType.EMPTY });
+        await requestService('Node', 'setProperty', [{
+            nodePath: rootPath, path: '__comps__.0.defaultClip',
+            dump: { type: 'cc.AnimationClip', value: { uuid: embedded.uuid } },
+        }]);
+        const target = { rootPath, clipUuid: embedded.uuid };
+        await request('enter', [target]);
+        const before = await request('queryClip', [target]);
+        expect(before.isSkeleton).toBe(false);
+        expect(before.curves[0].keyframes).toHaveLength(2);
+        const speed = { type: 'changeSpeed', clipUuid: embedded.uuid, speed: 4 };
+        const key = { type: 'createPropertyKey', clipUuid: embedded.uuid, propKey: 'position', frame: 10, value: { x: 9, y: 8, z: 7 } };
+        expect(await request('applyOperations', [{ operations: [speed, key] }])).toMatchObject({
+            state: 'failure', result: false, reason: expect.stringContaining('embedded'),
+        });
+        expect((await request('queryClip', [target])).speed).toBe(before.speed);
+        expect(await request('applyOperations', [{ operations: [speed] }])).toMatchObject({ result: true });
+        expect(await request('save')).toBe(true);
+        await request('exit', [{ save: false }]);
+        await assetManager.reimportAsset(model.uuid);
+        await request('enter', [target]);
+        expect(await request('queryClip', [target])).toMatchObject({ speed: 4, curves: before.curves });
+        await request('exit', [{ save: false }]);
+        await ensureAnimationSession(nodePath, clipUuid);
+    });
+
     it('queryPropertyValueAtFrame 使用真实 AnimationState 采样并恢复时间', async () => {
         await request('setTime', [{ time: 0.25 }]);
 

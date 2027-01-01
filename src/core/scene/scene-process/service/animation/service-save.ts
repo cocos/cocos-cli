@@ -3,6 +3,7 @@ import {
     Node,
 } from 'cc';
 import { Rpc } from '../../rpc';
+import { isEmbeddedClip } from './operation-policy';
 import { isSkeletonClip } from './scene-node';
 import { saveSkeletonAnimationMeta } from './skeleton-meta';
 import type { IAnimationSession } from './types';
@@ -31,7 +32,8 @@ export async function saveAnimationServiceClip(options: {
         return true;
     }
 
-    if (isSkeletonClip(session.clipUuid, rootNode)) {
+    // Embedded clips store edits in sub-asset meta regardless of the node's animation component.
+    if (isEmbeddedClip(session.clipUuid)) {
         await saveSkeletonAnimationMeta(session.clipUuid, clip);
         return true;
     }

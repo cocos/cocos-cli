@@ -49,7 +49,7 @@ import { clipUuid, ensureClipEvents, getClipSample } from './animation/utils';
 import { serializeAnimationPropertyValue } from './animation/property-value';
 import { resolvePropertyCurveTarget } from './animation/property-curve';
 import { AnimationServicePlayback } from './animation/service-playback';
-import { isAllowedSkeletonAnimationOperation, isAnimationOperationResult, shouldSyncAnimationClipDuration } from './animation/operation-policy';
+import { isAnimationOperationResult, isClipMetadataOperation, isEmbeddedClip, shouldSyncAnimationClipDuration } from './animation/operation-policy';
 import { normalizeAnimationOperation } from './animation/operation-normalizer';
 import {
     loadAnimationClip,
@@ -448,6 +448,7 @@ export class AnimationService extends BaseService<Record<string, any>> implement
         const before = captureAnimationClipSnapshot(clip, propertyMetadataContext);
         const appliedOperations: IAnimationOperation[] = [];
         const isSkeleton = isSkeletonClip(session.clipUuid, rootNode);
+        const embedded = isEmbeddedClip(session.clipUuid);
         let shouldSyncDuration = false;
         let shouldRestoreOnFailure = false;
         for (const inputOperation of options.operations) {
@@ -467,16 +468,18 @@ export class AnimationService extends BaseService<Record<string, any>> implement
                 }
                 return targetFailure;
             }
-            if (isSkeleton && !isAllowedSkeletonAnimationOperation(inputOperation)) {
-                const skeletonFailure = {
+            if ((isSkeleton || embedded) && !isClipMetadataOperation(inputOperation)) {
+                const failure: IAnimationOperationResult = {
                     state: 'failure',
                     result: false,
-                    reason: `Method '${inputOperation.type}' is not allowed in skeleton animation.`,
-                } as IAnimationOperationResult;
+                    reason: isSkeleton
+                        ? `Method '${inputOperation.type}' is not allowed in skeleton animation.`
+                        : `Method '${inputOperation.type}' cannot be saved to an embedded animation clip. Save a standalone .anim copy before editing property tracks.`,
+                };
                 if (shouldRestoreOnFailure) {
                     await this._restoreFailedOperationSnapshot(clip, before, rootNode);
                 }
-                return skeletonFailure;
+                return failure;
             }
 
             const normalized = await normalizeAnimationOperation(inputOperation, {
