@@ -21,7 +21,55 @@ export interface IPreviewPlayEvents {
     'preview-play:state-changed': [state: PreviewPlayState];
 }
 
+/** A completed game frame. Times are milliseconds relative to the browser's performance time origin. */
+export interface IPreviewFrame {
+    time: number;
+    interval: number;
+    target: number;
+    draws?: number;
+    triangles?: number;
+}
+
+/** Cached asset metadata. The key is stable within this preview, including for anonymous assets. */
+export interface IPreviewAsset {
+    key: string;
+    uuid?: string;
+    name: string;
+    type: string;
+}
+
+/** One drain of the preview's frame queue, with optional low-frequency object counts and asset details. */
+export interface IPreviewSample {
+    scene: string;
+    revision: number;
+    time: number;
+    timeOrigin: number;
+    frames: IPreviewFrame[];
+    dropped: boolean;
+    loading: boolean;
+    /** Scene boundaries in the same monotonic clock as the frames, even for loads within a single batch. */
+    sceneEvents?: { time: number; scene: string; loading: boolean }[];
+    heapBytes?: number;
+    counts?: { nodes: number; components: number; assets?: number };
+    assets?: IPreviewAsset[];
+    truncated?: boolean;
+}
+
+export type PreviewInspectionMode = 'off' | 'outline' | 'mask' | 'pick';
+
+/** Optional game-view diagnostics, local to the game Webview. */
+export interface IPreviewProfiler {
+    /** Start sampling on first read and return only newly observed intervals. */
+    read(detail: 'frames' | 'counts' | 'assets'): IPreviewSample;
+    /** Stop recording without changing playback or inspection. */
+    stopSampling(): void;
+    /** The callback resets the toolbar when selection or cancellation ends a pick. */
+    inspect(mode: PreviewInspectionMode, onExit: () => void): void;
+}
+
 export interface IPreviewPlayService extends IServiceEvents {
+    /** Present when the installed scene extension supports runtime diagnostics. */
+    getProfiler?(): IPreviewProfiler;
     /**
      * 进入 game view：从序列化 JSON 运行场景（runSceneImmediateByJson，等价 Creator softReloadScene），
      * 开启物理、隐藏编辑器相机、暂停编辑器 tick，随后由游戏主循环驱动（或按 options.paused 停在第 0 帧）。
@@ -43,5 +91,5 @@ export interface IPreviewPlayService extends IServiceEvents {
 }
 
 export type IPublicPreviewPlayService = Pick<IPreviewPlayService,
-    'start' | 'stop' | 'pause' | 'step' | 'isPause' | 'getState' | 'setFps' | 'showState'
+    'start' | 'stop' | 'pause' | 'step' | 'isPause' | 'getState' | 'setFps' | 'showState' | 'getProfiler'
 >;
